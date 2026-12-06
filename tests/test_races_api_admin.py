@@ -6,6 +6,7 @@ Auth is bypassed by patching `verify_token` to return an empty dict.
 
 import asyncio
 import json
+import logging
 import os
 
 # ---------------------------------------------------------------------------
@@ -16,6 +17,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 RACES_API_DIR = pathlib.Path(__file__).parent.parent / "services" / "races-api"
@@ -3671,6 +3673,7 @@ def test_delete_race_record_refuses_when_archive_fails():
 
     assert response.status_code == 503
     assert "was not deleted" in response.json()["detail"]
+    assert "copy failed" not in response.json()["detail"]
     delete.assert_not_called()
 
 
@@ -4691,6 +4694,30 @@ def test_gcs_get_race_json_only_treats_not_found_as_missing(monkeypatch):
         gcs_helpers._gcs_get_race_json("ga-senate-2026", "drafts")
 
 
+def test_batch_publish_hides_storage_value_error_text():
+    os.environ["SKIP_AUTH"] = "true"
+    os.environ["ADMIN_API_KEY"] = "test-key"
+    import main as app_module
+    from fastapi.testclient import TestClient
+
+    firestore_helpers._fs_db = None
+    draft_json = {"id": "ar-senate-2026", "title": "Arkansas Senate 2026", "candidates": [{"name": "Alice"}]}
+
+    with (
+        patch("firestore_helpers._get_fs", return_value=_build_empty_firestore_mock()),
+        patch("gcs_helpers._gcs_get_race_json", return_value=draft_json),
+        patch("gcs_helpers._publish_race_gcs", side_effect=ValueError("secret internals at /srv/app")),
+    ):
+        resp = TestClient(app_module.app).post("/api/races/publish", json={"race_ids": ["ar-senate-2026"]})
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["published"] == []
+    error = body["errors"][0]["error"]
+    assert "secret internals" not in error
+    assert error == "Publish validation failed; see server logs"
+
+
 def test_publish_still_updates_catalog_when_summaries_index_fails():
     os.environ["SKIP_AUTH"] = "true"
     os.environ["ADMIN_API_KEY"] = "test-key"
@@ -4714,10 +4741,10 @@ def test_publish_still_updates_catalog_when_summaries_index_fails():
 
     assert single.status_code == 502
     assert single.json()["detail"]["published"] == ["ar-senate-2026"]
-    assert "RuntimeError" in single.json()["detail"]["summaries_error"]
+    assert single.json()["detail"]["summaries_error"] == "summaries.json update failed; see server logs"
     assert batch.status_code == 200
     assert batch.json()["published"] == ["ar-senate-2026"]
-    assert "RuntimeError" in batch.json()["summaries_error"]
+    assert batch.json()["summaries_error"] == "summaries.json update failed; see server logs"
     assert [c.args[1]["status"] for c in mock_update.call_args_list] == ["published", "published"]
     assert mock_clear.call_count == 2
 
@@ -5066,6 +5093,65 @@ def test_asset_audit_bounds_concurrent_probes(monkeypatch):
     assert resp.status_code == 200
     assert resp.json()["results"][0]["asset_count"] == 12
     assert peak == 3
+
+
+def test_asset_audit_hides_probe_exception_text_in_response_and_persisted_result(caplog):
+    sentinel = "SENTINEL-probe-secret-9f2c"
+    race = {"candidates": [{"name": "A", "image_url": "https://example.com/photo.jpg"}]}
+    db = MagicMock()
+    race_ref = db.collection.return_value.document.return_value
+
+    with (
+        patch("firestore_helpers._get_fs", return_value=db),
+        patch("gcs_helpers._gcs_get_race_json", return_value=race),
+        patch("routers.races_admin.records._host_resolves_public", AsyncMock(return_value=True)),
+        patch("httpx.AsyncClient.head", AsyncMock(side_effect=httpx.ConnectError(sentinel))),
+        caplog.at_level(logging.ERROR, logger="races_api"),
+    ):
+        resp = _admin_test_client().post("/api/races/asset-audit", json={"race_ids": ["ga-senate-2026"], "persist": True})
+
+    assert resp.status_code == 200
+    assert sentinel not in resp.text
+    result = resp.json()["results"][0]
+    assert result["broken_count"] == 1
+    probe = result["assets"][0]
+    assert probe["status"] == "error"
+    assert probe["reachable"] is False
+    assert probe["error"] == "Asset probe failed"
+    persisted = race_ref.set.call_args.args[0]
+    assert sentinel not in json.dumps(persisted, default=str)
+    assert persisted["asset_audit"]["assets"][0]["error"] == "Asset probe failed"
+    assert sentinel in caplog.text
+
+
+def test_run_race_cloud_run_dispatch_failure_hides_exception_text(caplog):
+    sentinel = "SENTINEL-dispatch-secret-41ab"
+    db = MagicMock()
+    queue_ref = db.collection.return_value.document.return_value
+
+    with (
+        patch("firestore_helpers._get_fs", return_value=db),
+        patch("routers.races_admin.records.assert_race_admitted"),
+        patch("firestore_helpers._claim_race_for_run", return_value=None),
+        patch("routers.races_admin.records.dispatch_pipeline_job", side_effect=RuntimeError(sentinel)),
+        patch("firestore_helpers._fs_update_race") as fs_update,
+        caplog.at_level(logging.ERROR, logger="races_api"),
+    ):
+        resp = _admin_test_client().post("/api/races/ga-senate-2026/run", json={"runner": "cloud_run"})
+
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "Cloud Run Job dispatch failed"
+    assert sentinel not in resp.text
+    queue_update = queue_ref.update.call_args.args[0]
+    assert queue_update["status"] == "failed"
+    assert queue_update["dispatch_status"] == "failed"
+    assert queue_update["error"] == "Cloud Run Job dispatch failed"
+    assert "ttl_at" in queue_update
+    assert sentinel not in json.dumps(queue_update, default=str)
+    fs_update.assert_called_once_with(
+        "ga-senate-2026", {"status": "failed", "current_run_id": None, "last_run_status": "failed"}
+    )
+    assert sentinel in caplog.text
 
 
 @pytest.mark.parametrize(
