@@ -41,6 +41,11 @@ from .helpers import (
 )
 
 router = APIRouter()
+logger = logging.getLogger("races_api")
+
+# Stable client-facing messages; exception details are logged server-side only.
+_ASSET_PROBE_ERROR = "Asset probe failed"
+_DISPATCH_FAILED_ERROR = "Cloud Run Job dispatch failed"
 
 
 @router.get("/api/races", dependencies=[Depends(verify_token)])
@@ -270,8 +275,9 @@ async def _probe_asset(client: httpx.AsyncClient, kind: str, url: str) -> Dict[s
             "image_quality": image_quality,
             "redirect_location": response.headers.get("location"),
         }
-    except (httpx.HTTPError, ValueError) as exc:
-        return {"kind": kind, "url": url, "status": "error", "reachable": False, "error": str(exc)[:300]}
+    except (httpx.HTTPError, ValueError):
+        logger.exception("Asset probe failed for %s %s", kind, url)
+        return {"kind": kind, "url": url, "status": "error", "reachable": False, "error": _ASSET_PROBE_ERROR}
 
 
 @router.post("/api/races/asset-audit", dependencies=[Depends(verify_token)])
@@ -344,7 +350,10 @@ def delete_race_record(request: Request, race_id: str) -> Dict[str, Any]:
         for prefix, label in (("races", "published"), ("drafts", "draft")):
             gcs_helpers._gcs_archive_active_if_present(race_id, prefix, label)
     except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=f"Could not archive active artifact; race was not deleted: {exc}") from exc
+        logger.exception("Archiving active artifacts failed for %s; delete aborted", race_id)
+        raise HTTPException(
+            status_code=503, detail="Could not archive active artifact; race was not deleted; see server logs"
+        ) from exc
     gcs_helpers._gcs_delete_race_json(race_id, "races")
     gcs_helpers._gcs_delete_race_json(race_id, "drafts")
     # The blobs are already gone: an index failure must not skip the catalog
@@ -453,7 +462,8 @@ def run_race_pipeline(race_id: str, options: RunOptions | None = None) -> Dict[s
             dispatch = dispatch_pipeline_job(item_id)
             db.collection(FIRESTORE_QUEUE_COLLECTION).document(item_id).update({"dispatch_status": "submitted", **dispatch})
         except Exception as exc:
-            error = f"Cloud Run Job dispatch failed: {exc}"
+            logger.exception("Cloud Run Job dispatch failed for race %s queue item %s", race_id, item_id)
+            error = _DISPATCH_FAILED_ERROR
             db.collection(FIRESTORE_QUEUE_COLLECTION).document(item_id).update(
                 {"status": "failed", "dispatch_status": "failed", "error": error, "ttl_at": _queue_ttl_at()}
             )
