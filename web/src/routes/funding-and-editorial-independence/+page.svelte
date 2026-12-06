@@ -21,9 +21,9 @@
     <p>
       Expanding coverage to state and local races and continuing through 2028
       will depend on that support. If you value this work, you can
-      <a class="text-primary underline hover:no-underline" href="/support/"
-        >support Smarter.Vote</a
-      >.
+      <a class="text-primary underline hover:no-underline" href="/support/">
+        support Smarter.Vote
+      </a>.
     </p>
   </PolicySection>
   <PolicySection title="Editorial control">

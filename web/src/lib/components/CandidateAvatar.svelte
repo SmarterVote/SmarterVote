@@ -48,14 +48,18 @@
     class="candidate-avatar candidate-avatar--{shape} candidate-avatar--initials {className}"
     style="--avatar-size: {size}px"
     role="img"
-    aria-label={alt}><span aria-hidden="true">{initials}</span></span
+    aria-label={alt}
   >
+    <span aria-hidden="true">{initials}</span>
+  </span>
 {:else}
   <span
     class="candidate-avatar candidate-avatar--{shape} candidate-avatar--initials {className}"
     style="--avatar-size: {size}px"
-    aria-hidden="true">{initials}</span
+    aria-hidden="true"
   >
+    {initials}
+  </span>
 {/if}
 
 <style lang="postcss">

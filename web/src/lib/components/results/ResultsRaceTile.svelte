@@ -91,8 +91,9 @@
   <span class="flex items-start justify-between gap-2">
     <span
       class="min-w-0 text-sm font-semibold leading-snug text-content group-hover:text-primary-700 dark:group-hover:text-primary-300"
-      >{title}</span
     >
+      {title}
+    </span>
     <span
       class="inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold leading-4 {called
         ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700/60 dark:bg-emerald-950/40 dark:text-emerald-200'
@@ -109,8 +110,10 @@
           fill="none"
           stroke="currentColor"
           stroke-width="2.5"
-          aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" /></svg
+          aria-hidden="true"
         >
+          <path d="M3.5 8.5l3 3 6-7" />
+        </svg>
       {:else if group === "counting"}
         <span
           class="h-1.5 w-1.5 rounded-full bg-current motion-safe:animate-pulse"
@@ -132,8 +135,10 @@
       <span class="min-w-0 flex-1">
         <span
           class="line-clamp-2 text-sm font-semibold leading-tight break-words text-content"
-          title={leader}>{leader}</span
+          title={leader}
         >
+          {leader}
+        </span>
         <span
           class="mt-0.5 flex items-center gap-1.5 text-xs text-content-muted"
         >
@@ -143,8 +148,9 @@
                 party,
               )}"
               title={party}
-              ><span class="sr-only">Party:&nbsp;</span>{partyAbbr(party)}</span
             >
+              <span class="sr-only">Party:&nbsp;</span>{partyAbbr(party)}
+            </span>
           {/if}
           <span>{verb}</span>
         </span>
@@ -155,12 +161,14 @@
             class="block text-xl font-extrabold tabular-nums {razor
               ? 'text-amber-700 dark:text-amber-300'
               : 'text-content'}"
-            ><span class="sr-only">{leadPrefix}</span>{shown.value}</span
           >
+            <span class="sr-only">{leadPrefix}</span>{shown.value}
+          </span>
           <span
             class="mt-1 block text-[10px] font-semibold uppercase tracking-wide text-content-subtle"
-            >{shown.unit}</span
           >
+            {shown.unit}
+          </span>
         </span>
       {/if}
     </span>

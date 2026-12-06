@@ -81,8 +81,10 @@
         {#if candidate.party}
           <span
             class="badge {partyBadgeClass(candidate.party)}"
-            title={candidate.party}>{candidate.party}</span
+            title={candidate.party}
           >
+            {candidate.party}
+          </span>
         {/if}
         {#if candidate.incumbent}
           <span class="badge incumbent-badge">Incumbent</span>
@@ -105,11 +107,11 @@
       on:click={toggleExpanded}
       aria-expanded={expanded}
     >
-      <span
-        >{expanded ? "Show less" : "Show more"}<span class="sr-only">
-          for {candidate.name}</span
-        ></span
-      >
+      <span>
+        {expanded ? "Show less" : "Show more"}<span class="sr-only">
+          for {candidate.name}
+        </span>
+      </span>
       <svg
         class="expand-icon"
         class:expanded

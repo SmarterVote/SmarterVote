@@ -87,11 +87,11 @@
       No public positions found yet on these issues
     </p>
     <details class="no-positions-details">
-      <summary
-        >Show the {noPositionIssues.length} issue{noPositionIssues.length === 1
+      <summary>
+        Show the {noPositionIssues.length} issue{noPositionIssues.length === 1
           ? ""
-          : "s"} we checked</summary
-      >
+          : "s"} we checked
+      </summary>
       <p class="no-positions-list">{noPositionIssues.join(", ")}</p>
     </details>
   </div>
@@ -106,8 +106,9 @@
           <th
             scope="col"
             class="w-[18%] py-3 pr-4 text-left text-xs font-semibold uppercase tracking-wider text-content-subtle"
-            >Issue</th
           >
+            Issue
+          </th>
           <th
             scope="col"
             class="py-3 px-4 text-left text-xs font-semibold uppercase tracking-wider text-content-subtle"
@@ -117,13 +118,15 @@
           <th
             scope="col"
             class="w-28 py-3 px-4 text-left text-xs font-semibold uppercase tracking-wider text-content-subtle"
-            >Confidence</th
           >
+            Confidence
+          </th>
           <th
             scope="col"
             class="w-[24%] py-3 pl-4 text-left text-xs font-semibold uppercase tracking-wider text-content-subtle"
-            >Sources</th
           >
+            Sources
+          </th>
         </tr>
       </thead>
       <tbody>
@@ -177,8 +180,10 @@
                           class="mt-2 inline-flex min-h-11 items-center text-xs text-content-subtle hover:text-content underline"
                           on:click|stopPropagation={() => {
                             visibleTooltip = null;
-                          }}>Dismiss</button
+                          }}
                         >
+                          Dismiss
+                        </button>
                       </div>
                     {/if}
                   </span>
@@ -223,9 +228,9 @@
                   </button>
                 {/if}
               {:else}
-                <span class="text-content-faint text-sm"
-                  >No supporting sources</span
-                >
+                <span class="text-content-faint text-sm">
+                  No supporting sources
+                </span>
               {/if}
             </td>
           </tr>
@@ -307,8 +312,10 @@
                       class="mt-2 inline-flex min-h-11 items-center text-xs text-content-subtle hover:text-content underline"
                       on:click|stopPropagation={() => {
                         visibleTooltip = null;
-                      }}>Dismiss</button
+                      }}
                     >
+                      Dismiss
+                    </button>
                   </div>
                 {/if}
               </span>
@@ -365,9 +372,9 @@
   </div>
   {#if noPositionIssues.length > 0}
     <p class="no-position-line">
-      <span class="font-semibold text-content-muted"
-        >No public position found:</span
-      >
+      <span class="font-semibold text-content-muted">
+        No public position found:
+      </span>
       {noPositionIssues.join(", ")}
     </p>
   {/if}

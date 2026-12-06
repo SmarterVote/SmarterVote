@@ -35,16 +35,17 @@
   >
     <span class="h-2 w-2 shrink-0 rounded-full {dotClass}" aria-hidden="true"
     ></span>
-    <span class="min-w-0 flex-1"
-      >{#if line.group !== "called"}<span class="sr-only"
-          >Live result:
+    <span class="min-w-0 flex-1">
+      {#if line.group !== "called"}<span class="sr-only">
+          Live result:
         </span>{/if}{line.text}{#if raceLabel}<span class="sr-only">
-          in {raceLabel}</span
-        >{/if}</span
-    >
+          in {raceLabel}
+        </span>{/if}
+    </span>
     <span
       class="inline-flex shrink-0 items-center gap-1 font-bold text-primary-700 dark:text-primary-300"
-      >Results <UiIcon name="arrow-right" size="sm" /></span
     >
+      Results <UiIcon name="arrow-right" size="sm" />
+    </span>
   </a>
 {/if}

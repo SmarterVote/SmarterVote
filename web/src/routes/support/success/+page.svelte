@@ -88,7 +88,9 @@
   <p class="text-content-muted">
     If you have any questions about your support payment, <a
       href="/support/"
-      class="text-primary underline hover:no-underline">contact us</a
-    >.
+      class="text-primary underline hover:no-underline"
+    >
+      contact us
+    </a>.
   </p>
 </TrustPage>

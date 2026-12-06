@@ -571,18 +571,19 @@
       >
         <span class="tooltip-state">{hoveredStateName}</span>
         {#if hoveredStateCount > 0}
-          <span class="tooltip-badge"
-            >{hoveredStateCount}
-            {hoveredStateCount === 1 ? "Race" : "Races"}</span
-          >
+          <span class="tooltip-badge">
+            {hoveredStateCount}
+            {hoveredStateCount === 1 ? "Race" : "Races"}
+          </span>
           {#if matchingCandidatesByState[hoveredStateName] && matchingCandidatesByState[hoveredStateName].length > 0}
             <div
               class="mt-1.5 pt-1.5 border-t border-white/10 w-full text-center"
             >
               <span
                 class="text-xs text-gray-300 font-semibold block mb-0.5 tracking-wide uppercase"
-                >Matches</span
               >
+                Matches
+              </span>
               <div
                 class="text-xs text-white/90 font-medium leading-tight max-w-[160px] mx-auto"
               >
