@@ -129,7 +129,7 @@ describe("ResultsKeyRaces", () => {
     const item = within(screen.getByTestId("key-races")).getByRole("listitem");
     expect(within(item).getByText("Razor-thin")).toBeTruthy();
     expect(item.textContent).toMatch(/Cooper 49\.9%/);
-    expect(item.textContent).toMatch(/Whatley 49\.5%/);
+    expect(item.textContent).toMatch(/Whatley\s+49\.5%/);
   });
 
   it("renders nothing without races", () => {

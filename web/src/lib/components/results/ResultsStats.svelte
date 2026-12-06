@@ -197,9 +197,10 @@
       <div class="card p-4" data-testid={`results-seats-${chamber.id}`}>
         <div class="flex flex-wrap items-baseline justify-between gap-x-2">
           <h3 class="text-sm font-bold text-content">{chamber.label}</h3>
-          <span class="text-xs font-semibold text-content-subtle"
-            >{up} {chamber.unit} up · {thresholdText(s)}</span
-          >
+          <span class="text-xs font-semibold text-content-subtle">
+            {up}
+            {chamber.unit} up · {thresholdText(s)}
+          </span>
         </div>
         <div
           class="relative mt-6"
@@ -223,30 +224,31 @@
           >
             <span
               class="absolute bottom-full mb-0.5 -translate-x-1/2 whitespace-nowrap rounded-sm bg-yellow-500 px-1 text-[11px] font-black leading-4 text-slate-950 dark:bg-yellow-400"
-              >{s.threshold}</span
             >
+              {s.threshold}
+            </span>
           </div>
         </div>
         <div
           class="mt-2.5 flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs font-semibold tabular-nums"
           aria-hidden="true"
         >
-          <span class="text-blue-700 dark:text-blue-300"
-            >{partyLine(
+          <span class="text-blue-700 dark:text-blue-300">
+            {partyLine(
               "D",
               s.called.Democratic,
               s.leading.Democratic,
               s.holdovers.Democratic,
-            )}</span
-          >
-          <span class="text-red-700 dark:text-red-300"
-            >{partyLine(
+            )}
+          </span>
+          <span class="text-red-700 dark:text-red-300">
+            {partyLine(
               "R",
               s.called.Republican,
               s.leading.Republican,
               s.holdovers.Republican,
-            )}</span
-          >
+            )}
+          </span>
         </div>
         {#if s.pending}
           <p
@@ -278,14 +280,14 @@
     <div class="card flex flex-col p-4" data-testid="results-progress">
       <h3 class="text-sm font-bold text-content">Counting progress</h3>
       <p class="mt-2 flex items-baseline gap-2">
-        <span class="text-4xl font-extrabold tabular-nums text-content"
-          >{progress.averagePct === null
+        <span class="text-4xl font-extrabold tabular-nums text-content">
+          {progress.averagePct === null
             ? "—"
-            : formatPctReporting(progress.averagePct)}</span
-        >
-        <span class="text-xs leading-snug text-content-muted"
-          >average counted in races still counting</span
-        >
+            : formatPctReporting(progress.averagePct)}
+        </span>
+        <span class="text-xs leading-snug text-content-muted">
+          average counted in races still counting
+        </span>
       </p>
       <div
         class="mt-3 flex h-2.5 overflow-hidden rounded-full bg-surface-alt"
@@ -326,16 +328,18 @@
         <table class="mt-4 w-full text-xs">
           <caption
             class="mb-1.5 text-left text-[11px] font-semibold text-content-subtle"
-            >Races still counting, by share of the vote counted</caption
           >
+            Races still counting, by share of the vote counted
+          </caption>
           <tbody>
             {#each progress.buckets as bucket (bucket.label)}
               <tr>
                 <th
                   scope="row"
                   class="w-20 whitespace-nowrap py-1 pr-2 text-left font-medium tabular-nums text-content-muted"
-                  >{bucket.label}</th
                 >
+                  {bucket.label}
+                </th>
                 <td class="py-1">
                   <div class="flex items-center gap-2">
                     <div
@@ -349,8 +353,9 @@
                     </div>
                     <span
                       class="w-7 text-right font-semibold tabular-nums text-content"
-                      >{bucket.count}</span
                     >
+                      {bucket.count}
+                    </span>
                   </div>
                 </td>
               </tr>
@@ -390,14 +395,16 @@
                 <span class="flex items-start justify-between gap-2">
                   <span
                     class="min-w-0 text-sm font-semibold leading-snug text-content group-hover:text-primary-700 dark:group-hover:text-primary-300"
-                    >{shortRaceTitle(race.title)}</span
                   >
+                    {shortRaceTitle(race.title)}
+                  </span>
                   <span
                     class="shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-bold leading-4 {race.called
                       ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700/60 dark:bg-emerald-950/40 dark:text-emerald-200'
                       : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-100'}"
-                    >{race.called ? "Upset called" : "Possible upset"}</span
                   >
+                    {race.called ? "Upset called" : "Possible upset"}
+                  </span>
                 </span>
                 <span class="grid grid-cols-2 gap-2">
                   {#each upsetSides(race) as side (side.label)}
@@ -412,8 +419,9 @@
                       ></span>
                       <span
                         class="text-[10px] font-bold uppercase tracking-wide text-content-subtle"
-                        >{side.label}<span class="sr-only">:</span></span
                       >
+                        {side.label}<span class="sr-only">:</span>
+                      </span>
                       <span class="flex min-w-0 items-center gap-2">
                         {#if side.person}
                           <CandidateAvatar
@@ -430,17 +438,21 @@
                             class="line-clamp-2 text-xs font-semibold leading-tight break-words {side.muted
                               ? 'text-content-muted'
                               : 'text-content'}"
-                            title={side.name}>{side.name}</span
+                            title={side.name}
                           >
+                            {side.name}
+                          </span>
                           {#if side.party && side.person}
                             <span
                               class="mt-0.5 inline-block rounded-sm px-1 py-px text-[10px] font-bold leading-4 {partyBadgeClass(
                                 side.party,
                               )}"
                               title={side.party}
-                              ><span class="sr-only">Party:&nbsp;</span
-                              >{partyAbbr(side.party)}</span
                             >
+                              <span class="sr-only">
+                                Party:&nbsp;
+                              </span>{partyAbbr(side.party)}
+                            </span>
                           {/if}
                         </span>
                       </span>

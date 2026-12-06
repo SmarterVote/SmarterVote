@@ -384,8 +384,10 @@
           <button
             type="button"
             class="text-xs text-blue-700 hover:underline"
-            on:click={refreshQueue}>Refresh</button
+            on:click={refreshQueue}
           >
+            Refresh
+          </button>
         </div>
         <div class="divide-y divide-blue-100 dark:divide-blue-900/40">
           {#each activeQueueItems as item (item.id)}
@@ -393,19 +395,23 @@
               <div class="flex-1 min-w-0">
                 <span
                   class="block font-mono text-sm text-blue-900 dark:text-blue-100 truncate"
-                  >{item.race_id || item.run_id}</span
                 >
+                  {item.race_id || item.run_id}
+                </span>
                 <span
                   class="block text-xs text-blue-700 dark:text-blue-300 capitalize"
-                  >{item.status}</span
                 >
+                  {item.status}
+                </span>
               </div>
               <button
                 type="button"
                 class="text-xs text-red-600 hover:underline disabled:opacity-50"
                 disabled={cancellingItemId === item.id}
-                on:click={() => cancelQueueItem(item)}>Cancel</button
+                on:click={() => cancelQueueItem(item)}
               >
+                Cancel
+              </button>
             </div>
           {/each}
         </div>
@@ -426,8 +432,9 @@
               class="rounded-sm border border-red-400 px-3 py-1 text-xs font-semibold hover:bg-red-100 disabled:opacity-50 dark:border-red-700 dark:hover:bg-red-900/40"
               disabled={cancellingItemId === candidate.id}
               on:click={() => forceRemoveQueueItem(candidate)}
-              >Force remove</button
             >
+              Force remove
+            </button>
           {/if}
           <button
             type="button"
@@ -435,8 +442,10 @@
             on:click={() => {
               queueActionError = "";
               forceRemoveCandidate = null;
-            }}>Dismiss</button
+            }}
           >
+            Dismiss
+          </button>
         </div>
       </div>
     {/if}

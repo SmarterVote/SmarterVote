@@ -304,8 +304,9 @@
             <a
               href="/races/{selectedRace.id}/"
               class="btn-primary text-sm font-bold"
-              >Open full race page <UiIcon name="arrow-right" size="sm" /></a
             >
+              Open full race page <UiIcon name="arrow-right" size="sm" />
+            </a>
             <p class="mt-1.5 text-xs text-content-muted">
               Polling, forecast, and complete candidate profiles
             </p>

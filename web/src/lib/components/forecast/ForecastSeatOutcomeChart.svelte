@@ -112,9 +112,9 @@
                   ></span>
                   <span class="font-bold text-content">{bucket.label}</span>
                 </div>
-                <span class="font-black text-content-muted"
-                  >{(bucket.probability * 100).toFixed(1)}%</span
-                >
+                <span class="font-black text-content-muted">
+                  {(bucket.probability * 100).toFixed(1)}%
+                </span>
               </div>
             {/if}
           {/each}

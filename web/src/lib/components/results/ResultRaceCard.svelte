@@ -107,8 +107,10 @@
       <time
         class="text-xs text-content-subtle"
         datetime={result?.as_of ?? undefined}
-        title={`As of ${asOf}`}>{ago ? `Updated ${ago}` : `As of ${asOf}`}</time
+        title={`As of ${asOf}`}
       >
+        {ago ? `Updated ${ago}` : `As of ${asOf}`}
+      </time>
     {/if}
   </div>
 </article>

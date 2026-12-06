@@ -498,8 +498,10 @@
           type="button"
           class={pill(office === option.id)}
           aria-pressed={office === option.id}
-          on:click={() => (office = option.id)}>{option.label}</button
+          on:click={() => (office = option.id)}
         >
+          {option.label}
+        </button>
       {/each}
     </div>
   </div>
@@ -509,8 +511,8 @@
     aria-live="polite"
     data-testid="results-map-counts"
   >
-    <span class="sr-only"
-      >{office === "house" ? "House seats" : `${officeName} races`}:
+    <span class="sr-only">
+      {office === "house" ? "House seats" : `${officeName} races`}:
     </span>{legendSummary(map.counts)}
   </p>
 
@@ -546,9 +548,10 @@
     <details class="mt-3">
       <summary
         class="min-h-11 cursor-pointer py-2 text-sm font-semibold text-primary-700 dark:text-primary-300"
-        >Show the map as a list ({map.stateRows.length}
-        {map.stateRows.length === 1 ? "state" : "states"})</summary
       >
+        Show the map as a list ({map.stateRows.length}
+        {map.stateRows.length === 1 ? "state" : "states"})
+      </summary>
       <table class="mt-2 w-full text-left text-sm">
         <caption class="sr-only">House results by state</caption>
         <thead class="text-xs text-content-subtle">
@@ -564,8 +567,9 @@
                 <a
                   href={row.href}
                   class="font-semibold text-primary-700 hover:underline dark:text-primary-300"
-                  >{row.state}</a
                 >
+                  {row.state}
+                </a>
               </td>
               <td class="py-2 tabular-nums text-content">{row.tally}</td>
             </tr>
@@ -577,9 +581,10 @@
     <details class="mt-3">
       <summary
         class="min-h-11 cursor-pointer py-2 text-sm font-semibold text-primary-700 dark:text-primary-300"
-        >Show the map as a list ({map.rows.length}
-        {map.rows.length === 1 ? "race" : "races"})</summary
       >
+        Show the map as a list ({map.rows.length}
+        {map.rows.length === 1 ? "race" : "races"})
+      </summary>
       <div class="overflow-x-auto">
         <table class="mt-2 w-full text-left text-sm">
           <caption class="sr-only">{officeName} results by state</caption>
@@ -597,13 +602,14 @@
                   <a
                     href={raceHref(race.id)}
                     class="font-semibold text-primary-700 hover:underline dark:text-primary-300"
-                    >{race.title}</a
                   >
+                    {race.title}
+                  </a>
                 </td>
                 <td class="py-2 pr-3 text-content">{describeCall(call)}</td>
-                <td class="py-2 tabular-nums text-content-muted"
-                  >{call.counted || "–"}</td
-                >
+                <td class="py-2 tabular-nums text-content-muted">
+                  {call.counted || "–"}
+                </td>
               </tr>
             {/each}
           </tbody>

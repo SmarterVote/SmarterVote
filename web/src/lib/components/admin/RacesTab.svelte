@@ -886,9 +886,9 @@
 
     <!-- Jurisdiction/State Search -->
     <div class="flex items-center gap-1.5">
-      <label for="jurisdiction-filter" class="text-content-muted text-xs"
-        >Jurisdiction:</label
-      >
+      <label for="jurisdiction-filter" class="text-content-muted text-xs">
+        Jurisdiction:
+      </label>
       <input
         id="jurisdiction-filter"
         type="text"
@@ -900,9 +900,9 @@
 
     <!-- Quality Grade Filter -->
     <div class="flex items-center gap-1.5">
-      <label for="quality-filter" class="text-content-muted text-xs"
-        >Quality:</label
-      >
+      <label for="quality-filter" class="text-content-muted text-xs">
+        Quality:
+      </label>
       <select
         id="quality-filter"
         bind:value={qualityFilter}
@@ -960,8 +960,10 @@
       <button
         type="button"
         class="shrink-0 font-semibold underline"
-        on:click={() => loadData()}>Retry</button
+        on:click={() => loadData()}
       >
+        Retry
+      </button>
     </div>
   {/if}
 
@@ -1036,24 +1038,27 @@
                                 viewBox="0 0 16 16"
                                 class="h-3 w-3"
                                 fill="currentColor"
-                                ><path d="M8 3 3.5 9h9L8 3z" /></svg
                               >
+                                <path d="M8 3 3.5 9h9L8 3z" />
+                              </svg>
                             {:else if header.column.getIsSorted() === "desc"}
                               <svg
                                 viewBox="0 0 16 16"
                                 class="h-3 w-3"
                                 fill="currentColor"
-                                ><path d="M8 13 3.5 7h9L8 13z" /></svg
                               >
+                                <path d="M8 13 3.5 7h9L8 13z" />
+                              </svg>
                             {:else}
                               <svg
                                 viewBox="0 0 16 16"
                                 class="h-3 w-3 opacity-60"
                                 fill="currentColor"
-                                ><path
-                                  d="M8 2.5 4.5 7h7L8 2.5zM8 13.5 4.5 9h7L8 13.5z"
-                                /></svg
                               >
+                                <path
+                                  d="M8 2.5 4.5 7h7L8 2.5zM8 13.5 4.5 9h7L8 13.5z"
+                                />
+                              </svg>
                             {/if}
                           </span>
                         {/if}
@@ -1136,15 +1141,15 @@
                         {cell.getValue() ?? "-"}
                       </div>
                     {:else if cell.column.id === "candidate_count"}
-                      <span class="text-content-muted font-mono"
-                        >{cell.getValue() ?? "-"}</span
-                      >
+                      <span class="text-content-muted font-mono">
+                        {cell.getValue() ?? "-"}
+                      </span>
                     {:else if cell.column.id === "draft_updated_at"}
-                      <span class="text-content-muted whitespace-nowrap"
-                        >{hasDraft(row)
+                      <span class="text-content-muted whitespace-nowrap">
+                        {hasDraft(row)
                           ? formatDate(String(cell.getValue() || ""))
-                          : "-"}</span
-                      >
+                          : "-"}
+                      </span>
                     {:else if cell.column.id === "status"}
                       <div class="flex items-center gap-1.5 flex-wrap">
                         <span
@@ -1194,9 +1199,9 @@
                         {/if}
                       </div>
                     {:else if cell.column.id === "total_runs"}
-                      <span class="text-content-muted font-mono"
-                        >{cell.getValue() ?? 0}</span
-                      >
+                      <span class="text-content-muted font-mono">
+                        {cell.getValue() ?? 0}
+                      </span>
                     {:else if cell.column.id === "quality"}
                       {#if row.quality_grade}
                         <span
@@ -1280,9 +1285,9 @@
           {footerCounts.draft} draft ·
           {footerCounts.active} active
           {#if footerCounts.discoveryOnly > 0}
-            · <span class="text-violet-600 dark:text-violet-400"
-              >{footerCounts.discoveryOnly} discovery-only</span
-            >
+            · <span class="text-violet-600 dark:text-violet-400">
+              {footerCounts.discoveryOnly} discovery-only
+            </span>
           {/if}
         </span>
       </div>

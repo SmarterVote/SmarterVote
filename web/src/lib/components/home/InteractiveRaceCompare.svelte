@@ -108,8 +108,9 @@
       <a
         href="/races/{selectedRace.id}/"
         class="inline-flex shrink-0 items-center gap-1.5 text-sm font-semibold text-primary-700 hover:underline dark:text-primary-300"
-        >Open race page <UiIcon name="arrow-right" size="sm" /></a
       >
+        Open race page <UiIcon name="arrow-right" size="sm" />
+      </a>
     </div>
 
     <div
@@ -123,8 +124,9 @@
           on:click={() => moveRace(-1)}
           class="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-stroke bg-surface text-lg text-content transition hover:border-primary-400 hover:text-primary"
           aria-label="Previous featured race"
-          ><UiIcon name="arrow-left" /></button
         >
+          <UiIcon name="arrow-left" />
+        </button>
         <div
           bind:this={pillList}
           class="chip-scroller hide-scrollbar flex min-w-0 flex-1 gap-2 overflow-x-auto px-3 py-1"
@@ -140,9 +142,9 @@
                 : 'border-stroke bg-surface text-content-muted hover:border-content-subtle hover:text-content'}"
               title="{race.jurisdiction} · {race.office}"
             >
-              <span class="mr-1 font-medium tabular-nums"
-                >{String(index + 1).padStart(2, "0")}</span
-              >
+              <span class="mr-1 font-medium tabular-nums">
+                {String(index + 1).padStart(2, "0")}
+              </span>
               {chipLabel(race)}
             </button>
           {/each}
@@ -151,8 +153,10 @@
           type="button"
           on:click={() => moveRace(1)}
           class="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-stroke bg-surface text-lg text-content transition hover:border-primary-400 hover:text-primary"
-          aria-label="Next featured race"><UiIcon name="arrow-right" /></button
+          aria-label="Next featured race"
         >
+          <UiIcon name="arrow-right" />
+        </button>
       </div>
     </div>
 

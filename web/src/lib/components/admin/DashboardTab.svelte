@@ -323,8 +323,10 @@
   <button
     type="button"
     class="text-xs text-primary hover:underline"
-    on:click={() => refresh()}>Refresh</button
+    on:click={() => refresh()}
   >
+    Refresh
+  </button>
 </div>
 
 {#if loading}
@@ -453,9 +455,9 @@
           </span>
         {/each}
         {#if discoveryOnlyRaces.length > 4}
-          <span class="text-xs text-violet-600 dark:text-violet-400"
-            >+{discoveryOnlyRaces.length - 4} more</span
-          >
+          <span class="text-xs text-violet-600 dark:text-violet-400">
+            +{discoveryOnlyRaces.length - 4} more
+          </span>
         {/if}
       </div>
     </div>
@@ -529,11 +531,13 @@
             <div class="flex items-center justify-between gap-3 text-xs">
               <span
                 class="font-mono text-content-muted truncate"
-                title={item.name}>{item.name}</span
+                title={item.name}
               >
-              <span class="font-semibold text-content shrink-0"
-                >{item.pageviews.toLocaleString()}</span
-              >
+                {item.name}
+              </span>
+              <span class="font-semibold text-content shrink-0">
+                {item.pageviews.toLocaleString()}
+              </span>
             </div>
           {/each}
         </div>
@@ -545,12 +549,12 @@
         <div class="space-y-2">
           {#each traffic.top_referrers.slice(0, 8) as item}
             <div class="flex items-center justify-between gap-3 text-xs">
-              <span class="text-content-muted truncate" title={item.name}
-                >{item.name}</span
-              >
-              <span class="font-semibold text-content shrink-0"
-                >{item.visits.toLocaleString()}</span
-              >
+              <span class="text-content-muted truncate" title={item.name}>
+                {item.name}
+              </span>
+              <span class="font-semibold text-content shrink-0">
+                {item.visits.toLocaleString()}
+              </span>
             </div>
           {/each}
         </div>
@@ -564,8 +568,10 @@
               {#each traffic.countries.slice(0, 6) as item}
                 <span
                   class="rounded-sm bg-surface-alt px-2 py-1 text-xs text-content-muted"
-                  >{item.name} {item.visits}</span
                 >
+                  {item.name}
+                  {item.visits}
+                </span>
               {/each}
             </div>
           </div>
@@ -575,8 +581,10 @@
               {#each traffic.devices.slice(0, 6) as item}
                 <span
                   class="rounded-sm bg-surface-alt px-2 py-1 text-xs text-content-muted"
-                  >{item.name} {item.visits}</span
                 >
+                  {item.name}
+                  {item.visits}
+                </span>
               {/each}
             </div>
           </div>

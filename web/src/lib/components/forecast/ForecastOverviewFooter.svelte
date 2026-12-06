@@ -37,11 +37,11 @@
     <span>AI-generated model projection</span>
     {#if updatedAt}
       <span aria-hidden="true">·</span>
-      <span
-        >Last updated <span class="font-semibold text-content-muted"
-          >{new Date(updatedAt).toLocaleDateString()}</span
-        ></span
-      >
+      <span>
+        Last updated <span class="font-semibold text-content-muted">
+          {new Date(updatedAt).toLocaleDateString()}
+        </span>
+      </span>
     {/if}
   </div>
 </div>

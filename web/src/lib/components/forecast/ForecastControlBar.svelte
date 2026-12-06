@@ -21,9 +21,9 @@
 
 <div class="space-y-3">
   <div class="flex items-center justify-between">
-    <span class="eyebrow text-content-subtle"
-      >{controlCopy(activeTab).probabilitiesHeading}</span
-    >
+    <span class="eyebrow text-content-subtle">
+      {controlCopy(activeTab).probabilitiesHeading}
+    </span>
     {#if activeTab === "senate" && outcomeProbabilities?.tie_50_50}
       <span
         class="text-xs font-semibold text-content-subtle bg-surface-alt px-2 py-0.5 rounded-md border border-stroke/60"
