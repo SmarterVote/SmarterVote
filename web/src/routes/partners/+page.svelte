@@ -28,8 +28,10 @@
     <p>
       A machine-readable <a
         class="text-primary underline hover:no-underline"
-        href="/summaries.json">public race index</a
-      > is available for coverage discovery. Contact us before bulk republication
+        href="/summaries.json"
+      >
+        public race index
+      </a> is available for coverage discovery. Contact us before bulk republication
       or embedding so we can agree on attribution, update expectations, and any source-specific
       limitations.
     </p>

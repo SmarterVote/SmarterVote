@@ -56,8 +56,10 @@
                     fill="none"
                     stroke="currentColor"
                     stroke-width="2.5"
-                    aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" /></svg
-                  >Called
+                    aria-hidden="true"
+                  >
+                    <path d="M3.5 8.5l3 3 6-7" />
+                  </svg>Called
                 </span>
                 {#if call.flip}
                   <span
@@ -71,8 +73,9 @@
                       stroke="currentColor"
                       stroke-width="2"
                       aria-hidden="true"
-                      ><path d="M3 5h9l-2.5-2.5M13 11H4l2.5 2.5" /></svg
-                    >Flip
+                    >
+                      <path d="M3 5h9l-2.5-2.5M13 11H4l2.5 2.5" />
+                    </svg>Flip
                   </span>
                 {/if}
                 {#if call.calledAt && formatAgo(call.calledAt, now)}
@@ -80,14 +83,16 @@
                     class="ml-auto rounded-full bg-surface-alt px-2 py-0.5 text-[11px] font-semibold leading-4 tabular-nums text-content-muted"
                     datetime={call.calledAt}
                     title={clock(call.calledAt)}
-                    >{formatAgo(call.calledAt, now)}</time
                   >
+                    {formatAgo(call.calledAt, now)}
+                  </time>
                 {/if}
               </span>
               <span
                 class="text-sm font-semibold leading-snug text-content group-hover:text-primary-700 dark:group-hover:text-primary-300"
-                >{call.title}</span
               >
+                {call.title}
+              </span>
               <span class="flex items-center gap-2.5">
                 <CandidateAvatar
                   name={call.winner}
@@ -99,39 +104,42 @@
                 />
                 <span class="min-w-0 flex-1">
                   <span class="flex min-w-0 items-center gap-1.5">
-                    <span class="truncate text-sm font-semibold text-content"
-                      >{call.winner} wins</span
-                    >
+                    <span class="truncate text-sm font-semibold text-content">
+                      {call.winner} wins
+                    </span>
                     <span
                       class="shrink-0 rounded-sm px-1 py-px text-[11px] font-bold leading-4 {partyBadgeClass(
                         call.party ?? undefined,
                       )}"
                       title={call.party ?? undefined}
-                      ><span class="sr-only">Party:&nbsp;</span>{partyAbbr(
-                        call.party ?? undefined,
-                      )}</span
                     >
+                      <span class="sr-only">Party:&nbsp;</span>{partyAbbr(
+                        call.party ?? undefined,
+                      )}
+                    </span>
                   </span>
-                  <span class="block truncate text-[11px] text-content-subtle"
-                    >{[
+                  <span class="block truncate text-[11px] text-content-subtle">
+                    {[
                       call.calledBy ? `called by ${call.calledBy}` : "",
                       counted ? `${counted} counted` : "",
                     ]
                       .filter(Boolean)
-                      .join(" · ")}</span
-                  >
+                      .join(" · ")}
+                  </span>
                 </span>
                 {#if shown}
                   <span class="shrink-0 text-right leading-none">
                     <span
                       class="block text-lg font-extrabold tabular-nums text-content"
-                      >{shown.value}</span
                     >
+                      {shown.value}
+                    </span>
                     {#if shown.unit}
                       <span
                         class="mt-1 block text-[10px] font-semibold uppercase tracking-wide text-content-subtle"
-                        >{shown.unit}</span
                       >
+                        {shown.unit}
+                      </span>
                     {/if}
                   </span>
                 {/if}

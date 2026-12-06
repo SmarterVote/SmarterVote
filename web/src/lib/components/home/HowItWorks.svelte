@@ -15,9 +15,9 @@
           <li
             class="relative border-t-2 border-primary-600 pt-5 dark:border-primary-400"
           >
-            <span class="font-mono text-xs font-bold text-primary"
-              >0{index + 1}</span
-            >
+            <span class="font-mono text-xs font-bold text-primary">
+              0{index + 1}
+            </span>
             <h3 class="mt-6 text-2xl font-bold text-content">{step[0]}</h3>
             <p class="mt-3 leading-7 text-content-muted">{step[1]}</p>
           </li>

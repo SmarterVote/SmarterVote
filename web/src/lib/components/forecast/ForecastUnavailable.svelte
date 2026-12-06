@@ -42,8 +42,10 @@
       connection and <a
         href="/forecast/"
         class="text-primary-700 underline dark:text-primary-300"
-        data-sveltekit-reload>try again</a
-      >.
+        data-sveltekit-reload
+      >
+        try again
+      </a>.
     </p>
   {:else}
     <h2 class="text-lg font-black text-content text-center">

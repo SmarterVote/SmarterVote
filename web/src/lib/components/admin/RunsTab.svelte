@@ -985,8 +985,10 @@
       <button
         type="button"
         class="shrink-0 text-xs underline"
-        on:click={() => (actionError = "")}>Dismiss</button
+        on:click={() => (actionError = "")}
       >
+        Dismiss
+      </button>
     </div>
   {:else if actionNotice}
     <div
@@ -997,8 +999,10 @@
       <button
         type="button"
         class="shrink-0 text-xs underline"
-        on:click={() => (actionNotice = "")}>Dismiss</button
+        on:click={() => (actionNotice = "")}
       >
+        Dismiss
+      </button>
     </div>
   {/if}
 
@@ -1103,22 +1107,24 @@
                 <div class="flex items-center justify-between">
                   <span
                     class="text-xs px-1.5 py-0.5 rounded-sm bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300"
-                    >cheap</span
                   >
-                  <span class="text-sm font-bold text-content"
-                    >{formatUsd(pipelineSummary.avg_cheap_usd)}</span
-                  >
+                    cheap
+                  </span>
+                  <span class="text-sm font-bold text-content">
+                    {formatUsd(pipelineSummary.avg_cheap_usd)}
+                  </span>
                 </div>
               {/if}
               {#if pipelineSummary.full_runs > 0}
                 <div class="flex items-center justify-between">
                   <span
                     class="text-xs px-1.5 py-0.5 rounded-sm bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300"
-                    >full</span
                   >
-                  <span class="text-sm font-bold text-content"
-                    >{formatUsd(pipelineSummary.avg_full_usd)}</span
-                  >
+                    full
+                  </span>
+                  <span class="text-sm font-bold text-content">
+                    {formatUsd(pipelineSummary.avg_full_usd)}
+                  </span>
                 </div>
               {/if}
             </div>
@@ -1171,22 +1177,22 @@
             <div class="flex items-center gap-1.5">
               <span class="w-2.5 h-2.5 rounded-xs bg-blue-500 inline-block"
               ></span>
-              <span class="text-xs text-content-muted"
-                ><strong>{pipelineSummary.cheap_runs}</strong> cheap ({formatUsd(
+              <span class="text-xs text-content-muted">
+                <strong>{pipelineSummary.cheap_runs}</strong> cheap ({formatUsd(
                   pipelineSummary.avg_cheap_usd,
-                )} avg)</span
-              >
+                )} avg)
+              </span>
             </div>
           {/if}
           {#if pipelineSummary.full_runs > 0}
             <div class="flex items-center gap-1.5">
               <span class="w-2.5 h-2.5 rounded-xs bg-purple-500 inline-block"
               ></span>
-              <span class="text-xs text-content-muted"
-                ><strong>{pipelineSummary.full_runs}</strong> full ({formatUsd(
+              <span class="text-xs text-content-muted">
+                <strong>{pipelineSummary.full_runs}</strong> full ({formatUsd(
                   pipelineSummary.avg_full_usd,
-                )} avg)</span
-              >
+                )} avg)
+              </span>
             </div>
           {/if}
           {#if topModels.length > 0}
@@ -1254,21 +1260,26 @@
                 {/if}
                 <span
                   class="font-mono text-sm font-medium text-content flex-1 truncate"
-                  >{raceId(run)}</span
                 >
+                  {raceId(run)}
+                </span>
                 <span
                   class="text-xs text-content-subtle capitalize truncate max-w-40"
-                  >{currentStepLabel(run)}</span
                 >
+                  {currentStepLabel(run)}
+                </span>
                 <span
                   class="text-xs font-mono text-content-muted w-10 text-right"
-                  >{runProgress(run)}%</span
                 >
+                  {runProgress(run)}%
+                </span>
                 <span
                   class="text-xs px-2 py-0.5 rounded-full border {getStatusClass(
                     run.status,
-                  )}">{run.status}</span
+                  )}"
                 >
+                  {run.status}
+                </span>
               </span>
               <span class="mt-2 grid grid-cols-[1fr_auto] items-center gap-3">
                 <span
@@ -1286,9 +1297,9 @@
                   {#if m.total > 0}
                     · {formatTokens(m.prompt)}/{formatTokens(m.completion)} tokens{/if}
                   {#if m.cost > 0}
-                    · <span class="font-semibold text-content-muted"
-                      >{formatUsd(m.cost)}</span
-                    >{/if}
+                    · <span class="font-semibold text-content-muted">
+                      {formatUsd(m.cost)}
+                    </span>{/if}
                 </span>
               </span>
             </button>
@@ -1357,16 +1368,19 @@
             </svg>
             <span
               class="font-mono text-sm font-medium text-content flex-1 truncate"
-              >{item.race_id}</span
             >
+              {item.race_id}
+            </span>
             <span
               class="text-xs px-2 py-0.5 rounded-full border {getStatusClass(
                 'pending',
-              )}">pending</span
+              )}"
             >
-            <span class="text-xs text-content-faint"
-              >{timeAgo(item.created_at)}</span
-            >
+              pending
+            </span>
+            <span class="text-xs text-content-faint">
+              {timeAgo(item.created_at)}
+            </span>
           </div>
         {/each}
       </div>
@@ -1442,29 +1456,29 @@
       >
         <div>
           <span class="text-content-faint block">Matched Cost:</span>
-          <span class="font-bold text-content text-sm"
-            >{formatUsd(aggregations.cost)}</span
-          >
+          <span class="font-bold text-content text-sm">
+            {formatUsd(aggregations.cost)}
+          </span>
         </div>
         <div>
           <span class="text-content-faint block">Avg Duration:</span>
-          <span class="font-bold text-content text-sm"
-            >{aggregations.avgDurationMs
+          <span class="font-bold text-content text-sm">
+            {aggregations.avgDurationMs
               ? formatMs(aggregations.avgDurationMs)
-              : "—"}</span
-          >
+              : "—"}
+          </span>
         </div>
         <div>
           <span class="text-content-faint block">Total Tokens:</span>
-          <span class="font-bold text-content text-sm"
-            >{formatTokens(aggregations.tokens)}</span
-          >
+          <span class="font-bold text-content text-sm">
+            {formatTokens(aggregations.tokens)}
+          </span>
         </div>
         <div>
           <span class="text-content-faint block">Total Searches:</span>
-          <span class="font-bold text-content text-sm"
-            >{aggregations.searches}</span
-          >
+          <span class="font-bold text-content text-sm">
+            {aggregations.searches}
+          </span>
         </div>
       </div>
     {/if}
@@ -1486,43 +1500,47 @@
             <span class="flex items-center gap-3">
               <span
                 class="font-mono text-sm font-medium text-content flex-1 truncate"
-                >{raceId(run)}</span
               >
+                {raceId(run)}
+              </span>
               <span
                 class="text-xs px-2 py-0.5 rounded-full border {getStatusClass(
                   run.status,
-                )}">{run.status}</span
+                )}"
               >
+                {run.status}
+              </span>
             </span>
             <span
               class="mt-1 flex items-center gap-3 text-xs text-content-faint flex-wrap"
             >
               <span>{timeAgo(run.started_at)}</span>
-              {#if run.duration_ms}<span>· {formatMs(run.duration_ms)}</span
-                >{/if}
+              {#if run.duration_ms}<span>
+                  · {formatMs(run.duration_ms)}
+                </span>{/if}
               <span>· {modelLabel(run)}</span>
               {#if metrics.total > 0}
-                <span
-                  >· {formatTokens(metrics.prompt)} / {formatTokens(
+                <span>
+                  · {formatTokens(metrics.prompt)} / {formatTokens(
                     metrics.completion,
-                  )} tokens</span
-                >
+                  )} tokens
+                </span>
               {/if}
               {#if metrics.cost > 0}
-                <span class="font-semibold text-content-muted"
-                  >· {formatUsd(metrics.cost)}</span
-                >
+                <span class="font-semibold text-content-muted">
+                  · {formatUsd(metrics.cost)}
+                </span>
               {/if}
               {#if metrics.searches > 0}
-                <span
-                  >· {metrics.searches} search{metrics.searches === 1
+                <span>
+                  · {metrics.searches} search{metrics.searches === 1
                     ? ""
-                    : "es"}</span
-                >
+                    : "es"}
+                </span>
               {/if}
-              {#if run.options?.goal}<span class="text-content-subtle truncate"
-                  >· {run.options.goal}</span
-                >{/if}
+              {#if run.options?.goal}<span class="text-content-subtle truncate">
+                  · {run.options.goal}
+                </span>{/if}
             </span>
           </button>
         {/each}
@@ -1647,8 +1665,9 @@
           {#if id === selectedRunId}
             <span
               class="px-1.5 py-0.5 bg-blue-100 dark:bg-blue-900 text-blue-800 dark:text-blue-200 rounded-sm font-bold"
-              >{id}</span
             >
+              {id}
+            </span>
           {:else}
             <button
               type="button"
@@ -1717,34 +1736,34 @@
           </div>
           <div>
             <span class="text-content-faint">Model:</span>
-            <span class="ml-1 text-content font-mono"
-              >{selectedRunDetail.options?.research_model ||
-                (selectedRunDetail.options?.cheap_mode ? "mini" : "full")}</span
-            >
+            <span class="ml-1 text-content font-mono">
+              {selectedRunDetail.options?.research_model ||
+                (selectedRunDetail.options?.cheap_mode ? "mini" : "full")}
+            </span>
           </div>
           <div>
             <span class="text-content-faint">Duration:</span>
-            <span class="ml-1 text-content"
-              >{selectedRunDetail.duration_ms
+            <span class="ml-1 text-content">
+              {selectedRunDetail.duration_ms
                 ? formatMs(selectedRunDetail.duration_ms)
                 : selectedMetricsRecord?.duration_s
                   ? `${selectedMetricsRecord.duration_s}s`
-                  : "—"}</span
-            >
+                  : "—"}
+            </span>
           </div>
           <div>
             <span class="text-content-faint">Cost:</span>
-            <span class="ml-1 text-content font-semibold"
-              >{formatExactUsd(m.cost)}</span
-            >
+            <span class="ml-1 text-content font-semibold">
+              {formatExactUsd(m.cost)}
+            </span>
           </div>
           <div>
             <span class="text-content-faint">Tokens:</span>
-            <span class="ml-1 text-content font-mono"
-              >{formatTokens(m.prompt)} / {formatTokens(m.completion)} ({formatTokens(
+            <span class="ml-1 text-content font-mono">
+              {formatTokens(m.prompt)} / {formatTokens(m.completion)} ({formatTokens(
                 m.total,
-              )} total)</span
-            >
+              )} total)
+            </span>
           </div>
           <div>
             <span class="text-content-faint">Searches:</span>
@@ -1752,9 +1771,9 @@
           </div>
           <div class="col-span-2">
             <span class="text-content-faint">Time:</span>
-            <span class="ml-1 text-content"
-              >{formatDate(selectedRunDetail.started_at)}</span
-            >
+            <span class="ml-1 text-content">
+              {formatDate(selectedRunDetail.started_at)}
+            </span>
           </div>
           {#if selectedRunDetail.options?.goal}
             <div class="col-span-2">
@@ -1780,9 +1799,9 @@
                   class="flex items-center justify-between text-xs p-2 rounded-sm bg-surface border border-stroke"
                 >
                   <div class="flex flex-col">
-                    <span class="font-medium capitalize"
-                      >{step.label || step.name.replaceAll("_", " ")}</span
-                    >
+                    <span class="font-medium capitalize">
+                      {step.label || step.name.replaceAll("_", " ")}
+                    </span>
                     <span class="text-[0.625rem] text-content-faint mt-0.5">
                       {#if step.duration_ms}{formatMs(step.duration_ms)}{/if}
                       {#if step.prompt_tokens || step.completion_tokens}
@@ -1797,15 +1816,17 @@
                   </div>
                   <div class="flex items-center gap-2">
                     {#if step.progress_pct != null && step.status === "running"}
-                      <span class="text-[0.625rem] text-content-faint"
-                        >{step.progress_pct}%</span
-                      >
+                      <span class="text-[0.625rem] text-content-faint">
+                        {step.progress_pct}%
+                      </span>
                     {/if}
                     <span
                       class="px-1.5 py-0.5 rounded-full text-[0.625rem] border {getStatusClass(
                         step.status,
-                      )}">{step.status}</span
+                      )}"
                     >
+                      {step.status}
+                    </span>
                   </div>
                 </div>
               {/each}
@@ -1863,14 +1884,14 @@
                 log.level,
               )}"
             >
-              <span class="text-content-faint"
-                >[{log.timestamp
+              <span class="text-content-faint">
+                [{log.timestamp
                   ? new Date(log.timestamp).toLocaleTimeString()
-                  : ""}]</span
-              >
-              <span class="font-semibold text-[0.625rem]"
-                >[{(log.level ?? "info").toUpperCase()}]</span
-              >
+                  : ""}]
+              </span>
+              <span class="font-semibold text-[0.625rem]">
+                [{(log.level ?? "info").toUpperCase()}]
+              </span>
               {log.message}
             </div>
           {/each}

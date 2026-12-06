@@ -487,25 +487,25 @@
            from screen readers here to avoid reading it twice. -->
       <p class="text-sm text-content-muted">
         {#if hasActiveFilters}
-          <span aria-hidden="true"
-            ><span class="font-medium text-content">{filteredRaces.length}</span
-            >
-            {filteredRaces.length === 1 ? "race" : "races"} found</span
-          >
+          <span aria-hidden="true">
+            <span class="font-medium text-content">{filteredRaces.length}</span>
+            {filteredRaces.length === 1 ? "race" : "races"} found
+          </span>
           <button
             type="button"
             on:click={clearFilters}
             class="ml-2 underline underline-offset-2 hover:text-content transition-colors"
-            >clear filters</button
           >
+            clear filters
+          </button>
         {:else if !loading}
-          <span aria-hidden="true"
-            >Showing <span class="font-medium text-content"
-              >{visibleRaces.length}</span
-            >
+          <span aria-hidden="true">
+            Showing <span class="font-medium text-content">
+              {visibleRaces.length}
+            </span>
             of <span class="font-medium text-content">{races.length}</span>
-            races</span
-          >
+            races
+          </span>
         {/if}
       </p>
     </div>
@@ -558,8 +558,10 @@
           <a
             href="/elections/"
             class="text-primary underline underline-offset-2"
-            data-sveltekit-reload>try again</a
-          >.
+            data-sveltekit-reload
+          >
+            try again
+          </a>.
         </p>
       </div>
     {:else if filteredRaces.length === 0}

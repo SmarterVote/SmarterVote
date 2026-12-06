@@ -28,8 +28,10 @@
       stroke="currentColor"
       stroke-width="2.25"
       stroke-linecap="round"
-      stroke-linejoin="round"><path d="M3 8.5l3.25 3.25L13 5" /></svg
+      stroke-linejoin="round"
     >
+      <path d="M3 8.5l3.25 3.25L13 5" />
+    </svg>
     {label}
   </span>
 {/if}

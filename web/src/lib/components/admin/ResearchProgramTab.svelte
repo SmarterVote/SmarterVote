@@ -263,9 +263,9 @@
       demand, and actual pipeline spend.
     </p>
   </div>
-  <button type="button" class="btn-secondary text-sm" on:click={loadData}
-    >Refresh</button
-  >
+  <button type="button" class="btn-secondary text-sm" on:click={loadData}>
+    Refresh
+  </button>
 </div>
 
 {#if loading}
@@ -324,45 +324,55 @@
       placeholder="Race, state, or office"
       bind:value={search}
     />
-    <select class="input" aria-label="State" bind:value={stateFilter}
-      ><option value="all">All states</option>{#each states as state}<option
-          value={state}>{state}</option
-        >{/each}</select
-    >
+    <select class="input" aria-label="State" bind:value={stateFilter}>
+      <option value="all">All states</option>{#each states as state}<option
+          value={state}
+        >
+          {state}
+        </option>{/each}
+    </select>
     <select
       class="input"
       aria-label="Discovery state"
       bind:value={discoveryFilter}
     >
       <option value="all">All discovery states</option><option
-        value="waiting_event">Waiting event</option
-      ><option value="stabilizing">Stabilizing</option><option value="ready"
-        >Ready</option
-      ><option value="review_required">Review required</option><option
-        value="complete">Complete</option
-      ><option value="queued">Queued</option><option value="running"
-        >Running</option
-      ><option value="manual_review">Manual review</option>
+        value="waiting_event"
+      >
+        Waiting event
+      </option><option value="stabilizing">Stabilizing</option><option
+        value="ready"
+      >
+        Ready
+      </option><option value="review_required">Review required</option><option
+        value="complete"
+      >
+        Complete
+      </option><option value="queued">Queued</option><option value="running">
+        Running
+      </option><option value="manual_review">Manual review</option>
     </select>
     <select class="input" aria-label="Issue state" bind:value={issueFilter}>
       <option value="all">All issue states</option><option
-        value="blocked_roster">Blocked on roster</option
-      ><option value="ready">Ready</option><option value="complete"
-        >Complete</option
-      ><option value="manual_review">Manual review</option>
+        value="blocked_roster"
+      >
+        Blocked on roster
+      </option><option value="ready">Ready</option><option value="complete">
+        Complete
+      </option><option value="manual_review">Manual review</option>
     </select>
-    <span class="self-center text-sm text-content-subtle"
-      >{filteredRows.length} races · sorted by 30-day demand</span
-    >
+    <span class="self-center text-sm text-content-subtle">
+      {filteredRows.length} races · sorted by 30-day demand
+    </span>
   </div>
 
   {#if status.orphaned_catalog_race_ids.length}
     <div
       class="mb-4 rounded-sm border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-900/20 dark:text-amber-200"
     >
-      <strong
-        >{status.orphaned_catalog_race_ids.length} unverified catalog record(s):</strong
-      >
+      <strong>
+        {status.orphaned_catalog_race_ids.length} unverified catalog record(s):
+      </strong>
       {status.orphaned_catalog_race_ids.join(", ")}
     </div>
   {/if}
@@ -377,76 +387,79 @@
         <button
           type="button"
           class="text-sm text-content-subtle hover:underline"
-          on:click={() => (selected = null)}>Close</button
+          on:click={() => (selected = null)}
         >
+          Close
+        </button>
       </div>
       <div class="grid gap-3 md:grid-cols-3">
-        <label class="text-sm"
-          >State<select class="input mt-1 w-full" bind:value={resultState}
-            ><option value="waiting">Waiting</option><option value="stabilizing"
-              >Stabilizing</option
-            ><option value="stable">Stable</option><option
-              value="runoff_pending">Runoff pending</option
-            ><option value="manual_review">Manual review</option></select
-          ></label
-        >
-        <label class="text-sm"
-          >Operator<input
+        <label class="text-sm">
+          State<select class="input mt-1 w-full" bind:value={resultState}>
+            <option value="waiting">Waiting</option><option value="stabilizing">
+              Stabilizing
+            </option><option value="stable">Stable</option><option
+              value="runoff_pending"
+            >
+              Runoff pending
+            </option><option value="manual_review">Manual review</option>
+          </select>
+        </label>
+        <label class="text-sm">
+          Operator<input
             class="input mt-1 w-full"
             required
             bind:value={operator}
-          /></label
-        >
-        <label class="text-sm"
-          >Blocker / note<input
-            class="input mt-1 w-full"
-            bind:value={blocker}
-          /></label
-        >
+          />
+        </label>
+        <label class="text-sm">
+          Blocker / note<input class="input mt-1 w-full" bind:value={blocker} />
+        </label>
         {#if resultState === "stable"}
-          <label class="text-sm"
-            >Verified event<select
+          <label class="text-sm">
+            Verified event<select
               class="input mt-1 w-full"
               required
               bind:value={selectedEventKey}
-              >{#each researchEventChoices(selected.manifest) as event}<option
+            >
+              {#each researchEventChoices(selected.manifest) as event}<option
                   value={event.key}
-                  >{event.kind} · {shortDate(event.eventDate)}</option
-                >{/each}</select
-            ></label
-          >
-          <label class="text-sm md:col-span-3"
-            >Official results URL<input
+                >
+                  {event.kind} · {shortDate(event.eventDate)}
+                </option>{/each}
+            </select>
+          </label>
+          <label class="text-sm md:col-span-3">
+            Official results URL<input
               class="input mt-1 w-full"
               type="url"
               required
               bind:value={officialResultUrl}
-            /></label
-          >
-          <label class="text-sm"
-            >First check<input
+            />
+          </label>
+          <label class="text-sm">
+            First check<input
               class="input mt-1 w-full"
               type="datetime-local"
               required
               bind:value={firstCheckedAt}
-            /></label
-          >
-          <label class="text-sm"
-            >Second check (≥6h later)<input
+            />
+          </label>
+          <label class="text-sm">
+            Second check (≥6h later)<input
               class="input mt-1 w-full"
               type="datetime-local"
               required
               bind:value={secondCheckedAt}
-            /></label
-          >
-          <label class="text-sm"
-            >Advancing candidates<input
+            />
+          </label>
+          <label class="text-sm">
+            Advancing candidates<input
               class="input mt-1 w-full"
               required
               placeholder="Name, Name"
               bind:value={advancingNames}
-            /></label
-          >
+            />
+          </label>
           {#if selected.checkpoint?.result_fingerprint}
             <label class="flex items-center gap-2 text-sm md:col-span-3">
               <input type="checkbox" bind:checked={discoveryReviewed} />
@@ -456,19 +469,23 @@
         {/if}
       </div>
       <div class="mt-3 flex items-center gap-3">
-        <button class="btn-primary text-sm" type="submit" disabled={saving}
-          >{saving ? "Saving…" : "Save checkpoint"}</button
-        >{#if notice}
+        <button class="btn-primary text-sm" type="submit" disabled={saving}>
+          {saving ? "Saving…" : "Save checkpoint"}
+        </button>{#if notice}
           {#if noticeType === "error"}
             <span
               class="rounded-sm border border-red-300 bg-red-50 px-2 py-1 text-sm text-red-800 dark:border-red-800 dark:bg-red-950/40 dark:text-red-200"
-              role="alert">{notice}</span
+              role="alert"
             >
+              {notice}
+            </span>
           {:else}
             <span
               class="rounded-sm border border-green-300 bg-green-50 px-2 py-1 text-sm text-green-800 dark:border-green-800 dark:bg-green-950/40 dark:text-green-200"
-              role="status">{notice}</span
+              role="status"
             >
+              {notice}
+            </span>
           {/if}
         {/if}
       </div>
@@ -479,98 +496,116 @@
     <table class="min-w-full text-sm">
       <thead
         class="bg-surface-alt text-left text-xs uppercase tracking-wide text-content-subtle"
-        ><tr
-          ><th scope="col" class="p-3">Race</th><th scope="col" class="p-3"
-            >Primary</th
-          ><th scope="col" class="p-3">Result proof</th><th
-            scope="col"
-            class="p-3">Discovery</th
-          ><th scope="col" class="p-3">Issues</th><th scope="col" class="p-3"
-            >Artifact stage</th
-          ><th scope="col" class="p-3 text-right">30d views</th><th
-            scope="col"
-            class="p-3 text-right">Spend</th
-          ><th scope="col" class="p-3"><span class="sr-only">Actions</span></th
-          ></tr
-        ></thead
       >
+        <tr>
+          <th scope="col" class="p-3">Race</th><th scope="col" class="p-3">
+            Primary
+          </th><th scope="col" class="p-3">Result proof</th><th
+            scope="col"
+            class="p-3"
+          >
+            Discovery
+          </th><th scope="col" class="p-3">Issues</th><th
+            scope="col"
+            class="p-3"
+          >
+            Artifact stage
+          </th><th scope="col" class="p-3 text-right">30d views</th><th
+            scope="col"
+            class="p-3 text-right"
+          >
+            Spend
+          </th><th scope="col" class="p-3">
+            <span class="sr-only">Actions</span>
+          </th>
+        </tr>
+      </thead>
       <tbody class="divide-y divide-stroke">
         {#each filteredRows as row}
           <tr class="hover:bg-surface-alt/60">
-            <td class="p-3"
-              ><a
+            <td class="p-3">
+              <a
                 class="font-medium text-blue-600 hover:underline"
                 href={`/races/${row.race_id}`}
                 target="_blank"
-                rel="noreferrer">{row.race_id}</a
+                rel="noreferrer"
               >
+                {row.race_id}
+              </a>
               <div class="text-xs text-content-subtle">
                 {row.manifest.state} · {row.manifest.office.replaceAll(
                   "_",
                   " ",
                 )}
-              </div></td
-            >
-            <td class="p-3"
-              ><div>{shortDate(row.manifest.primary_date)}</div>
+              </div>
+            </td>
+            <td class="p-3">
+              <div>{shortDate(row.manifest.primary_date)}</div>
               {#if row.manifest.runoff_date}<div
                   class="text-xs text-content-subtle"
                 >
                   Runoff {shortDate(row.manifest.runoff_date)}
-                </div>{/if}</td
-            >
-            <td class="p-3"
-              ><span
+                </div>{/if}
+            </td>
+            <td class="p-3">
+              <span
                 class={`rounded-full px-2 py-1 text-xs ${badge(row.checkpoint?.result_state ?? "waiting")}`}
-                >{(row.checkpoint?.result_state ?? "waiting").replaceAll(
+              >
+                {(row.checkpoint?.result_state ?? "waiting").replaceAll(
                   "_",
                   " ",
-                )}</span
-              >
+                )}
+              </span>
               {#if row.checkpoint?.advancing_names?.length}
                 <div class="mt-1 max-w-48 text-xs text-content-subtle">
                   {row.checkpoint.advancing_names.join(", ")}
                 </div>
-              {/if}</td
-            >
-            <td class="p-3"
-              ><span
+              {/if}
+            </td>
+            <td class="p-3">
+              <span
                 class={`rounded-full px-2 py-1 text-xs ${badge(row.discovery_state)}`}
-                >{row.discovery_state.replaceAll("_", " ")}</span
-              ></td
-            >
-            <td class="p-3"
-              ><span
+              >
+                {row.discovery_state.replaceAll("_", " ")}
+              </span>
+            </td>
+            <td class="p-3">
+              <span
                 class={`rounded-full px-2 py-1 text-xs ${badge(row.issue_state)}`}
-                >{row.issue_state.replaceAll("_", " ")}</span
-              ></td
-            >
-            <td class="p-3"
-              ><div>
+              >
+                {row.issue_state.replaceAll("_", " ")}
+              </span>
+            </td>
+            <td class="p-3">
+              <div>
                 {row.latest.exists
                   ? row.latest.contest_stage.replaceAll("_", " ")
                   : "No artifact"}
               </div>
               <div class="text-xs text-content-subtle">
                 {row.latest.exists ? row.latest_source : "manifest only"}
-              </div></td
-            >
-            <td class="p-3 text-right tabular-nums"
-              >{(trafficByRace.get(row.race_id) ?? 0).toLocaleString()}</td
-            >
+              </div>
+            </td>
+            <td class="p-3 text-right tabular-nums">
+              {(trafficByRace.get(row.race_id) ?? 0).toLocaleString()}
+            </td>
             <td
               class="p-3 text-right tabular-nums"
               title={Object.entries(row.cost.by_workflow)
                 .map(([key, value]) => `${key}: ${money(value)}`)
-                .join(" · ")}>{money(row.cost.total_usd)}</td
+                .join(" · ")}
             >
-            <td class="p-3"
-              ><button
+              {money(row.cost.total_usd)}
+            </td>
+            <td class="p-3">
+              <button
                 type="button"
                 class="text-xs text-blue-600 hover:underline"
-                on:click={() => editCheckpoint(row)}>Checkpoint</button
-              ></td
-            >
+                on:click={() => editCheckpoint(row)}
+              >
+                Checkpoint
+              </button>
+            </td>
           </tr>
         {/each}
       </tbody>

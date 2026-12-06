@@ -41,15 +41,18 @@
       >
         <span
           class="block text-xs font-bold leading-tight sm:hidden"
-          aria-hidden="true">{SHORT_LABELS[rating]}</span
+          aria-hidden="true"
         >
+          {SHORT_LABELS[rating]}
+        </span>
         <span
           class="sr-only sm:not-sr-only sm:block sm:whitespace-nowrap sm:text-xs sm:font-bold sm:leading-tight"
-          >{formatRating(rating)}</span
         >
-        <span class="mt-1 block text-base font-bold tabular-nums sm:text-lg"
-          ><span class="sr-only">: </span>{ratingCounts[rating] ?? 0}</span
-        >
+          {formatRating(rating)}
+        </span>
+        <span class="mt-1 block text-base font-bold tabular-nums sm:text-lg">
+          <span class="sr-only">: </span>{ratingCounts[rating] ?? 0}
+        </span>
       </li>
     {/each}
   </ul>

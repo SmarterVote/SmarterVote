@@ -177,8 +177,10 @@
   <button
     type="button"
     class="text-xs text-blue-600 hover:underline"
-    on:click={load}>Refresh</button
+    on:click={load}
   >
+    Refresh
+  </button>
 </div>
 
 {#if loading}
@@ -332,11 +334,13 @@
             <div class="flex items-center justify-between gap-3 text-xs">
               <span
                 class="font-mono text-content-muted truncate"
-                title={r.race_id}>{r.race_id}</span
+                title={r.race_id}
               >
-              <span class="font-semibold text-content shrink-0"
-                >{usd(r.usd, 3)}</span
-              >
+                {r.race_id}
+              </span>
+              <span class="font-semibold text-content shrink-0">
+                {usd(r.usd, 3)}
+              </span>
             </div>
           {/each}
         </div>
@@ -366,12 +370,12 @@
         {#each gcp.by_service ?? [] as line}
           <div>
             <div class="flex items-center justify-between gap-3 text-xs mb-0.5">
-              <span class="text-content-muted truncate" title={line.service}
-                >{line.service}</span
-              >
-              <span class="font-semibold text-content shrink-0"
-                >{usd(line.net_usd, 2)}</span
-              >
+              <span class="text-content-muted truncate" title={line.service}>
+                {line.service}
+              </span>
+              <span class="font-semibold text-content shrink-0">
+                {usd(line.net_usd, 2)}
+              </span>
             </div>
             <div class="h-1.5 rounded-sm bg-surface-alt overflow-hidden">
               <div
