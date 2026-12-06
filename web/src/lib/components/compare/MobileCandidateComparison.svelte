@@ -113,8 +113,9 @@
     >
       <span
         class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-emerald-200 bg-white font-extrabold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-200"
-        >{race.validation_grade.grade}</span
       >
+        {race.validation_grade.grade}
+      </span>
       <div class="text-xs leading-5 text-content-muted">
         <strong class="text-content">Automated research score:</strong>
         {race.validation_grade.score}/100<ReviewScoreInfo
@@ -142,13 +143,13 @@
           size={56}
           loading="eager"
         />
-        <span class="mt-2 text-sm font-extrabold text-content"
-          >{candidate.name}</span
-        >
+        <span class="mt-2 text-sm font-extrabold text-content">
+          {candidate.name}
+        </span>
         {#if candidate.party}
-          <span class="mt-1 text-xs font-semibold text-content-muted"
-            >{partyAbbr(candidate.party)}</span
-          >
+          <span class="mt-1 text-xs font-semibold text-content-muted">
+            {partyAbbr(candidate.party)}
+          </span>
         {/if}
       </a>
     {/each}
@@ -172,8 +173,9 @@
         <details class="mt-1 text-content-subtle">
           <summary
             class="inline-flex min-h-11 cursor-pointer items-center font-semibold text-primary hover:underline"
-            >Show the {noPositionIssues.length} issues we checked</summary
           >
+            Show the {noPositionIssues.length} issues we checked
+          </summary>
           <p class="leading-6">{noPositionIssues.join(", ")}</p>
         </details>
       </div>
@@ -181,8 +183,9 @@
       <label
         for={issueSelectId}
         class="text-xs font-extrabold uppercase tracking-wider text-content-subtle"
-        >Compare an issue</label
       >
+        Compare an issue
+      </label>
       <select
         id={issueSelectId}
         bind:value={selectedIssue}
@@ -241,10 +244,8 @@
               >
                 {isExpanded ? "Show less" : "Show more"}
                 <span class="sr-only">
-                  of {candidate.name} on {getIssueDisplayName(
-                    selectedIssue,
-                  )}</span
-                >
+                  of {candidate.name} on {getIssueDisplayName(selectedIssue)}
+                </span>
               </button>
             {/if}
             {#if !noPosition && stance?.sources?.length && (!collapseText || isExpanded || !isTruncated)}
@@ -269,8 +270,8 @@
                     <span class="sr-only">
                       for {candidate.name} on {getIssueDisplayName(
                         selectedIssue,
-                      )}</span
-                    >
+                      )}
+                    </span>
                   </button>
                 {/if}
               </div>
@@ -280,9 +281,9 @@
       </div>
       {#if noPositionIssues.length > 0}
         <p class="mt-4 text-sm leading-6 text-content-subtle">
-          <span class="font-semibold text-content-muted"
-            >No public position found from anyone compared:</span
-          >
+          <span class="font-semibold text-content-muted">
+            No public position found from anyone compared:
+          </span>
           {noPositionIssues.join(", ")}
         </p>
       {/if}
@@ -309,8 +310,9 @@
         <a
           href="/races/{race.id}/{isDraftPreview ? '?draft=true' : ''}#forecast"
           class="inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-primary hover:underline"
-          >View forecast <UiIcon name="arrow-right" size="sm" /></a
         >
+          View forecast <UiIcon name="arrow-right" size="sm" />
+        </a>
       </div>
       {#if forecastRows.length > 0}
         <dl class="mt-3 grid grid-cols-2 gap-2">

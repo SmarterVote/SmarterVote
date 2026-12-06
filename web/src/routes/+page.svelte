@@ -105,31 +105,33 @@
             href="/my-ballot/"
             class="group rounded-xl bg-primary-700 px-5 py-4 text-white shadow-xs transition hover:-translate-y-0.5 hover:bg-primary-800 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-600 dark:bg-primary-600 dark:hover:bg-primary-500"
           >
-            <span class="flex items-center justify-between font-bold"
-              >Explore my ballot <span
+            <span class="flex items-center justify-between font-bold">
+              Explore my ballot <span
                 class="inline-flex transition group-hover:translate-x-1"
-                ><UiIcon name="arrow-right" /></span
-              ></span
-            >
-            <span class="mt-1 block text-sm text-white"
-              >{resultsSeason
+              >
+                <UiIcon name="arrow-right" />
+              </span>
+            </span>
+            <span class="mt-1 block text-sm text-white">
+              {resultsSeason
                 ? "See results for the races tied to your address"
-                : "Find the national races tied to your address"}</span
-            >
+                : "Find the national races tied to your address"}
+            </span>
           </a>
           <a
             href="/elections/"
             class="group rounded-xl border border-stroke bg-surface px-5 py-4 text-content shadow-xs transition hover:-translate-y-0.5 hover:border-primary-400 hover:shadow-md"
           >
-            <span class="flex items-center justify-between font-bold"
-              >Browse all elections <span
+            <span class="flex items-center justify-between font-bold">
+              Browse all elections <span
                 class="inline-flex text-primary transition group-hover:translate-x-1"
-                ><UiIcon name="arrow-right" /></span
-              ></span
-            >
-            <span class="mt-1 block text-sm text-content-muted"
-              >Explore every published candidate guide</span
-            >
+              >
+                <UiIcon name="arrow-right" />
+              </span>
+            </span>
+            <span class="mt-1 block text-sm text-content-muted">
+              Explore every published candidate guide
+            </span>
           </a>
         </div>
       </div>
@@ -166,8 +168,9 @@
       <a
         href="/my-ballot/"
         class="mt-9 inline-flex min-h-12 items-center gap-2 rounded-lg bg-white px-7 py-3 font-semibold text-primary-800 shadow-xs transition hover:bg-primary-50 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
-        >Find my elections <UiIcon name="arrow-right" /></a
       >
+        Find my elections <UiIcon name="arrow-right" />
+      </a>
       <p class="mx-auto mt-10 max-w-lg text-sm leading-6 text-primary-100">
         Smarter.Vote's 2026 research was funded entirely by its founder. Reader
         support is what will let us cover state and local races and keep going
@@ -175,8 +178,9 @@
         <a
           href="/support/"
           class="font-semibold text-white underline underline-offset-2 hover:no-underline"
-          >Support the project</a
-        >.
+        >
+          Support the project
+        </a>.
       </p>
     </div>
   </section>

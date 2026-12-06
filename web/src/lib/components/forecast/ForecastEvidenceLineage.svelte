@@ -16,8 +16,9 @@
   <div class="pt-2 border-t border-stroke/20" data-testid="evidence-lineage">
     <span
       class="font-bold text-content uppercase tracking-wider text-xs block mb-1"
-      >Evidence behind this forecast</span
     >
+      Evidence behind this forecast
+    </span>
     <ul class="grid gap-1.5">
       {#each stated as item}
         <li class="rounded-lg bg-surface border border-stroke/60 px-3 py-2">
@@ -37,8 +38,9 @@
           {:else if item.source_url}
             <span
               class="mt-1 block text-xs text-content-subtle truncate max-w-[180px]"
-              >{item.source_url}</span
             >
+              {item.source_url}
+            </span>
           {/if}
         </li>
       {/each}

@@ -360,8 +360,9 @@
               ? "page"
               : undefined}
             class="inline-flex min-h-11 items-center whitespace-nowrap px-2 py-3 text-base text-content-muted hover:text-content sh-nav-link"
-            >Admin</a
           >
+            Admin
+          </a>
         {/if}
       </nav>
 
@@ -371,9 +372,9 @@
           : 'hidden'} sh-search"
         bind:this={searchContainer}
       >
-        <label class="sr-only" for="site-search"
-          >Search elections and candidates</label
-        >
+        <label class="sr-only" for="site-search">
+          Search elections and candidates
+        </label>
         <div
           class="sr-only"
           role="status"
@@ -409,16 +410,19 @@
             on:click={clearSearch}
             class="absolute inset-y-0 right-0 inline-flex min-h-11 min-w-11 items-center justify-center text-content-subtle hover:text-content"
             aria-label="Clear search"
-            ><svg
+          >
+            <svg
               aria-hidden="true"
               viewBox="0 0 24 24"
               class="h-4 w-4"
               fill="none"
               stroke="currentColor"
               stroke-width="2"
-              stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg
-            ></button
-          >
+              stroke-linecap="round"
+            >
+              <path d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
         {/if}
 
         {#if open && totalMatches > 0}
@@ -448,9 +452,9 @@
                     aria-selected={index === activeIndex}
                   >
                     <span class="block truncate font-medium">{race.t}</span>
-                    <span class="block truncate text-content-subtle"
-                      >{race.s}</span
-                    >
+                    <span class="block truncate text-content-subtle">
+                      {race.s}
+                    </span>
                   </button>
                 {/each}
               </div>
@@ -477,14 +481,14 @@
                     role="option"
                     aria-selected={itemIndex === activeIndex}
                   >
-                    <span class="block truncate font-medium"
-                      >{candidate.name}</span
-                    >
-                    <span class="block truncate text-content-subtle"
-                      >{[candidate.party, candidate.raceTitle]
+                    <span class="block truncate font-medium">
+                      {candidate.name}
+                    </span>
+                    <span class="block truncate text-content-subtle">
+                      {[candidate.party, candidate.raceTitle]
                         .filter(Boolean)
-                        .join(" · ")}</span
-                    >
+                        .join(" · ")}
+                    </span>
                   </button>
                 {/each}
               </div>
@@ -521,15 +525,17 @@
                 <a
                   href="/elections/"
                   class="inline-flex min-h-11 items-center font-semibold text-primary-700 hover:underline dark:text-primary-300"
-                  >Browse all elections</a
                 >
+                  Browse all elections
+                </a>
               </li>
               <li>
                 <a
                   href="/my-ballot/"
                   class="inline-flex min-h-11 items-center font-semibold text-primary-700 hover:underline dark:text-primary-300"
-                  >Find races by address</a
                 >
+                  Find races by address
+                </a>
               </li>
             </ul>
           </div>

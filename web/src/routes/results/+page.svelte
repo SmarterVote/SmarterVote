@@ -342,21 +342,21 @@
     <div
       class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-semibold text-content-subtle"
     >
-      <span class="sr-only" aria-live="polite"
-        >{$liveResultsState.status === "error"
+      <span class="sr-only" aria-live="polite">
+        {$liveResultsState.status === "error"
           ? "Live updates are unavailable right now."
           : stale
             ? ""
             : updatedAt
               ? "Live results."
-              : ""}</span
-      >
+              : ""}
+      </span>
       {#if $liveResultsState.status === "error"}
-        <span class="text-amber-700 dark:text-amber-300"
-          >Live updates are unavailable right now{updatedAt
+        <span class="text-amber-700 dark:text-amber-300">
+          Live updates are unavailable right now{updatedAt
             ? `. Last updated ${updatedAt}`
-            : ""}</span
-        >
+            : ""}
+        </span>
       {:else if stale}
         <span data-testid="results-updated">Updated {feedAgo}</span>
       {:else if updatedAt}
@@ -377,8 +377,9 @@
       <a
         href="/corrections/"
         class="inline-flex items-center gap-1.5 text-primary-700 hover:underline dark:text-primary-300"
-        >Report an error <UiIcon name="arrow-right" size="sm" /></a
       >
+        Report an error <UiIcon name="arrow-right" size="sm" />
+      </a>
     </div>
   </header>
 
@@ -476,15 +477,17 @@
           <option value={option.id}>Sort: {option.label}</option>
         {/each}
       </select>
-      <span class="text-sm text-content-subtle" aria-live="polite"
-        >{visible.length} of {rows.length} races</span
-      >
+      <span class="text-sm text-content-subtle" aria-live="polite">
+        {visible.length} of {rows.length} races
+      </span>
       {#if narrowed || filter !== "all" || sort !== "default"}
         <button
           type="button"
           class="min-h-11 px-2 text-sm font-semibold text-primary-700 hover:underline dark:text-primary-300"
-          on:click={reset}>Clear filters</button
+          on:click={reset}
         >
+          Clear filters
+        </button>
       {/if}
     </div>
   </div>

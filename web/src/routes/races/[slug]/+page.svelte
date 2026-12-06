@@ -462,17 +462,18 @@
           stroke="currentColor"
           viewBox="0 0 24 24"
           aria-hidden="true"
-          ><path
+        >
+          <path
             stroke-linecap="round"
             stroke-linejoin="round"
             stroke-width="2"
             d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 16.5c-.77.833.192 2.5 1.732 2.5z"
-          /></svg
-        >
-        <span
-          ><strong>Draft Preview</strong> — This data has not been published. Only
-          admins can see this page.</span
-        >
+          />
+        </svg>
+        <span>
+          <strong>Draft Preview</strong> — This data has not been published. Only
+          admins can see this page.
+        </span>
       </div>
     {/if}
     {#if usingFallbackData}
@@ -492,13 +493,14 @@
           stroke="currentColor"
           viewBox="0 0 24 24"
           aria-hidden="true"
-          ><path
+        >
+          <path
             stroke-linecap="round"
             stroke-linejoin="round"
             stroke-width="2"
             d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-          /></svg
-        >
+          />
+        </svg>
         <div>
           <p class="font-semibold text-content">
             Limited Data — Discovery Only
@@ -510,8 +512,10 @@
               href="https://github.com/SmarterVote/SmarterVote/issues/new/choose"
               target="_blank"
               rel="noopener noreferrer"
-              class="inline-link">Request a research run</a
+              class="inline-link"
             >
+              Request a research run
+            </a>
             or
             <a href="/support/" class="inline-link">sponsor to help fund it</a>.
           </p>
@@ -586,13 +590,13 @@
               d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"
             />
           </svg>
-          <span
-            >Updated {formatPollDate(race.updated_utc, {
+          <span>
+            Updated {formatPollDate(race.updated_utc, {
               month: "long",
               day: "numeric",
               year: "numeric",
-            }) || "date unavailable"}</span
-          >
+            }) || "date unavailable"}
+          </span>
         </span>
       </div>
       {#if !currentResult && (race.election_date || activeCandidates.length > 1)}
@@ -652,8 +656,9 @@
                 <span
                   class="inline-flex transition-transform duration-200"
                   class:rotate-180={overviewExpanded}
-                  ><UiIcon name="chevron-down" size="sm" /></span
                 >
+                  <UiIcon name="chevron-down" size="sm" />
+                </span>
               </button>
             </div>
           {/if}
@@ -699,8 +704,10 @@
                   {#if candidate.party}
                     <span
                       class="chip-party chip-party-{partyKey(candidate.party)}"
-                      title={candidate.party}>{partyAbbr(candidate.party)}</span
+                      title={candidate.party}
                     >
+                      {partyAbbr(candidate.party)}
+                    </span>
                   {/if}
                   {#if candidate.incumbent}
                     <span class="chip-incumbent">Incumbent</span>
@@ -733,8 +740,10 @@
                   <span
                     class="forecast-rating shrink-0 {ratingClass(
                       race.forecast.rating,
-                    )}">{ratingLabel(race.forecast.rating)}</span
+                    )}"
                   >
+                    {ratingLabel(race.forecast.rating)}
+                  </span>
                 </div>
                 {#if glance.leader && typeof race.forecast.win_probability === "number"}
                   <p class="glance-text">
@@ -744,9 +753,9 @@
                     modeled win probability
                   </p>
                 {/if}
-                <a href="#forecast" class="glance-link"
-                  >Forecast details <UiIcon name="chevron-down" size="sm" /></a
-                >
+                <a href="#forecast" class="glance-link">
+                  Forecast details <UiIcon name="chevron-down" size="sm" />
+                </a>
               </div>
             {/if}
             {#if latestPoll && latestMatchup}
@@ -764,21 +773,18 @@
                     {@const name = row.name}
                     {@const pct = row.pct}
                     <div class="poll-snap-row">
-                      <span class="poll-snap-name" title={name}
-                        >{shortCandidateName(
-                          name,
-                          latestMatchup.candidates,
-                        )}</span
-                      >
+                      <span class="poll-snap-name" title={name}>
+                        {shortCandidateName(name, latestMatchup.candidates)}
+                      </span>
                       <div class="poll-snap-bar-wrap" aria-hidden="true">
                         <div
                           class="poll-snap-bar {partyClassForName(name)}"
                           style="width:{Math.min(pct ?? 0, 100)}%"
                         ></div>
                       </div>
-                      <span class="poll-snap-pct"
-                        >{pct !== null ? `${pct}%` : "n/a"}</span
-                      >
+                      <span class="poll-snap-pct">
+                        {pct !== null ? `${pct}%` : "n/a"}
+                      </span>
                     </div>
                   {/each}
                 </div>
@@ -806,9 +812,9 @@
           <h2 class="h-section">Candidates</h2>
           {#if activeCandidates.length > 1}
             <p class="text-sm text-content-subtle">
-              Tick <strong class="font-semibold text-content-muted"
-                >Compare</strong
-              > on two or more cards to see them side by side.
+              Tick <strong class="font-semibold text-content-muted">
+                Compare
+              </strong> on two or more cards to see them side by side.
             </p>
           {/if}
         </div>
@@ -928,35 +934,35 @@
               <!-- A bare probability with no named leader is meaningless, so
                    the metric only shows when the forecast says whose it is. -->
               <div class="forecast-metric">
-                <span class="forecast-metric-label"
-                  >{headline.leader} win probability</span
-                >
-                <span class="forecast-metric-value"
-                  >{formatWinProbability(forecast.win_probability)}</span
-                >
+                <span class="forecast-metric-label">
+                  {headline.leader} win probability
+                </span>
+                <span class="forecast-metric-value">
+                  {formatWinProbability(forecast.win_probability)}
+                </span>
               </div>
             {/if}
             <div class="forecast-metric">
               <span class="forecast-metric-label">Estimated Margin</span>
-              <span class="forecast-metric-value"
-                >{signedMargin(forecast.margin_estimate)}</span
-              >
+              <span class="forecast-metric-value">
+                {signedMargin(forecast.margin_estimate)}
+              </span>
             </div>
             <div class="forecast-metric">
               <span class="forecast-metric-label">Polling Inputs</span>
               {#if noPollInputs}
-                <span class="forecast-metric-note"
-                  >{polls.length > 0
+                <span class="forecast-metric-note">
+                  {polls.length > 0
                     ? "The polls below were not used — estimate based on partisan lean, incumbency and fundraising"
-                    : "No public polls — estimate based on partisan lean, incumbency and fundraising"}</span
-                >
+                    : "No public polls — estimate based on partisan lean, incumbency and fundraising"}
+                </span>
               {:else}
-                <span class="forecast-metric-value"
-                  >{forecast.based_on_poll_count} poll{forecast.based_on_poll_count ===
+                <span class="forecast-metric-value">
+                  {forecast.based_on_poll_count} poll{forecast.based_on_poll_count ===
                   1
                     ? ""
-                    : "s"}</span
-                >
+                    : "s"}
+                </span>
               {/if}
             </div>
           </div>
@@ -972,8 +978,9 @@
             <span
               class="inline-flex transition-transform duration-200"
               class:rotate-180={forecastExpanded}
-              ><UiIcon name="chevron-down" size="sm" /></span
             >
+              <UiIcon name="chevron-down" size="sm" />
+            </span>
           </button>
 
           {#if forecastExpanded}
@@ -994,13 +1001,15 @@
                       title="{segment.party} {segment.label}"
                     >
                       {#if segment.value >= 0.15}
-                        <span aria-hidden="true"
-                          >{segment.party} {segment.label}</span
-                        >
+                        <span aria-hidden="true">
+                          {segment.party}
+                          {segment.label}
+                        </span>
                       {:else}
-                        <span class="sr-only"
-                          >{segment.party} {segment.label}</span
-                        >
+                        <span class="sr-only">
+                          {segment.party}
+                          {segment.label}
+                        </span>
                       {/if}
                     </div>
                   {/each}
@@ -1029,23 +1038,23 @@
                   <div class="forecast-market-signals">
                     <div class="forecast-market-header">
                       <h4>Kalshi Market Signals</h4>
-                      <span
-                        >{forecast.market_signals.length} market{forecast
+                      <span>
+                        {forecast.market_signals.length} market{forecast
                           .market_signals.length === 1
                           ? ""
-                          : "s"}</span
-                      >
+                          : "s"}
+                      </span>
                     </div>
                     <div class="forecast-market-grid">
                       {#each forecast.market_signals as signal}
                         <div class="forecast-market-signal">
                           <div>
-                            <span class="forecast-market-target"
-                              >{marketSignalTarget(signal)}</span
-                            >
-                            <span class="forecast-market-title"
-                              >{signal.title}</span
-                            >
+                            <span class="forecast-market-target">
+                              {marketSignalTarget(signal)}
+                            </span>
+                            <span class="forecast-market-title">
+                              {signal.title}
+                            </span>
                           </div>
                           <div class="forecast-market-values">
                             <span class="forecast-market-probability">
@@ -1056,9 +1065,9 @@
                             {#if marketSpread(signal)}
                               <span>{marketSpread(signal)}</span>
                             {/if}
-                            <span class="capitalize"
-                              >{signal.confidence} confidence</span
-                            >
+                            <span class="capitalize">
+                              {signal.confidence} confidence
+                            </span>
                             {#if marketAsOf(signal.as_of)}
                               <span>As of {marketAsOf(signal.as_of)}</span>
                             {/if}
@@ -1066,8 +1075,10 @@
                               <a
                                 href={signal.url}
                                 target="_blank"
-                                rel="noopener noreferrer">Kalshi</a
+                                rel="noopener noreferrer"
                               >
+                                Kalshi
+                              </a>
                             {/if}
                           </div>
                         </div>
@@ -1124,10 +1135,10 @@
           <div class="forecast-meta">
             <span>Forecast confidence: {forecast.confidence}</span>
             {#if forecast.generated_at}
-              <span
-                >Generated: {formatPollDate(forecast.generated_at) ||
-                  "date unavailable"}</span
-              >
+              <span>
+                Generated: {formatPollDate(forecast.generated_at) ||
+                  "date unavailable"}
+              </span>
             {/if}
           </div>
         </Card>
@@ -1141,9 +1152,9 @@
           class="section-title flex flex-wrap items-baseline gap-x-3 gap-y-1"
         >
           <h2 class="h-section">Polling</h2>
-          <span class="text-sm text-content-subtle"
-            >{polls.length} poll{polls.length === 1 ? "" : "s"}, newest first</span
-          >
+          <span class="text-sm text-content-subtle">
+            {polls.length} poll{polls.length === 1 ? "" : "s"}, newest first
+          </span>
         </div>
         <div class="polls-grid">
           {#each visiblePolls as poll, pollIndex (`${poll.pollster}|${poll.date ?? ""}|${pollIndex}`)}
@@ -1152,20 +1163,20 @@
                 <div>
                   <span class="poll-card-pollster">{poll.pollster}</span>
                   {#if pollDateLabel(poll.date)}
-                    <span class="poll-card-date"
-                      >{pollDateLabel(poll.date)}{pollAgeLabel(poll.date)
+                    <span class="poll-card-date">
+                      {pollDateLabel(poll.date)}{pollAgeLabel(poll.date)
                         ? ` · ${pollAgeLabel(poll.date)}`
-                        : ""}</span
-                    >
+                        : ""}
+                    </span>
                   {/if}
                   {#if isPreviousCyclePoll(poll.date, race.election_date)}
                     <span class="poll-card-cycle">Previous cycle</span>
                   {/if}
                 </div>
                 {#if poll.sample_size}
-                  <span class="poll-card-sample"
-                    >n={poll.sample_size.toLocaleString()}</span
-                  >
+                  <span class="poll-card-sample">
+                    n={poll.sample_size.toLocaleString()}
+                  </span>
                 {/if}
               </div>
 
@@ -1176,9 +1187,9 @@
                     {@const pc = partyClassForName(row.name)}
                     {@const pct = row.pct}
                     <div class="poll-bar-row">
-                      <span class="poll-bar-name" title={row.name}
-                        >{row.name}</span
-                      >
+                      <span class="poll-bar-name" title={row.name}>
+                        {row.name}
+                      </span>
                       <div class="poll-bar-track" aria-hidden="true">
                         {#if pct !== null}
                           <div
@@ -1190,8 +1201,9 @@
                       <span
                         class="poll-bar-label"
                         class:poll-bar-label--missing={pct === null}
-                        >{pct !== null ? `${pct}%` : "n/a"}</span
                       >
+                        {pct !== null ? `${pct}%` : "n/a"}
+                      </span>
                     </div>
                   {/each}
                   {#if !matchupHasPercentages(matchup)}
@@ -1311,19 +1323,21 @@
         <div class="flex items-center gap-3">
           <span
             class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-primary-700 text-xs font-bold text-white dark:bg-primary-600"
-            >{selectedCandidates.size}</span
           >
-          <span class="text-sm font-semibold text-content"
-            >Selected to compare</span
-          >
+            {selectedCandidates.size}
+          </span>
+          <span class="text-sm font-semibold text-content">
+            Selected to compare
+          </span>
         </div>
         <div class="flex items-center gap-2">
           <button
             type="button"
             on:click={clearSelection}
             class="btn-ghost min-h-10 px-3 text-xs text-content-muted"
-            >Clear</button
           >
+            Clear
+          </button>
           {#if selectedCandidates.size >= 2}
             <a
               href="/races/{race.id}/compare/?candidates={[
@@ -1334,9 +1348,9 @@
               Compare Now &rarr;
             </a>
           {:else}
-            <span class="text-xs text-content-subtle"
-              >Select 1 more to compare</span
-            >
+            <span class="text-xs text-content-subtle">
+              Select 1 more to compare
+            </span>
           {/if}
         </div>
       </div>

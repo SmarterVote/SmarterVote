@@ -309,9 +309,9 @@
       </p>
 
       <form class="mt-4 sm:mt-7" on:submit|preventDefault={findElections}>
-        <label for="home-address" class="text-sm font-semibold text-content"
-          >Home address</label
-        >
+        <label for="home-address" class="text-sm font-semibold text-content">
+          Home address
+        </label>
         <div class="relative">
           <input
             id="home-address"
@@ -348,8 +348,9 @@
                   on:click={() => selectSuggestion(suggestion)}
                   class:bg-surface-alt={index === activeSuggestionIndex}
                   class="block min-h-11 w-full px-4 py-3 text-left text-sm text-content hover:bg-surface-alt focus:bg-surface-alt focus:outline-hidden"
-                  >{suggestion.text}</button
                 >
+                  {suggestion.text}
+                </button>
               {/each}
               <p
                 class="border-t border-stroke px-4 py-1.5 text-right text-xs font-semibold text-content-subtle"
@@ -363,8 +364,9 @@
           type="submit"
           disabled={loading || !address.trim()}
           class="btn-primary mt-4 min-h-[56px] w-full rounded-xl text-base"
-          >{loading ? "Finding your district…" : "Show my elections"}</button
         >
+          {loading ? "Finding your district…" : "Show my elections"}
+        </button>
       </form>
 
       <p class="mt-4 text-xs leading-5 text-content-subtle">
@@ -377,8 +379,9 @@
         <a
           href="/elections/"
           class="ml-1 font-semibold text-primary-700 hover:underline dark:text-primary-300"
-          >Browse national elections</a
         >
+          Browse national elections
+        </a>
       </div>
 
       {#if loadError && races.length === 0}
@@ -391,8 +394,10 @@
             <a
               href="/my-ballot/"
               class="font-semibold underline"
-              data-sveltekit-reload>try again</a
-            >.
+              data-sveltekit-reload
+            >
+              try again
+            </a>.
           </p>
         </div>
       {/if}
@@ -439,10 +444,11 @@
               target="_blank"
               rel="noopener noreferrer"
               class="ml-1 font-semibold text-primary-700 hover:underline dark:text-primary-300"
-              >See what's on your full ballot at VOTE411<span class="sr-only">
-                (opens in a new tab)</span
-              ></a
-            >.
+            >
+              See what's on your full ballot at VOTE411<span class="sr-only">
+                (opens in a new tab)
+              </span>
+            </a>.
           </p>
         </div>
         <button

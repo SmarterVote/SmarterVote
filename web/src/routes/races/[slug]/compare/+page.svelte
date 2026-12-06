@@ -349,9 +349,9 @@
           Something went wrong while loading the race data. Please check your
           connection and try again.
         </p>
-        <a href="/races/{slug}/{draftQuery}" class="btn-secondary mt-4"
-          >Return to Race Overview</a
-        >
+        <a href="/races/{slug}/{draftQuery}" class="btn-secondary mt-4">
+          Return to Race Overview
+        </a>
       </div>
     {:else if race && candidates.length === 0}
       <EmptyState

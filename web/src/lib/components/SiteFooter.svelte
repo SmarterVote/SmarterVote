@@ -36,8 +36,9 @@
           <a
             href="/support/"
             class="font-medium text-primary underline hover:no-underline"
-            >reader support</a
-          >.
+          >
+            reader support
+          </a>.
         </p>
       </div>
       <nav
@@ -49,8 +50,10 @@
             href={link.href}
             target={link.external ? "_blank" : undefined}
             rel={link.external ? "noopener noreferrer" : undefined}
-            class="text-content-muted hover:text-content">{link.label}</a
+            class="text-content-muted hover:text-content"
           >
+            {link.label}
+          </a>
         {/each}
       </nav>
     </div>
@@ -66,8 +69,9 @@
       <a
         href="/about/#ai-generated-content"
         class="ml-1 font-semibold underline underline-offset-2 hover:no-underline"
-        >How Smarter.Vote uses AI</a
-      >.
+      >
+        How Smarter.Vote uses AI
+      </a>.
     </div>
     <p class="mt-8 border-t border-stroke pt-5 text-xs text-content-subtle">
       © {new Date().getFullYear()} Smarter.Vote LLC. Not affiliated with any government

@@ -101,8 +101,10 @@
                 <span
                   class="rounded-full px-2.5 py-0.5 text-xs font-semibold tracking-normal {partyBadgeClass(
                     result.winner_party,
-                  )}">{result.winner_party}</span
+                  )}"
                 >
+                  {result.winner_party}
+                </span>
               {/if}
             </p>
             {#if result.status === "called" && result.called_by}

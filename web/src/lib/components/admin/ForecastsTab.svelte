@@ -135,8 +135,10 @@
       <div class="flex items-center gap-2">
         <label
           for="model-select"
-          class="text-sm text-content-subtle font-medium">Model:</label
+          class="text-sm text-content-subtle font-medium"
         >
+          Model:
+        </label>
         <select
           id="model-select"
           bind:value={model}
@@ -231,9 +233,9 @@
               Published Forecast
             </span>
             {#if publishedError}
-              <span class="text-xs text-red-700 dark:text-red-300" role="alert"
-                >Failed to load: {publishedError}</span
-              >
+              <span class="text-xs text-red-700 dark:text-red-300" role="alert">
+                Failed to load: {publishedError}
+              </span>
             {:else}
               <span class="text-xs text-content-faint">
                 Updated: {published?.updated_at
@@ -272,9 +274,9 @@
               {#if chDetails}
                 <div class="space-y-2 text-sm text-content">
                   <div>
-                    <span class="text-content-subtle font-semibold text-xs"
-                      >Narrative:</span
-                    >
+                    <span class="text-content-subtle font-semibold text-xs">
+                      Narrative:
+                    </span>
                     <p class="mt-0.5 text-content-muted leading-relaxed">
                       {chDetails.narrative}
                     </p>
@@ -290,9 +292,9 @@
                       </span>
                     </div>
                     <div>
-                      <span class="text-content-faint"
-                        >Expected (Mean) Seats:</span
-                      >
+                      <span class="text-content-faint">
+                        Expected (Mean) Seats:
+                      </span>
                       <span class="font-semibold block">
                         D: {chDetails.expected_seats?.Democratic ?? 0} | R: {chDetails
                           .expected_seats?.Republican ?? 0}
@@ -303,27 +305,27 @@
                     class="text-xs bg-surface/60 border border-stroke/40 p-2 rounded-sm space-y-1"
                   >
                     <div>
-                      <span class="text-content-faint font-semibold"
-                        >Bottom Line:</span
-                      >
+                      <span class="text-content-faint font-semibold">
+                        Bottom Line:
+                      </span>
                       {chDetails.bottom_line || ""}
                     </div>
                     <div>
-                      <span class="text-content-faint font-semibold"
-                        >Why Favored:</span
-                      >
+                      <span class="text-content-faint font-semibold">
+                        Why Favored:
+                      </span>
                       {chDetails.why_party_favored || ""}
                     </div>
                     <div>
-                      <span class="text-content-faint font-semibold"
-                        >Opposing Path:</span
-                      >
+                      <span class="text-content-faint font-semibold">
+                        Opposing Path:
+                      </span>
                       {chDetails.opposing_party_path || ""}
                     </div>
                     <div>
-                      <span class="text-content-faint font-semibold"
-                        >Key Uncertainty:</span
-                      >
+                      <span class="text-content-faint font-semibold">
+                        Key Uncertainty:
+                      </span>
                       {chDetails.key_uncertainty || ""}
                     </div>
                   </div>
@@ -358,9 +360,9 @@
               Draft Forecast
             </span>
             {#if draftError}
-              <span class="text-xs text-red-700 dark:text-red-300" role="alert"
-                >Failed to load: {draftError}</span
-              >
+              <span class="text-xs text-red-700 dark:text-red-300" role="alert">
+                Failed to load: {draftError}
+              </span>
             {:else}
               <span class="text-xs text-content-faint">
                 Generated: {draft?.updated_at
@@ -399,9 +401,9 @@
               {#if chDetails}
                 <div class="space-y-2 text-sm text-content">
                   <div>
-                    <span class="text-content-subtle font-semibold text-xs"
-                      >Narrative:</span
-                    >
+                    <span class="text-content-subtle font-semibold text-xs">
+                      Narrative:
+                    </span>
                     <p class="mt-0.5 text-content-muted leading-relaxed">
                       {chDetails.narrative}
                     </p>
@@ -417,9 +419,9 @@
                       </span>
                     </div>
                     <div>
-                      <span class="text-content-faint"
-                        >Expected (Mean) Seats:</span
-                      >
+                      <span class="text-content-faint">
+                        Expected (Mean) Seats:
+                      </span>
                       <span class="font-semibold block">
                         D: {chDetails.expected_seats?.Democratic ?? 0} | R: {chDetails
                           .expected_seats?.Republican ?? 0}
@@ -430,27 +432,27 @@
                     class="text-xs bg-surface/60 border border-stroke/40 p-2 rounded-sm space-y-1"
                   >
                     <div>
-                      <span class="text-content-faint font-semibold"
-                        >Bottom Line:</span
-                      >
+                      <span class="text-content-faint font-semibold">
+                        Bottom Line:
+                      </span>
                       {chDetails.bottom_line || ""}
                     </div>
                     <div>
-                      <span class="text-content-faint font-semibold"
-                        >Why Favored:</span
-                      >
+                      <span class="text-content-faint font-semibold">
+                        Why Favored:
+                      </span>
                       {chDetails.why_party_favored || ""}
                     </div>
                     <div>
-                      <span class="text-content-faint font-semibold"
-                        >Opposing Path:</span
-                      >
+                      <span class="text-content-faint font-semibold">
+                        Opposing Path:
+                      </span>
                       {chDetails.opposing_party_path || ""}
                     </div>
                     <div>
-                      <span class="text-content-faint font-semibold"
-                        >Key Uncertainty:</span
-                      >
+                      <span class="text-content-faint font-semibold">
+                        Key Uncertainty:
+                      </span>
                       {chDetails.key_uncertainty || ""}
                     </div>
                   </div>

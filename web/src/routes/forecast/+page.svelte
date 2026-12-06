@@ -294,14 +294,14 @@
         <div
           class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-semibold text-content-subtle"
         >
-          <span class:forecast-prerendered={!hydrated}
-            >{aggregate.races.length}
+          <span class:forecast-prerendered={!hydrated}>
+            {aggregate.races.length}
             {activeTab === "house"
               ? "House"
               : activeTab === "senate"
                 ? "Senate"
-                : "governor"} race{aggregate.races.length === 1 ? "" : "s"} modeled</span
-          >
+                : "governor"} race{aggregate.races.length === 1 ? "" : "s"} modeled
+          </span>
           {#if updatedLabel}
             <span aria-hidden="true">·</span>
             <span>Forecast updated {updatedLabel}</span>
@@ -310,8 +310,9 @@
           <a
             href="/about/#forecast-methodology"
             class="inline-flex items-center gap-1.5 text-primary-700 hover:underline dark:text-primary-300"
-            >How the forecast works <UiIcon name="arrow-right" size="sm" /></a
           >
+            How the forecast works <UiIcon name="arrow-right" size="sm" />
+          </a>
         </div>
       </div>
     </div>
@@ -335,18 +336,19 @@
           <span class="relative inline-flex h-2.5 w-2.5 rounded-full bg-red-600"
           ></span>
         </span>
-        <span class="font-semibold text-content"
-          >Results are coming in.
-          <span class="font-normal text-content-muted"
-            >This page is the pre-election forecast, with live results marked on
-            each race.</span
-          ></span
-        >
+        <span class="font-semibold text-content">
+          Results are coming in.
+          <span class="font-normal text-content-muted">
+            This page is the pre-election forecast, with live results marked on
+            each race.
+          </span>
+        </span>
       </span>
       <span
         class="inline-flex shrink-0 items-center gap-1.5 font-bold text-primary-700 dark:text-primary-300"
-        >See live results <UiIcon name="arrow-right" size="sm" /></span
       >
+        See live results <UiIcon name="arrow-right" size="sm" />
+      </span>
     </a>
   {/if}
 

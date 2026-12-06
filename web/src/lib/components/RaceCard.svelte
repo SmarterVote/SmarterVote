@@ -159,8 +159,10 @@
       <span
         class="min-w-0 truncate font-medium text-content"
         data-testid="race-result"
-        title={resultText}>{resultText}</span
+        title={resultText}
       >
+        {resultText}
+      </span>
     {:else}
       <span class="text-content-subtle">{formatDate(race.election_date)}</span>
     {/if}

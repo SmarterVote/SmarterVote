@@ -160,8 +160,10 @@
             class="shrink-0 rounded-sm px-1.5 py-0.5 text-xs font-bold leading-none {partyBadgeClass(
               party,
             )}"
-            title={party}>{partyAbbr(party)}</span
+            title={party}
           >
+            {partyAbbr(party)}
+          </span>
           {#if winnerName}
             <span
               class="min-w-0 text-sm font-semibold leading-tight text-content line-clamp-2"
@@ -172,8 +174,9 @@
           {:else}
             <span
               class="min-w-0 wrap-break-word text-sm font-semibold leading-tight text-content"
-              >{party}</span
             >
+              {party}
+            </span>
           {/if}
         </dd>
       </div>
@@ -204,24 +207,20 @@
     <!-- D vs R Split details -->
     {#if race.forecast.party_probabilities && !uncontested}
       <div class="flex justify-between px-1 text-xs font-semibold tabular-nums">
-        <span class="text-blue-700 dark:text-blue-300"
-          >Democratic {probability(
-            race.forecast.party_probabilities.Democratic,
-          )}</span
-        >
-        <span class="text-red-700 dark:text-red-300"
-          >Republican {probability(
-            race.forecast.party_probabilities.Republican,
-          )}</span
-        >
+        <span class="text-blue-700 dark:text-blue-300">
+          Democratic {probability(race.forecast.party_probabilities.Democratic)}
+        </span>
+        <span class="text-red-700 dark:text-red-300">
+          Republican {probability(race.forecast.party_probabilities.Republican)}
+        </span>
       </div>
     {/if}
 
     <!-- Takeaway Text -->
     <div class="flex flex-col justify-center border-t border-stroke pt-2.5">
-      <span class="mb-1 text-xs font-semibold text-content-subtle"
-        >Key takeaway</span
-      >
+      <span class="mb-1 text-xs font-semibold text-content-subtle">
+        Key takeaway
+      </span>
       <p class="text-sm leading-6 text-content-muted">
         {race.forecast.takeaway ||
           (race.forecast.rationale
@@ -286,8 +285,9 @@
         {#if forecast.rationale}<div>
             <span
               class="font-bold text-content uppercase tracking-wider text-xs block mb-1"
-              >Full assessment</span
             >
+              Full assessment
+            </span>
             <p
               class="text-content-muted leading-relaxed font-medium whitespace-pre-wrap"
             >
@@ -300,8 +300,9 @@
           <div class="pt-2 border-t border-stroke">
             <span
               class="font-bold text-content uppercase tracking-wider text-xs block mb-1"
-              >Key drivers</span
             >
+              Key drivers
+            </span>
             <ul
               class="list-disc list-inside space-y-1 text-content-muted font-medium pl-1"
             >
@@ -317,8 +318,9 @@
           <div class="pt-2 border-t border-stroke">
             <span
               class="font-bold text-content uppercase tracking-wider text-xs block mb-1"
-              >Uncertainty</span
             >
+              Uncertainty
+            </span>
             <p class="text-content-muted font-medium leading-relaxed">
               {forecast.uncertainty}
             </p>
@@ -330,14 +332,15 @@
             <div class="flex items-center justify-between gap-2 mb-2">
               <span
                 class="font-bold text-content uppercase tracking-wider text-xs block"
-                >Kalshi market signals</span
               >
-              <span class="text-xs text-content-subtle font-bold"
-                >{forecast.market_signals.length} market{forecast.market_signals
+                Kalshi market signals
+              </span>
+              <span class="text-xs text-content-subtle font-bold">
+                {forecast.market_signals.length} market{forecast.market_signals
                   .length === 1
                   ? ""
-                  : "s"}</span
-              >
+                  : "s"}
+              </span>
             </div>
             <div class="grid gap-2">
               {#each forecast.market_signals as signal}
@@ -348,28 +351,27 @@
                     class="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between"
                   >
                     <div>
-                      <span class="block text-xs font-bold text-content"
-                        >{marketSignalTarget(signal)}</span
-                      >
+                      <span class="block text-xs font-bold text-content">
+                        {marketSignalTarget(signal)}
+                      </span>
                       <span
                         class="block text-xs text-content-subtle leading-snug"
-                        >{signal.title}</span
                       >
+                        {signal.title}
+                      </span>
                     </div>
                     <div
                       class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-content-subtle sm:justify-end"
                     >
-                      <span class="font-bold text-content"
-                        >{probabilityOneDecimal(
-                          signal.implied_probability,
-                        )}</span
-                      >
+                      <span class="font-bold text-content">
+                        {probabilityOneDecimal(signal.implied_probability)}
+                      </span>
                       {#if marketSpread(signal)}
                         <span>{marketSpread(signal)}</span>
                       {/if}
-                      <span class="capitalize"
-                        >{signal.confidence} confidence</span
-                      >
+                      <span class="capitalize">
+                        {signal.confidence} confidence
+                      </span>
                       {#if marketAsOf(signal.as_of)}
                         <span>As of {marketAsOf(signal.as_of)}</span>
                       {/if}
@@ -379,8 +381,9 @@
                           target="_blank"
                           rel="noopener noreferrer"
                           class="font-bold text-primary-700 hover:underline dark:text-primary-300"
-                          >Kalshi</a
                         >
+                          Kalshi
+                        </a>
                       {/if}
                     </div>
                   </div>
@@ -398,8 +401,9 @@
           <div class="pt-2 border-t border-stroke">
             <span
               class="font-bold text-content uppercase tracking-wider text-xs block mb-1"
-              >Forecast sources</span
             >
+              Forecast sources
+            </span>
             <div class="flex flex-wrap gap-1.5">
               {#each forecast.source_urls.filter(isExternalUrl) as url}
                 <a
@@ -421,19 +425,17 @@
           class="pt-2 border-t border-stroke flex flex-wrap items-center justify-between gap-2 text-xs text-content-subtle font-bold"
         >
           {#if forecast.panel && forecast.panel.length > 1}
-            <span
-              >Consensus of {forecast.panel.length} models{#if forecast.panel_spread !== undefined && forecast.panel_spread !== null}
-                · {Math.round(forecast.panel_spread * 100)}-pt spread{/if}</span
-            >
+            <span>
+              Consensus of {forecast.panel.length} models{#if forecast.panel_spread !== undefined && forecast.panel_spread !== null}
+                · {Math.round(forecast.panel_spread * 100)}-pt spread{/if}
+            </span>
           {:else if forecast.model}
             <span>Model {forecast.model}</span>
           {/if}
           {#if forecast.generated_at}
-            <span
-              >Generated {new Date(
-                forecast.generated_at,
-              ).toLocaleDateString()}</span
-            >
+            <span>
+              Generated {new Date(forecast.generated_at).toLocaleDateString()}
+            </span>
           {/if}
         </div>
       </div>

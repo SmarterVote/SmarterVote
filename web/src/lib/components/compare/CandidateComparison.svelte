@@ -206,8 +206,9 @@
           {candidate.name}
           {#if candidate.party}<span
               class="ml-auto rounded-md bg-surface-alt px-1.5 py-0.5 text-xs font-bold text-content-subtle sm:ml-0"
-              >{partyAbbr(candidate.party)}</span
-            >{/if}
+            >
+              {partyAbbr(candidate.party)}
+            </span>{/if}
         </label>
       {/each}
     </div>
@@ -240,15 +241,20 @@
       >
         <span
           class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-emerald-200 bg-white text-lg font-extrabold text-emerald-800 shadow-xs dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-200"
-          >{race.validation_grade.grade}</span
         >
+          {race.validation_grade.grade}
+        </span>
         <div class="min-w-0 text-sm leading-6 text-content-muted">
           <span
             class="mr-1.5 text-xs font-bold uppercase tracking-wider text-content-subtle"
-            >Automated research score</span
           >
-          <strong class="text-content">{race.validation_grade.score}/100</strong
-          ><ReviewScoreInfo panelId={`desktop-review-score-info-${race.id}`} />
+            Automated research score
+          </span>
+          <strong class="text-content">
+            {race.validation_grade.score}/100
+          </strong><ReviewScoreInfo
+            panelId={`desktop-review-score-info-${race.id}`}
+          />
         </div>
       </div>
     {/if}
@@ -297,18 +303,22 @@
                         candidate.name,
                       )}/{isDraftPreview ? '?draft=true' : ''}"
                       class="line-clamp-2 text-sm font-bold leading-snug text-content hover:text-primary hover:underline"
-                      title={candidate.name}>{candidate.name}</a
+                      title={candidate.name}
                     >
+                      {candidate.name}
+                    </a>
                     <div class="mt-1 flex items-center gap-1.5">
                       {#if candidate.party}<span
                           class="rounded-sm border border-stroke bg-surface-alt px-1.5 py-0.5 text-xs font-bold leading-none text-content-muted"
                           title={candidate.party}
-                          >{partyAbbr(candidate.party)}</span
-                        >{/if}
+                        >
+                          {partyAbbr(candidate.party)}
+                        </span>{/if}
                       {#if candidate.incumbent}<span
                           class="rounded-sm border border-green-200 bg-green-50 px-1.5 py-0.5 text-xs font-bold leading-none text-green-700 dark:border-green-800 dark:bg-green-950/20 dark:text-green-300"
-                          >Incumbent</span
-                        >{/if}
+                        >
+                          Incumbent
+                        </span>{/if}
                     </div>
                   </div>
                 </div>
@@ -357,8 +367,8 @@
                   >
                     {isSummaryExpanded ? "Show less" : "Show more"}
                     <span class="sr-only">
-                      of {candidate.name}'s biography</span
-                    >
+                      of {candidate.name}'s biography
+                    </span>
                   </button>
                 {/if}
                 {#if !compact && isExternalUrl(candidate.website)}<div
@@ -369,9 +379,10 @@
                       target="_blank"
                       rel="noopener noreferrer"
                       class="inline-flex min-h-6 items-center gap-1.5 py-1 text-xs font-semibold text-primary hover:underline"
-                      >Campaign website
-                      <UiIcon name="external" size="sm" /></a
                     >
+                      Campaign website
+                      <UiIcon name="external" size="sm" />
+                    </a>
                   </div>{/if}
               </div>
             {/each}
@@ -402,9 +413,9 @@
                         <option>No sourced issues available</option>
                       {:else}
                         {#each sourcedIssueKeys as issue}
-                          <option value={issue}
-                            >{getIssueDisplayName(issue)}</option
-                          >
+                          <option value={issue}>
+                            {getIssueDisplayName(issue)}
+                          </option>
                         {/each}
                       {/if}
                     </select>
@@ -425,13 +436,13 @@
                 style="grid-column: 1 / -1"
               >
                 {#if everyIssueEmpty}
-                  <span class="font-semibold text-content-muted"
-                    >No public positions found yet on these issues:</span
-                  >
+                  <span class="font-semibold text-content-muted">
+                    No public positions found yet on these issues:
+                  </span>
                 {:else}
-                  <span class="font-semibold text-content-muted"
-                    >No public position found from anyone compared:</span
-                  >
+                  <span class="font-semibold text-content-muted">
+                    No public position found from anyone compared:
+                  </span>
                 {/if}
                 {noPositionIssues.join(", ")}
               </div>
@@ -464,9 +475,9 @@
                     : 'p-5'} last:border-none"
                 >
                   {#if stance && noPosition}
-                    <span class="text-sm italic text-content-subtle"
-                      >No public position found</span
-                    >
+                    <span class="text-sm italic text-content-subtle">
+                      No public position found
+                    </span>
                   {:else if stance}
                     <div>
                       <p
@@ -485,16 +496,19 @@
                           <span class="sr-only">
                             of {candidate.name} on {getIssueDisplayName(
                               issueKey,
-                            )}</span
-                          >
+                            )}
+                          </span>
                         </button>
                       {/if}
                     </div>
                     <div class="flex items-center gap-2">
                       <span
                         class="text-xs font-medium uppercase tracking-wide text-content-subtle"
-                        >Confidence</span
-                      ><ConfidenceIndicator confidence={stance.confidence} />
+                      >
+                        Confidence
+                      </span><ConfidenceIndicator
+                        confidence={stance.confidence}
+                      />
                     </div>
                     {#if stance.sources?.length}
                       {@const areSourcesExpanded =
@@ -519,16 +533,17 @@
                             <span class="sr-only">
                               for {candidate.name} on {getIssueDisplayName(
                                 issueKey,
-                              )}</span
-                            >
+                              )}
+                            </span>
                           </button>
                         {/if}
                       </div>
                     {/if}
                   {:else}<span
                       class="select-none text-xs italic text-content-faint"
-                      >No stance researched yet.</span
-                    >{/if}
+                    >
+                      No stance researched yet.
+                    </span>{/if}
                 </div>
               {/each}
             </div>
@@ -565,21 +580,25 @@
                           <div
                             class="flex flex-wrap items-baseline justify-between gap-x-2"
                           >
-                            <span class="text-xs font-semibold text-content"
-                              >{entry.title}</span
-                            >{#if careerYears(entry)}<span
+                            <span class="text-xs font-semibold text-content">
+                              {entry.title}
+                            </span>{#if careerYears(entry)}<span
                                 class="text-xs text-content-subtle"
-                                >{careerYears(entry)}</span
-                              >{/if}
+                              >
+                                {careerYears(entry)}
+                              </span>{/if}
                           </div>
                           {#if entry.organization}<span
                               class="block text-xs text-content-subtle"
-                              >{entry.organization}</span
-                            >{/if}
+                            >
+                              {entry.organization}
+                            </span>{/if}
                         </div>{/each}
-                    </div>{:else}<span class="text-xs italic text-content-faint"
-                      >No career records.</span
-                    >{/if}
+                    </div>{:else}<span
+                      class="text-xs italic text-content-faint"
+                    >
+                      No career records.
+                    </span>{/if}
                 </div>{/each}
             </div>
             <div
@@ -594,19 +613,24 @@
                 >
                   {#if candidate.education?.length}<div class="space-y-3">
                       {#each candidate.education as edu}<div>
-                          <span class="block text-xs font-semibold text-content"
-                            >{edu.institution}</span
-                          >{#if edu.degree || edu.field}<span
+                          <span
+                            class="block text-xs font-semibold text-content"
+                          >
+                            {edu.institution}
+                          </span>{#if edu.degree || edu.field}<span
                               class="text-xs text-content-subtle"
-                              >{[edu.degree, edu.field]
+                            >
+                              {[edu.degree, edu.field]
                                 .filter(Boolean)
                                 .join(" in ")}{#if edu.year}
-                                ({edu.year}){/if}</span
-                            >{/if}
+                                ({edu.year}){/if}
+                            </span>{/if}
                         </div>{/each}
-                    </div>{:else}<span class="text-xs italic text-content-faint"
-                      >No education records.</span
-                    >{/if}
+                    </div>{:else}<span
+                      class="text-xs italic text-content-faint"
+                    >
+                      No education records.
+                    </span>{/if}
                 </div>{/each}
             </div>
             {#each backgroundRows as row}
@@ -637,8 +661,8 @@
                           >
                             {rowExpanded ? "Show less" : "Show more"}
                             <span class="sr-only">
-                              of {candidate.name}'s {row.label.toLowerCase()}</span
-                            >
+                              of {candidate.name}'s {row.label.toLowerCase()}
+                            </span>
                           </button>
                         {/if}
                       </p>
@@ -647,11 +671,14 @@
                           target="_blank"
                           rel="noopener noreferrer"
                           class="mt-2 inline-flex min-h-6 items-center gap-1.5 py-1 text-xs font-semibold text-primary hover:underline"
-                          >{row.link} <UiIcon name="external" size="sm" /></a
-                        >{/if}{:else}<span
+                        >
+                          {row.link}
+                          <UiIcon name="external" size="sm" />
+                        </a>{/if}{:else}<span
                         class="text-xs italic text-content-faint"
-                        >No records available.</span
-                      >{/if}
+                      >
+                        No records available.
+                      </span>{/if}
                   </div>{/each}
               </div>
             {/each}
@@ -667,8 +694,9 @@
                 {preElectionForecast ? "Pre-election forecast" : "Forecast"}
                 <span
                   class="mt-1 block text-xs font-medium uppercase tracking-wider text-content-subtle"
-                  >Model estimate</span
                 >
+                  Model estimate
+                </span>
               </div>
               {#each candidates as candidate, index (`${index}-${candidateSlug(candidate.name)}`)}
                 {@const probabilityLabel = forecastLabels[index]}
