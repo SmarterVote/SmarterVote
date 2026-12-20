@@ -159,3 +159,29 @@ describe("ResultRaceCard freshness", () => {
     expect(screen.getByText("Updated 12 min ago")).toBeTruthy();
   });
 });
+
+describe("ResultRaceCard without counts", () => {
+  it("names the winner of a call that carries no counts", () => {
+    render(ResultRaceCard, {
+      id: "ca-house-07-2026",
+      title: "California's 7th",
+      now,
+      result: {
+        id: "ca-house-07-2026",
+        status: "called",
+        winner_name: "Doris Matsui",
+        winner_party: "Democratic",
+        called_by: "AP",
+        as_of: "2026-11-11T04:18:00Z",
+        sources: [],
+        candidates: [],
+      },
+    });
+    expect(screen.getByTestId("result-winner").textContent).toContain(
+      "Doris Matsui",
+    );
+    expect(screen.getByText("Called by AP")).toBeTruthy();
+    expect(screen.queryByText("No results collected yet.")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/NaN|0 votes/);
+  });
+});

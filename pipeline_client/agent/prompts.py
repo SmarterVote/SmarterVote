@@ -793,14 +793,16 @@ Status:
 - counting: votes reported, no call.
 - too_close: sources describe it as too close to call or headed to a recount.
 - called: a named organization (for example AP) projected a winner, and two
-  independent sources report it. Set called_by and called_at.
+  independent sources report it. Set called_by and called_at. If no page you
+  read prints counts, record the call with winner_name and leave candidates
+  out; do not search again for counts.
 - runoff_required: no candidate met the threshold. Set runoff_date.
 - rcv_pending: a ranked-choice tabulation is still to come.
 - certified: the official election authority certified the result.
 
 Use roster names exactly. Mark each source's type as "news" or "government".
 Give votes and pct for every candidate a source reports, including on a called
-race, copied exactly as the source prints them. Never round, estimate or compute
+race (counts given must include the winner), copied exactly as the source prints them. Never round, estimate or compute
 a count: one that does not appear in what you read is rejected. When a source
 prints only percentages, give pct and leave votes out; never write 0 for a count
 you do not have. Set correction_note only when the previously recorded result
