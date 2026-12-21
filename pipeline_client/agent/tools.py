@@ -1277,6 +1277,10 @@ RECORD_RACE_RESULT_TOOL: Dict = {
                 },
                 "candidates": {
                     "type": "array",
+                    "description": (
+                        "Counts copied exactly from a page read this run. A called race whose pages print "
+                        "no counts may omit this; every other counted status needs it."
+                    ),
                     "items": {
                         "type": "object",
                         "properties": {

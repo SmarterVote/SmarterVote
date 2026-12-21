@@ -102,16 +102,35 @@ def test_impossible_counts_are_rejected():
     assert any("total" in error for error in errors_for(called(candidates=rows)))
 
 
+@pytest.mark.parametrize("status", ["counting", "too_close", "certified"])
+@pytest.mark.parametrize("rows", [[], [{"name": "Ann Lee"}, {"name": "Bob Ray"}]])
+def test_a_counted_status_other_than_called_needs_counts(status, rows):
+    result = called(status=status, candidates=rows, sources=[*SOURCES, {"url": "https://ohiosos.gov/r", "type": "government"}])
+    if status != "certified":
+        result["winner_name"] = None
+    assert any("needs votes or pct" in error for error in errors_for(result))
+
+
+@pytest.mark.parametrize("rows", [None, [], [{"name": "Ann Lee"}, {"name": "Bob Ray", "votes": None, "pct": None}]])
+def test_a_sourced_call_may_carry_no_counts(rows):
+    # ca-house-07: pages weeks later say who won but print no counts to copy.
+    result = called(candidates=rows)
+    assert errors_for(result) == []
+    previous = called(status="counting", winner_name=None, called_by=None, called_at=None)
+    assert errors_for(result, previous=previous) == []
+
+
 @pytest.mark.parametrize(
-    "rows",
-    [
-        [],
-        [{"name": "Ann Lee"}, {"name": "Bob Ray"}],
-        [{"name": "Bob Ray", "pct": 48.0}],
-    ],
+    "overrides",
+    [{"called_by": None}, {"called_at": None}, {"winner_name": "Nobody"}, {"sources": SOURCES[:1]}],
 )
-def test_a_reported_result_needs_counts_including_the_winners(rows):
-    assert any("votes or pct" in error for error in errors_for(called(candidates=rows)))
+def test_a_call_without_counts_keeps_every_other_requirement(overrides):
+    assert errors_for(called(candidates=[], **overrides))
+
+
+def test_counts_on_a_call_must_include_the_winners():
+    errors = errors_for(called(candidates=[{"name": "Bob Ray", "pct": 48.0}]))
+    assert any("The winner 'Ann Lee' needs votes or pct" in error for error in errors)
 
 
 def test_unopposed_and_unreported_races_need_no_counts():
@@ -300,3 +319,15 @@ def test_handler_rejects_counts_it_never_read():
         assert "result" not in race
         texts.append("Ann Lee 52.0% (100 votes), Bob Ray 48% (90 votes)")
         assert handler(called()).startswith("Recorded")
+
+
+def test_handler_records_a_call_without_counts_but_still_rejects_unread_ones():
+    race = {**RACE}
+    handler = _make_results_handlers(race, lambda *_: None)["record_race_result"]
+    with fresh_web_reads() as texts:
+        texts.append("AP: Ann Lee wins the governor's race")
+        assert "appear in no page" in handler(called())
+        assert "result" not in race
+        assert handler(called(candidates=[])).startswith("Recorded")
+    assert race["result"]["status"] == "called"
+    assert race["result"]["candidates"] == []
