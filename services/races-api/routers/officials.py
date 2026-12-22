@@ -27,7 +27,7 @@ from shared.live_prices import LivePriceError, try_live_prices
 from shared.official_directory import OfficialsDirectory
 from shared.official_estimate import default_cap_usd, estimate_batch, models_used
 from shared.official_queue import MAX_OFFICIALS_PER_BATCH, OfficialRunOptions
-from shared.official_research import assert_publishable, normalize_official_steps, validate_official_slug
+from shared.official_research import NotPublishable, assert_publishable, normalize_official_steps, validate_official_slug
 from shared.spend_ledger import FirestoreSpendLedger, new_batch_id
 
 router = APIRouter()
@@ -176,16 +176,9 @@ def get_official_draft(slug: str) -> Dict[str, Any]:
     try:
         assert_publishable(draft, slug)
         blocker = None
-    except ValueError as exc:
-        blocker = _reason(exc)
+    except NotPublishable as exc:
+        blocker = exc.reason
     return {"draft": draft, "publishable": blocker is None, "blocker": blocker}
-
-
-def _reason(exc: ValueError) -> str:
-    if isinstance(exc, ValidationError):
-        first = exc.errors()[0]
-        return f"Draft does not match the schema: {'.'.join(map(str, first['loc']))}: {first['msg']}"
-    return str(exc)
 
 
 @router.post("/api/officials/{slug}/publish", dependencies=[Depends(verify_token)])
@@ -196,8 +189,8 @@ def publish_official(slug: str) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail="Draft not found")
     try:
         document = assert_publishable(draft, slug)
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=_reason(exc)) from exc
+    except NotPublishable as exc:
+        raise HTTPException(status_code=409, detail=exc.reason) from exc
     record = _directory().records.get(slug)
     if record is None or (record.name, record.office_label) != (document.name, document.office_label):
         raise HTTPException(status_code=409, detail="The draft is about someone who no longer holds this office")

@@ -154,3 +154,17 @@ def test_bad_slugs(api, slug):
     assert api.get(f"/api/officials/drafts/{slug}").status_code in (400, 404)
     assert api.post(f"/api/officials/{slug}/publish").status_code in (400, 404)
     assert api.post(f"/api/officials/{slug}/unpublish").status_code in (400, 404)
+
+
+@pytest.mark.parametrize(
+    "change, blocker",
+    [
+        ({"validation_grade": None}, "Draft has not passed review"),
+        ({"summary": 5}, "Draft does not match the schema: summary: Input should be a valid string"),
+    ],
+)
+def test_draft_says_what_blocks_it(api, change, blocker):
+    api.blobs[("official_drafts", "terry-star")] = {**publishable_draft(), **change}
+    shown = api.get("/api/officials/drafts/terry-star").json()
+    assert not shown["publishable"] and shown["blocker"] == blocker
+    assert api.post("/api/officials/terry-star/publish").json()["detail"] == blocker

@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, FrozenSet, List, Literal, Mapping, Optional, Sequence, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from shared.models import AgentReview, CanonicalIssue, IssueStance, Source, ValidationGrade
 from shared.officials import SLUG_PATTERN, OfficialOffice, _iso_date
@@ -226,47 +226,60 @@ def normalize_official_steps(steps: Optional[Sequence[str]]) -> List[str]:
 # ---------------------------------------------------------------------------
 
 
+class NotPublishable(ValueError):
+    """What blocks publishing a draft, in words an admin can be shown."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 def _check_stance(issue: CanonicalIssue, stance: IssueStance) -> None:
     text = stance.stance.strip()
     if text == NO_POSITION_MARKER:
         if stance.research_audit is None or stance.research_audit.status != "completed":
-            raise ValueError(f"{issue.value}: no position is recorded but the research did not complete")
+            raise NotPublishable(f"{issue.value}: no position is recorded but the research did not complete")
         return
     if not text or is_placeholder_text(text):
-        raise ValueError(f"{issue.value}: placeholder text {text!r}")
+        raise NotPublishable(f"{issue.value}: placeholder text {text!r}")
     if not stance.sources:
-        raise ValueError(f"{issue.value}: a stance needs at least one source")
+        raise NotPublishable(f"{issue.value}: a stance needs at least one source")
 
 
 def assert_publishable(draft: Mapping[str, Any], slug: str) -> OfficialResearchDocument:
-    """Return the public document for *draft*, or raise ValueError saying what blocks it.
+    """Return the public document for *draft*, or raise NotPublishable saying what blocks it.
 
     The race gate's rules, and two stricter ones: a passing grade must exist,
     and every canonical issue must be either researched or marked out of scope.
     """
     validate_official_slug(slug)
     if not isinstance(draft, Mapping):
-        raise ValueError("Draft is not a JSON object")
+        raise NotPublishable("Draft is not a JSON object")
     if draft.get("slug") != slug:
-        raise ValueError(f"Draft slug {draft.get('slug')!r} does not match {slug!r}")
+        raise NotPublishable(f"Draft slug {draft.get('slug')!r} does not match {slug!r}")
     state = draft.get("pipeline_state")
     if not isinstance(state, Mapping) or state.get("complete") is not True:
-        raise ValueError("Draft is incomplete: a run has not finished every step")
-    document = OfficialResearchDocument.model_validate(
-        {key: value for key, value in draft.items() if key not in INTERNAL_DRAFT_KEYS}
-    )
+        raise NotPublishable("Draft is incomplete: a run has not finished every step")
+    try:
+        document = OfficialResearchDocument.model_validate(
+            {key: value for key, value in draft.items() if key not in INTERNAL_DRAFT_KEYS}
+        )
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        where = ".".join(map(str, first["loc"]))
+        raise NotPublishable(f"Draft does not match the schema: {where}: {first['msg']}") from exc
     if not document.summary.strip() or is_placeholder_text(document.summary):
-        raise ValueError("Draft has no summary")
+        raise NotPublishable("Draft has no summary")
     if not document.summary_sources:
-        raise ValueError("Draft summary has no sources")
+        raise NotPublishable("Draft summary has no sources")
     missing = set(CanonicalIssue) - set(document.issues) - set(document.issues_not_applicable)
     if missing:
-        raise ValueError(f"Issues neither researched nor out of scope: {sorted(i.value for i in missing)}")
+        raise NotPublishable(f"Issues neither researched nor out of scope: {sorted(i.value for i in missing)}")
     for issue, stance in document.issues.items():
         _check_stance(issue, stance)
     errors = [flag for review in document.reviews for flag in review.flags if flag.severity == "error" and not flag.stale]
     if errors:
-        raise ValueError(f"{len(errors)} unresolved review error(s), first: {errors[0].field}: {errors[0].concern}")
+        raise NotPublishable(f"{len(errors)} unresolved review error(s), first: {errors[0].field}: {errors[0].concern}")
     if document.validation_grade is None or not document.validation_grade.passed:
-        raise ValueError("Draft has not passed review")
+        raise NotPublishable("Draft has not passed review")
     return document
