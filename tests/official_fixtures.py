@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, List
-
-from openai.types.chat import ChatCompletion
+from typing import TYPE_CHECKING, Any, Callable, Dict, List
 
 from shared.live_prices import LivePrices
 from shared.model_catalog import MODEL_CATALOG
 from shared.official_directory import OfficialsDirectory
+
+if TYPE_CHECKING:
+    from openai.types.chat import ChatCompletion
 
 
 def _place(
@@ -132,6 +133,9 @@ def catalog_prices(**changes: Dict[str, Any]) -> LivePrices:
 
 def reply(content: str = "", tool: tuple[str, Dict[str, Any]] | None = None, cost: float | None = 0.001) -> ChatCompletion:
     """One chat completion, as the OpenAI SDK returns it from OpenRouter."""
+    # Imported here because the races API tests share this file and do not install the SDK.
+    from openai.types.chat import ChatCompletion
+
     message: Dict[str, Any] = {"role": "assistant", "content": content or None}
     if tool:
         call = {"name": tool[0], "arguments": json.dumps(tool[1])}
