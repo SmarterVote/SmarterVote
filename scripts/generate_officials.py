@@ -59,6 +59,7 @@ from officials_discovery.text import (  # noqa: E402
     words,
 )
 from shared.officials import NON_VOTING_CODES, STATE_CODES, OfficialsFile, completeness_errors  # noqa: E402
+from shared.us_states import STATE_NAMES as shared_state_names  # noqa: E402
 
 WEB = REPO_ROOT / "web"
 TARGET = WEB / "src" / "lib" / "officials" / "officials.json"
@@ -172,19 +173,16 @@ MAX_DATE_GAP = 21
 #: Consecutive terms are never further apart than this.
 CONTINUOUS_GAP = 14
 
-STATE_NAMES = dict(
-    pair.split("=")
-    for pair in (
-        "Alabama=AL|Alaska=AK|Arizona=AZ|Arkansas=AR|California=CA|Colorado=CO|Connecticut=CT|Delaware=DE|Florida=FL|"
-        "Georgia=GA|Hawaii=HI|Idaho=ID|Illinois=IL|Indiana=IN|Iowa=IA|Kansas=KS|Kentucky=KY|Louisiana=LA|Maine=ME|"
-        "Maryland=MD|Massachusetts=MA|Michigan=MI|Minnesota=MN|Mississippi=MS|Missouri=MO|Montana=MT|Nebraska=NE|"
-        "Nevada=NV|New Hampshire=NH|New Jersey=NJ|New Mexico=NM|New York=NY|North Carolina=NC|North Dakota=ND|Ohio=OH|"
-        "Oklahoma=OK|Oregon=OR|Pennsylvania=PA|Rhode Island=RI|South Carolina=SC|South Dakota=SD|Tennessee=TN|Texas=TX|"
-        "Utah=UT|Vermont=VT|Virginia=VA|Washington=WA|West Virginia=WV|Wisconsin=WI|Wyoming=WY|American Samoa=AS|"
-        "District of Columbia=DC|Guam=GU|Northern Mariana Islands=MP|Puerto Rico=PR|Virgin Islands=VI|"
-        "U.S. Virgin Islands=VI|United States Virgin Islands=VI"
-    ).split("|")
-)
+STATE_NAMES = {
+    **{name: code.upper() for code, name in shared_state_names.items()},
+    "American Samoa": "AS",
+    "Guam": "GU",
+    "Northern Mariana Islands": "MP",
+    "Puerto Rico": "PR",
+    "Virgin Islands": "VI",
+    "U.S. Virgin Islands": "VI",
+    "United States Virgin Islands": "VI",
+}
 
 
 @dataclass

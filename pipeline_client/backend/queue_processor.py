@@ -22,7 +22,7 @@ from shared.config import (
     GCS_DRAFTS_PREFIX,
     OFFICIAL_QUEUE_KIND,
 )
-from shared.race_catalog import build_race_summary_fields, build_versioned_catalog_fields
+from shared.race_catalog import build_draft_catalog_fields
 from shared.run_health import RunFailureReason, RunHealthStatus, classify_exception
 
 logger = logging.getLogger("pipeline_worker")
@@ -162,11 +162,7 @@ class _Job:
         if status == "completed":
             draft = load_gcs_json(self.gcs, self.bucket, f"{GCS_DRAFTS_PREFIX}/{self.race_id}.json")
             if isinstance(draft, dict):
-                catalog = {
-                    **build_race_summary_fields(self.race_id, draft),
-                    **build_versioned_catalog_fields("draft", draft),
-                    "draft_updated_at": draft.get("updated_utc"),
-                }
+                catalog = build_draft_catalog_fields(self.race_id, draft)
         release_race(self.db, self.race_id, self.run_id, status, catalog)
 
     async def finish(self, status: str, run_health: Any = None, **fields: Any) -> str:
