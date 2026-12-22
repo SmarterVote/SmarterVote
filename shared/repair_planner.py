@@ -24,11 +24,8 @@ _PER_CANDIDATE_COST_USD = {
 }
 _PER_ISSUE_COST_USD = 0.05
 _CANONICAL_ISSUES = {issue.value for issue in CanonicalIssue}
-# Raw issue stances are unvalidated until review/iteration run, so a plan that
-# researches issues must always finish with them. That invariant belongs to the
-# plan as a whole, not to each candidate: folding the race-wide tail into every
-# candidate group made a three-candidate repair run review and iteration three
-# times, each pass grading a race the later passes had not finished yet.
+# A plan that researches issues must finish with review/iteration, once for the whole race:
+# repeating them per candidate group grades a race later passes have not finished.
 _ISSUE_RESEARCH_CANDIDATE_STEPS = {
     "issues",
     "finance",
@@ -42,8 +39,7 @@ _ISSUE_RESEARCH_FINALIZATION_STEPS = {
     "iteration",
 }
 _ISSUE_RESEARCH_SAFETY_STEPS = _ISSUE_RESEARCH_CANDIDATE_STEPS | _ISSUE_RESEARCH_FINALIZATION_STEPS
-# Work that only ever makes sense once, for the whole race, after per-candidate
-# research has landed.
+# Runs once for the whole race, after per-candidate research has landed.
 _FINALIZATION_STEPS = _ISSUE_RESEARCH_FINALIZATION_STEPS
 # Reasons that belong to the roster group rather than the validation tail.
 _PREP_ONLY_REASONS = {

@@ -1,14 +1,13 @@
 name: Race Issue Triage
 
-# Hourly, read-only triage of community race issues. Reads the admin race record for each
-# reported race and comments once with a verdict, then once more if a publishable draft
-# appears. It never queues a pipeline run, so it costs no LLM or search credits -- only
-# Actions minutes (free for public repos).
+# Read-only: comments a verdict when a race issue arrives, and the daily run adds a second
+# comment once a publishable draft exists. Never queues a pipeline run.
 
 on:
+  issues:
+    types: [opened, edited, reopened]
   schedule:
-    # 23 past the hour: off the :00 stampede that every "hourly" cron lands on.
-    - cron: "23 * * * *"
+    - cron: "23 13 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -45,4 +44,5 @@ jobs:
           TRIAGE_REPO: ${{ github.repository }}
           TRIAGE_NOTIFY_HANDLE: "@loukotaj"
         run: |
+          # dry_run is empty, so comments are posted, on every event except workflow_dispatch.
           python scripts/triage_race_issues.py ${{ inputs.dry_run && '--dry-run' || '' }}

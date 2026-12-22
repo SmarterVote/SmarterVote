@@ -49,12 +49,11 @@ You are a specialized agent for editing the SmarterVote AI research pipeline. Yo
 ## Agent Phases (reference)
 
 ```
-DISCOVERY (12%) → IMAGES (4%) → ISSUES ×12 per-candidate (28%)
-→ FINANCE (9%) → REFINEMENT (11%) → POLLING (7%) → FORECAST (4%)
-→ VOTER_RESOURCES (5%) → REVIEW (12%, optional) → ITERATION (8%)
+DISCOVERY → IMAGES → ISSUES (per candidate) → FINANCE → REFINEMENT → POLLING
+→ FORECAST → VOTER_RESOURCES → REVIEW → ITERATION → RESULTS (only when requested)
 ```
 
-Weights come from `PIPELINE_STEP_WEIGHTS` in `shared/pipeline_config.py` (the source of truth) and must sum to 100.
+Order and progress weights live in `shared/pipeline_config.py`.
 `issues` cannot be enabled without `review` (enforced in `shared/pipeline_options.py`).
 
 ## Workflow

@@ -22,11 +22,8 @@ def allow_post_election_steps(monkeypatch):
 def isolate_search_provider_env(monkeypatch):
     """Keep a developer's .env out of the search tests.
 
-    Tests patch os.environ with `patch.dict(..., {...})`, which *adds to* the
-    ambient environment rather than replacing it, so a real SEARLO_API_KEY from
-    .env would otherwise survive into tests that expect no key. CI has no .env,
-    so scrubbing these makes local match CI exactly. Tests needing a key set it
-    explicitly inside their own patch.dict, which runs after this fixture.
+    ``patch.dict(os.environ, ...)`` adds to the ambient environment, so a real key would survive
+    into tests that expect none. Tests needing a key set it in their own patch.
     """
     for name in ("SERPER_API_KEY", "SEARLO_API_KEY"):
         monkeypatch.delenv(name, raising=False)
@@ -56,7 +53,7 @@ def mock_bioguide_member_roster(monkeypatch):
 def mock_ballotpedia_election_lookup():
     """Prevent real HTTP calls to Ballotpedia during unit tests."""
     with patch(
-        "pipeline_client.agent.phases._ballotpedia_election_lookup",
+        "pipeline_client.agent.llm._ballotpedia_election_lookup",
         new_callable=AsyncMock,
         return_value={"found": False, "candidates": [], "page_url": None, "description": None},
     ):
@@ -74,24 +71,9 @@ def mock_wikipedia_poll_table_fetch():
 def stub_roster_adjudication(request):
     """Supply a permissive verdict when a test calls an editing handler directly.
 
-    In production the agent loop resolves every roster judgment before dispatch
-    and injects it under ``_adjudications``; a handler that finds none blocks,
-    which is what makes the gate fail closed. Tests call the handlers directly,
-    so without this they would all block.
-
-    Stubbing here is deliberate rather than convenient. ``test_editing_tools``
-    exercises the *structural* contract — URL shape, race_id match, tier grading,
-    corroboration, roster caps. Whether a page's prose supports a claim is a
-    separate concern covered by ``test_roster_adjudicator`` (mocked) and
-    ``test_roster_adjudicator_live`` (real model, real cases). Making every
-    structural test hand-write verdicts would have them assert two things at once
-    and hide which one broke.
-
-    A test carrying its own ``_adjudications`` still wins — the real lookup runs
-    first, so a test can inject a blocking verdict to exercise a rejection path.
-    Mark a test ``@pytest.mark.real_adjudication_gate`` to opt out entirely and
-    see production's fail-closed behaviour; ``test_roster_adjudicator_gates``
-    uses that to prove absence blocks.
+    The agent loop normally injects verdicts as ``_adjudications`` and a missing one blocks, so
+    direct handler calls would all fail closed. A test's own ``_adjudications`` still wins; mark a
+    test ``real_adjudication_gate`` to see the production behaviour.
     """
     if request.node.get_closest_marker("real_adjudication_gate"):
         yield

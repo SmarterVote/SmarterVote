@@ -3,11 +3,8 @@
     python scripts/check_model_catalog.py           # report, exit 1 on drift
     python scripts/check_model_catalog.py --quiet   # errors only
 
-A script rather than a test because the suite mocks all network access. Each
-check below covers a kind of mistake that has shipped: stale prices, version
-strings read as integers (Grok 4.20 is older than 4.3), and price mistaken for
-capability. Newer same-provider alternatives are printed as advice and never
-fail.
+A script rather than a test because the suite mocks all network access. Newer
+same-provider alternatives are printed as advice and never fail.
 """
 
 from __future__ import annotations
@@ -40,9 +37,7 @@ from shared.model_catalog import (  # noqa: E402
 
 OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 
-# Tolerance for float comparison of per-million prices. OpenRouter reports
-# per-token strings like "0.0000001"; scaling to per-million reintroduces binary
-# float error well below a hundredth of a cent, which is not real drift.
+# Scaling OpenRouter's per-token strings to per-million adds float error that is not drift.
 PRICE_EPSILON = 1e-6
 
 # Files that may legitimately spell out a model ID: the catalog defines them,
@@ -57,9 +52,7 @@ _HARDCODE_EXEMPT_PATTERNS = ("test_", "_test.", ".test.", ".spec.", "conftest.py
 _HARDCODE_SEARCH_DIRS = ("shared", "pipeline_client", "services", "smartervote_mcp", "web/src", "infra")
 _HARDCODE_SUFFIXES = {".py", ".ts", ".svelte", ".tf", ".yaml", ".yml"}
 _HARDCODE_IGNORED_PARTS = frozenset({"build", "dist", "node_modules", ".svelte-kit", "__pycache__"})
-# `provider/model-name` inside a string literal. Deliberately anchored on the
-# providers we actually use rather than any slash-separated pair, so ordinary
-# paths and URLs do not trip it.
+# Anchored on known providers so ordinary paths and URLs do not match.
 _MODEL_ID_PATTERN = re.compile(
     r"""["'](openai|anthropic|google|deepseek|x-ai|nvidia|meta|meta-llama|minimax|mistralai|qwen|subquadratic)/[a-z0-9][\w.\-]*["']"""
 )
@@ -102,8 +95,6 @@ def _live_intelligence(record: Dict[str, Any]) -> Optional[float]:
 def _released(record: Optional[Dict[str, Any]]) -> Optional[datetime.date]:
     if not record or not record.get("created"):
         return None
-    # utcfromtimestamp() is deprecated from 3.12 and slated for removal; the
-    # aware form yields the same calendar date.
     return datetime.datetime.fromtimestamp(record["created"], datetime.timezone.utc).date()
 
 
@@ -131,9 +122,8 @@ def _routed_record(model_id: str, record: Dict[str, Any]) -> tuple[Dict[str, Any
     matching = [e for e in endpoints if str(e.get("tag") or "").split("/")[0] == order[0]]
     if not matching:
         return record, ""
-    # A bare slug bills the provider's standard tier: a forced DeepInfra probe on
-    # 2026-10-24 was charged deepinfra/fp8's price, not the cheaper /flex tier's.
-    # The /flex and /priority service tiers only count when nothing else is left.
+    # A bare slug bills the provider's standard tier, not /flex or /priority, so those
+    # only count when nothing else is left.
     standard = [e for e in matching if not set(str(e.get("tag") or "").split("/")[1:]) & _SERVICE_TIERS]
     matching = standard or matching
     endpoint = min(matching, key=lambda e: float((e.get("pricing") or {}).get("prompt") or "inf"))
@@ -354,10 +344,7 @@ def _check_no_hardcoded_models() -> List[str]:
     return errors
 
 
-# Task-specialized builds are newer and cheaper than the general models we use
-# without being substitutes for them: an image variant cannot review prose, and a
-# coding build is not a general reasoner. Suggesting them is how an advisory
-# section turns into noise that gets skimmed past, so they are excluded by name.
+# Task-specialized builds are not substitutes for the general models we use.
 SPECIALIZED_MARKERS = ("-image", "image-", "codex", "-code", "-build", "content-safety", "multi-agent", "-chat")
 
 
@@ -386,10 +373,7 @@ def _advise_newer(live: Dict[str, Dict[str, Any]]) -> List[str]:
         for other_id, other in live.items():
             if other_id == model_id or _provider(other_id) != _provider(model_id):
                 continue
-            # `:batch` variants price like a discount but settle asynchronously,
-            # which no inline pipeline call can wait for; `:free` is rate-limited
-            # and trains on the prompt. Neither is a substitute for the paid
-            # synchronous endpoint, so neither belongs in this advice.
+            # `:batch` settles asynchronously; `:free` is rate-limited and trains on the prompt.
             if other_id.endswith((":free", ":batch")) or other_id.startswith("~") or _is_specialized(other_id):
                 continue
             other_date, other_out = _released(other), _per_million(other, "completion")

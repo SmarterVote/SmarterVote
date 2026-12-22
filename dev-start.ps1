@@ -48,7 +48,7 @@ if (-not (Test-Path "data\published\*.json")) {
 }
 
 # Create necessary directories
-$directories = @("data\published", "data\chroma_db", "pipeline_client\artifacts", "pipeline_client\runs")
+$directories = @("data\published", "pipeline_client\artifacts", "pipeline_client\runs")
 foreach ($dir in $directories) {
     if (-not (Test-Path $dir)) {
         New-Item -ItemType Directory -Path $dir -Force | Out-Null

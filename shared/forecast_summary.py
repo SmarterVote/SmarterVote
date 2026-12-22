@@ -11,6 +11,7 @@ from shared.forecast_math import (
     posterior_probability,
     swing_posterior,
 )
+from shared.us_states import FIFTY_STATES as ABBR_TO_STATE
 
 Party = Literal["Democratic", "Republican", "Other"]
 Chamber = Literal["house", "senate", "governors"]
@@ -85,13 +86,8 @@ GOVERNOR_HOLDOVERS: Dict[str, Party] = {
     "West Virginia": "Republican",
 }
 
-# Party that holds each seat on this cycle's ballot going into the election,
-# keyed by state (every state has at most one Senate seat up, counting the Ohio
-# and Florida specials). Race data only records a holder when the incumbent is
-# on the ballot, so an open seat reached the narrative models with no party at
-# all: the published Senate note called Georgia "the one Democratic-held
-# competitive seat" because Minnesota, Michigan and New Hampshire, all open, were
-# never marked Democratic. Roll this forward with the holdover tables each cycle.
+# Party holding each seat on this cycle's ballot. Race data names a holder only when the
+# incumbent is running, so open seats need this. Roll forward each cycle with the holdovers.
 SEAT_HOLDERS_UP: Dict[Chamber, Dict[str, Party]] = {
     "senate": {
         "Alabama": "Republican",
@@ -188,65 +184,10 @@ INCUMBENT_FALLBACKS: Dict[Chamber, Dict[str, Party]] = {
 
 EXPECTED_TOTALS: Dict[Chamber, int] = {"house": 435, "senate": 100, "governors": 50}
 THRESHOLDS: Dict[Chamber, int] = {"house": 218, "senate": 51, "governors": 26}
-ABBR_TO_STATE = {
-    "ak": "Alaska",
-    "al": "Alabama",
-    "ar": "Arkansas",
-    "az": "Arizona",
-    "ca": "California",
-    "co": "Colorado",
-    "ct": "Connecticut",
-    "de": "Delaware",
-    "fl": "Florida",
-    "ga": "Georgia",
-    "hi": "Hawaii",
-    "ia": "Iowa",
-    "id": "Idaho",
-    "il": "Illinois",
-    "in": "Indiana",
-    "ks": "Kansas",
-    "ky": "Kentucky",
-    "la": "Louisiana",
-    "ma": "Massachusetts",
-    "md": "Maryland",
-    "me": "Maine",
-    "mi": "Michigan",
-    "mn": "Minnesota",
-    "mo": "Missouri",
-    "ms": "Mississippi",
-    "mt": "Montana",
-    "nc": "North Carolina",
-    "nd": "North Dakota",
-    "ne": "Nebraska",
-    "nh": "New Hampshire",
-    "nj": "New Jersey",
-    "nm": "New Mexico",
-    "nv": "Nevada",
-    "ny": "New York",
-    "oh": "Ohio",
-    "ok": "Oklahoma",
-    "or": "Oregon",
-    "pa": "Pennsylvania",
-    "ri": "Rhode Island",
-    "sc": "South Carolina",
-    "sd": "South Dakota",
-    "tn": "Tennessee",
-    "tx": "Texas",
-    "ut": "Utah",
-    "va": "Virginia",
-    "vt": "Vermont",
-    "wa": "Washington",
-    "wi": "Wisconsin",
-    "wv": "West Virginia",
-    "wy": "Wyoming",
-}
 
 
-# One party-label vocabulary (`shared.forecast_math.major_party`, which the
-# pipeline's forecast phase also uses) shared with `partyFromLabel` in
-# web/src/lib/utils/forecast.ts; tests/fixtures/forecast_parity.json pins both
-# sides to the same answers. A label the two sides read differently counts the
-# same seat for different parties on the API and on the forecast page.
+# Must read labels exactly as `partyFromLabel` in web/src/lib/utils/forecast.ts does;
+# web/src/lib/utils/__fixtures__/forecast_parity.json pins both sides.
 UNSPECIFIED_WINNER_LABELS = frozenset(
     {"", "other", "unknown", "none", "n/a", "na", "null", "tbd", "undecided", "tossup", "toss-up"}
 )
@@ -275,11 +216,8 @@ def _probability_key_party(key: Any) -> Optional[Party]:
     return classify_party(key)
 
 
-# `office` is free text written by the research model, so the same chamber shows
-# up as "U.S. Senate", "US Senate", "United States Senate", or bare "Senate".
-# Match on the chamber word and rule out state legislatures separately, rather
-# than requiring one exact federal spelling — anchoring on a spelling silently
-# drops whole races from the chamber math.
+# `office` is free text ("U.S. Senate", "US Senate", "Senate"), so match the chamber word and
+# exclude state legislatures here; matching one spelling silently drops races.
 STATE_LEGISLATIVE_OFFICE_MARKERS = (
     "state senate",
     "state senator",
@@ -673,10 +611,8 @@ def summarize_chamber(
             if party == "Republican":
                 rep_holdovers += 1
 
-    # Seats with no forecast party and no holder evidence at all (an empty
-    # roster outside every fallback table). They are left out of the per-race
-    # tally, exactly like `uncountedForecasts` on the forecast page, rather than
-    # being invented as "Other" seats — so the two tallies agree.
+    # Seats with no party evidence at all stay out of the tally, like `uncountedForecasts` on
+    # the forecast page, rather than being invented as "Other".
     uncounted = 0
     for race in races:
         forecast = race.get("forecast") if isinstance(race.get("forecast"), dict) else None
@@ -727,10 +663,7 @@ def summarize_chamber(
             fallback_party = fallback_party_for_race(race)
             rep_probs.append(1.0 if fallback_party == "Republican" else 0.0)
 
-    # Races share one national swing, so they move together the way real
-    # polling misses do. An independent Poisson binomial here made the tails
-    # far too thin (House control read 96.6%). Each race still keeps its own
-    # published probability — see shared.forecast_math.
+    # Races share one national swing; treating them as independent makes the tails far too thin.
     dp = correlated_seat_distribution(rep_probs, swing_weights=swing_weights)
 
     # Exact control and tie probabilities from DP
@@ -761,18 +694,9 @@ def summarize_chamber(
         if prob > 0.0005:  # Keep only non-trivial probabilities to limit payload size
             seat_distribution[key] = round(prob, 4)
 
-    # Projected seats is the single most likely joint outcome — the peak of the
-    # distribution above — rather than the sum of each race's most likely winner.
-    # Those are different statistics: summing per-race modes gives the mode of the
-    # marginals, which need not be the mode of the joint distribution. The Senate
-    # reported a 50-50 projection while its distribution actually peaked at
-    # 51D-49R, which contradicted a Democratic control call derived from the same
-    # probabilities and made the forecast unpublishable.
-    #
-    # This only holds when every seat is accounted for, because the non-Republican
-    # side is derived by subtraction. With a partial race set that subtraction
-    # would hand every unrepresented seat to the Democrats, so fall back to the
-    # per-race tally, which only ever counts seats it actually saw.
+    # Use the peak of the joint distribution, not the sum of per-race winners: the two can
+    # disagree and contradict the control call. The non-Republican side comes from subtraction,
+    # so with a partial race set fall back to the tally of seats actually seen.
     if holdover_seats + len(races) == total_chamber_seats:
         mode_index = max(range(len(dp)), key=lambda index: dp[index])
         mode_republican = rep_holdovers + mode_index
@@ -899,20 +823,9 @@ def build_chamber_forecasts(
 # Live projection on election night
 # ---------------------------------------------------------------------------
 #
-# A race whose published result names a winner counts as certain for that
-# winner's party. Every other race keeps its frozen pre-election forecast, but
-# the national shift those forecasts share is updated from the calls: each
-# called race (House, Senate and governors alike, since they share one national
-# environment) is evidence about how far the polls missed, and the chamber math
-# integrates the uncalled races over the posterior swing instead of the prior
-# (`shared.forecast_math.swing_posterior`). Calls that match the forecast
-# narrow the swing and sharpen control; upsets shift it toward the winner.
-#
-# Guardrails: with fewer than SWING_MIN_INFORMATIVE_CALLS informative calls
-# (winner below 97% beforehand) the prior is used unchanged, so with no calls
-# the projection is exactly the pre-election chamber math. The likelihood is
-# tempered and the posterior SD is floored, because calls are correlated
-# beyond the national swing and early calls skew toward easy races.
+# A called race is certain for its winner's party. Uncalled races keep their frozen forecast,
+# integrated over the national swing learned from the calls (`forecast_math.swing_posterior`);
+# with too few informative calls the projection equals the pre-election chamber maths.
 
 #: Result statuses that name a winner; tests pin this to shared.election_results.WINNER_STATUSES.
 LIVE_WINNER_STATUSES = frozenset({"called", "certified", "unopposed"})
@@ -1027,9 +940,8 @@ def build_live_chamber_projection(
     for chamber in ("house", "senate", "governors"):
         races = _chamber_races(summaries, chamber)
         called_ids = [race_id for race in races if (race_id := str(race.get("id") or "")) in called]
-        # Control reads exactly 0 or 1 only when the calls alone decide it. Under the
-        # swing posterior an undecided chamber can round to 1.0, and the site then
-        # read "100%" with 130 of 218 needed seats called; keep that capped at 99%.
+        # Read exactly 0 or 1 only when the calls alone decide control; an undecided chamber can
+        # round to 1.0 under the swing posterior, so cap it at 99%.
         decided = summarize_chamber(live_summaries, chamber, narrative=None, report_decided_exactly=True)
         clinched = decided["control_probability"] in (0.0, 1.0)
         if swing_weights is None or clinched:
@@ -1114,8 +1026,7 @@ def seat_control_note(race: Dict[str, Any]) -> str:
     """
     holder, incumbent_running = _seat_holder(race)
     if holder is None:
-        # Saying only "open seat" invites the model to guess a holder. Say
-        # outright that it is unknown so the prose cannot assert one.
+        # Say outright that the holder is unknown, or the model guesses one.
         return "open seat, no incumbent running; current holding party not in the data"
     held = f"currently {holder}-held" if holder != "Other" else "currently held by an independent"
     return held if incumbent_running else f"open seat, {held} (incumbent not running)"
@@ -1339,9 +1250,7 @@ def get_chamber_panel_synthesis_prompt(chamber_name: str, cycle_year: str | int 
 
 
 def get_chamber_forecast_system_prompt(chamber_name: str, cycle_year: str | int | None = None) -> str:
-    # Never hardcode the cycle here: the model is told which election it is
-    # analysing, so a stale literal would have it narrate the wrong one. Callers
-    # derive the year from the races themselves via `election_cycle_year`.
+    # Never hardcode the cycle: callers derive it with `election_cycle_year`.
     cycle_phrase = f"in the {cycle_year} election cycle" if cycle_year else "in the current election cycle"
     return (
         "You are a professional, nonpartisan, highly analytical election forecaster (like Cook Political Report, FiveThirtyEight, or Split Ticket). "

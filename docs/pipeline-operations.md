@@ -79,6 +79,7 @@ The ordered steps are:
 ```text
 discovery -> images -> issues -> finance -> refinement -> polling
   -> forecast -> voter_resources -> review -> iteration
+  -> results (only when named in enabled_steps)
 ```
 
 Fetch the current step list from `/steps` or the `list_pipeline_steps` MCP tool
@@ -550,7 +551,36 @@ After publish:
 3. Confirm the race is absent from unpublished-draft listings.
 4. Verify the public/static-data path after the web deployment when applicable.
 
+### Stable results and publish gates
+
+- Treat a roster as settled only when an official exact-contest source shows every
+  advancing candidate, no open count or runoff can change the field, and two checks
+  at least six hours apart match. Record the checkpoint; a changed fingerprint or
+  degraded run goes to manual review, never an automatic retry.
+- Reject name-collision, shared-file, product, group, historical, or otherwise
+  unverified candidate images. A null image is better than a wrong face.
+- Publish only through the readiness gate and with explicit authorization. Reviewed
+  issue runs also need `validation_grade.passed`, no literal placeholder text, and
+  populated finance/voting fields where applicable.
+
+### Chamber forecasts
+
+Generate chamber forecasts after the race forecasts are published, or the chamber call
+is built from stale probabilities. Generate, review the draft, publish, then run
+`verify_live_forecast_page_data`. Rerun a race forecast only when it is missing, stale,
+or inconsistent.
+
 ## Cost Accounting
+
+Per-race spend thresholds:
+
+| Work | Plan | Inspect above | Stop above |
+| --- | ---: | ---: | ---: |
+| Core refresh | $0.10 | $0.15 | $0.25, unless the escalation is understood |
+| Reviewed issues | $0.72 | $0.75 | $1.25, unless explicitly overridden |
+
+Count failed and cancelled spend, and classify the workflow from `enabled_steps`, not
+`cheap_mode`.
 
 The authoritative per-run model/search fields are under `agent_metrics`:
 

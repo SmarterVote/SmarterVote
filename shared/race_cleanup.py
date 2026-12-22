@@ -71,13 +71,8 @@ def _normalize_url_key(value: Any) -> str:
 def _race_retrieved_urls(race_data: Dict[str, Any]) -> set[str]:
     """Return comparison keys for every URL actually retrieved into the race.
 
-    The forecast model is asked to cite only sources the pipeline fetched, but a
-    model that cannot recall the exact address sometimes emits a plausible-looking
-    address it never visited (an "official results" host with an invented path).
-    Those URLs are unreachable and unverifiable, so lineage entries citing them
-    must not survive into published data.  Only stored evidence counts here --
-    never the forecast's own free-text fields, which is where the invented URLs
-    appear in the first place.
+    Only stored evidence counts, never the forecast's own free text: that is where
+    models invent plausible URLs they never visited.
     """
     keys: set[str] = set()
 
@@ -152,14 +147,9 @@ def _forecast_evidence_urls(race_data: Dict[str, Any]) -> List[str]:
 
 
 def _prune_incomplete_poll_matchups(race_data: Dict[str, Any]) -> int:
-    """Drop poll matchups that name fewer than two candidates.
+    """Drop poll matchups that name fewer than two candidates, and polls left with none.
 
-    A "matchup" reporting a single candidate's share is not a matchup — it is a
-    name-ID or primary-field number stranded by roster filtering. The agent
-    records a primary survey, the roster keeps only the nominee, and the other
-    names are stripped, leaving e.g. ``Dan Green 12%`` displayed on a
-    general-election page as though it were a head-to-head result. A poll left
-    with no usable matchup is removed entirely.
+    A lone share is a primary-field number stranded by roster filtering, not a head-to-head.
     """
     polls = race_data.get("polling")
     if not isinstance(polls, list):
@@ -192,11 +182,7 @@ def _prune_incomplete_poll_matchups(race_data: Dict[str, Any]) -> int:
     return removed
 
 
-# Images that are not a photograph of anybody: Ballotpedia serves
-# "SubmitPhoto-150px.png" as a call to action asking the candidate to upload
-# one, and 52 candidates across 46 published races had it stored as their
-# headshot.  Two candidates in the same race sharing it also defeats the
-# duplicate-image guard, since it is a legitimately shared URL.
+# Call-to-action and default images that sources serve in place of a photo.
 _PLACEHOLDER_IMAGE_MARKERS = (
     "submitphoto",
     "no-image-available",
@@ -211,31 +197,22 @@ def _is_placeholder_image(url: Any) -> bool:
 
 _WIX_MEDIA_PREFIX = "https://static.wixstatic.com/media/"
 
-# Wix serves a "blur-up" placeholder -- a heavily downscaled, blurred render --
-# from the same URL space as the real photo, distinguished only by a transform
-# segment.  Everything from "/v1/" onwards is that transform.
+# Wix serves a blurred, downscaled "blur-up" placeholder from the photo's own URL; only the
+# transform from "/v1/" onwards differs.
 _WIX_TRANSFORM_SEGMENT = re.compile(r"/v1/.*$")
 _WIX_BLUR_MARKER = re.compile(r"(?:^|[,/])blur_\d+(?:[,/]|$)")
 _WIX_RENDER_DIMENSION = re.compile(r"(?:^|[,/])(?:w|h)_(\d{1,5})(?=[,/])")
 
 
 def _full_size_wix_url(url: Any) -> Any:
-    """Rewrite a Wix placeholder render to the full-size original.
-
-    IL-01 stored Jonathan Jackson's portrait as a 41x54 render carrying
-    ``blur_2``; five more races held the same shape.  The underlying image is
-    the candidate's real photo, so dropping the transform recovers it instead
-    of leaving the profile with no picture at all.
-    """
+    """Rewrite a Wix placeholder render to the full-size original."""
     if not isinstance(url, str) or not url.startswith(_WIX_MEDIA_PREFIX):
         return url
     if "/v1/" not in url:
         return url
     transform = url.split("/v1/", 1)[1].lower()
     dimensions = [int(value) for value in _WIX_RENDER_DIMENSION.findall(transform)]
-    # Preserve ordinary Wix crops and responsive renders.  The problematic
-    # blur-up placeholder is both explicitly blurred and tiny; either signal
-    # alone is also used by legitimate full-size site imagery.
+    # Legitimate full-size images can be blurred or tiny, so only both together mark a placeholder.
     if not _WIX_BLUR_MARKER.search(transform) or not any(value <= 200 for value in dimensions):
         return url
     return _WIX_TRANSFORM_SEGMENT.sub("", url)
@@ -255,10 +232,7 @@ def _normalize_wix_candidate_images(race_data: Dict[str, Any]) -> int:
     return rewritten
 
 
-#: Ballotpedia serves the same portrait from several fixed-size paths.  The
-#: 100x100 square is a listing thumbnail: it is the smallest size offered and
-#: the only one that crops a portrait to a square, so a face stored at that
-#: size arrives tightly cropped and soft on a candidate page.
+#: The 100x100 render is a tightly cropped listing thumbnail of the same portrait.
 _BALLOTPEDIA_THUMB_PATH = re.compile(r"(ballotpedia-api4/files/thumbs/)100/100/")
 _BALLOTPEDIA_PORTRAIT_SIZE = r"\g<1>200/300/"
 
@@ -266,12 +240,7 @@ _BALLOTPEDIA_PORTRAIT_SIZE = r"\g<1>200/300/"
 def _portrait_size_ballotpedia_url(url: Any) -> Any:
     """Point a Ballotpedia listing thumbnail at the portrait-sized render.
 
-    A sweep of the published catalogue found 47 candidates stored at 100x100
-    while the 200x300 portrait existed at the same path for all 46 distinct
-    URLs -- CA-45's Chuong Vo among them.  The sizes are fixed path segments
-    rather than a transform, so this is a rename, not a resize, and it is left
-    alone when the larger render turns out not to exist: the URL is only
-    rewritten here, and every later step still has to fetch it.
+    The larger render may not exist; later steps still have to fetch it.
     """
     if not isinstance(url, str):
         return url
@@ -295,11 +264,7 @@ def _normalize_ballotpedia_candidate_images(race_data: Dict[str, Any]) -> int:
 def _strip_shared_candidate_images(race_data: Dict[str, Any]) -> int:
     """Clear placeholder images, and photos two candidates in one race share.
 
-    A single file cannot depict two different people, so when it is reused the
-    stored URL is wrong for at least one of them and unverifiable for both.
-    ma-house-04-2026 gave Matthew Cook the file named for Jason Poulos, another
-    candidate in the same race -- and slipped past a full-URL duplicate check
-    because the two differed only by thumbnail size (100/100 vs 200/300).
+    Compares file names, not full URLs, because one photo is served at several sizes.
     """
     candidates = [c for c in race_data.get("candidates", []) or [] if isinstance(c, dict)]
     cleared = 0
@@ -316,9 +281,7 @@ def _strip_shared_candidate_images(race_data: Dict[str, Any]) -> int:
     for basename, sharers in basenames.items():
         if len(sharers) <= 1:
             continue
-        # If the filename names one of them, that one is likely right and the
-        # others inherited it: "Jason_Poulos_2026.jpg" belongs to Jason Poulos,
-        # not to Matthew Cook.  Otherwise none can be trusted.
+        # If the filename names one sharer, the photo is theirs; otherwise none can be trusted.
         flattened = re.sub(r"[^a-z]", "", basename)
         owners = [c for c in sharers if _surname_in(flattened, c.get("name"))]
         losers = [c for c in sharers if c not in owners] if len(owners) == 1 else sharers
@@ -348,15 +311,7 @@ def _general_election_day(year: int) -> str:
 
 
 def _correct_general_election_date(race_data: Dict[str, Any]) -> int:
-    """Replace a primary date left on a post-primary general race.
-
-    Three published races stored the date of their own primary as the
-    election date -- 2026-08-04 for Michigan and Washington, 2026-06-16 for
-    California -- which is the date a voter reads off the page. The agent does
-    not reliably correct this from a goal instruction, but it is fully
-    determined: a general election is the first Tuesday after the first Monday
-    in November.
-    """
+    """Replace a primary date left on a post-primary general race."""
     if race_data.get("contest_stage") not in {
         "post_primary_general",
         "top_two",
@@ -382,8 +337,6 @@ _TEXT_PROXY_PREFIX = re.compile(r"^https?://r\.jina\.ai/(?=https?://)", re.IGNOR
 def _unwrap_text_proxy_urls(node: Any) -> int:
     """Strip the r.jina.ai reader prefix the fetch tool adds, in place; return how many URLs changed.
 
-    The pipeline reads some pages through the text proxy and the model sometimes
-    cites the proxied address (MA roster sources: ``https://r.jina.ai/https://www.sec.state.ma.us/...``).
     Readers should see the real page, and the asset audit cannot probe the proxy.
     """
     changed = 0
@@ -476,17 +429,7 @@ def cleanup_race_data(race_data: Dict[str, Any]) -> Dict[str, int]:
             }
             invalid_social_links_removed += len(social_media) - len(cleaned_social_media)
             candidate["social_media"] = cleaned_social_media
-        # Years are Optional[int] in the schema, so an unknown year is None. A
-        # model that reached for 0 as a "not known" sentinel writes data that
-        # reviewers correctly flag as an invalid placeholder — costing grade
-        # points for a defect no amount of further research can resolve. Clear
-        # it here, before the review phase reads the race.
-        # ``EducationEntry.institution`` is a required string.  A model that
-        # knows the degree but not the school emits ``institution: null``,
-        # which fails RaceJSON validation for the *whole* race — CA-24 was
-        # blocked from publishing 24 researched issue stances by two such
-        # entries.  A credential with no institution carries no information
-        # worth keeping, so drop it rather than invent a school.
+        # A null institution fails validation of the whole race, and the entry says nothing without it.
         education = candidate.get("education")
         if isinstance(education, list):
             usable = [entry for entry in education if isinstance(entry, dict) and str(entry.get("institution") or "").strip()]
@@ -521,9 +464,7 @@ def cleanup_race_data(race_data: Dict[str, Any]) -> Dict[str, int]:
                     continue
                 before = issue.get("stance")
                 if isinstance(before, str) and before.strip() and is_placeholder_text(before):
-                    # A placeholder ("(to be updated)", "TBD") is not a stance and
-                    # not a researched absence either; drop it so the slot reads as
-                    # unresearched instead of publishing the placeholder.
+                    # Neither a stance nor a researched absence: drop it so the slot reads as unresearched.
                     del issues[issue_key]
                     placeholder_fields_cleared += 1
                     continue
@@ -597,10 +538,7 @@ def cleanup_race_data(race_data: Dict[str, Any]) -> Dict[str, int]:
             )
         forecast["evidence_lineage"] = existing_lineage
 
-        # A forecast cannot rest on more polls than the race actually holds.
-        # When a primary-only survey is pruned above, a stale based_on_poll_count
-        # would otherwise keep claiming polling support that is no longer there
-        # (and contradict a rationale that already says none was available).
+        # Polls pruned above must not leave the forecast claiming support it no longer has.
         stored_polls = race_data.get("polling")
         stored_poll_count = len(stored_polls) if isinstance(stored_polls, list) else 0
         claimed = forecast.get("based_on_poll_count")
@@ -668,13 +606,8 @@ def forecast_evidence_gaps(race_data: Dict[str, Any]) -> List[str]:
     return gaps
 
 
-#: Having no forecast sources at all is not a run-health problem. When search
-#: turns up nothing usable, incumbency plus partisan lean is the honest basis for
-#: a prediction, and saying so is the correct outcome rather than a degraded run.
-#: It stays in ``forecast_evidence_gaps`` as an informational coverage signal.
-#: The remaining gaps are different in kind: those fire only when the forecast
-#: *names* a specific authority (Cook, Inside Elections) or claims polling it
-#: never cites, which is an unsupported attribution worth degrading on.
+#: No forecast sources is an honest incumbency-and-lean forecast, not a health problem. The other
+#: gaps fire only when the forecast names an authority or polling it never cites.
 _NON_DEGRADING_FORECAST_GAPS = frozenset({"missing_explicit_sources"})
 
 
