@@ -3,14 +3,21 @@ import { daysUntilElection } from "$lib/utils/electionDate";
 import { classifyOffice } from "$lib/utils/office";
 import { canonicalRaceState, canonicalStateName } from "$lib/utils/states";
 import { racesApiBase } from "$lib/config/api";
+import {
+  areasFromResponse,
+  type AreasResponse,
+  type LocalAreas,
+} from "$lib/officials/areas";
 
 export interface ElectionGeography {
   state: string;
   congressionalDistrict: string;
+  /** County, city, school and legislative districts, when the API has them. */
+  areas?: LocalAreas;
 }
 
 /** Response of the races-api Census proxy (`POST /geocode/census`). */
-interface CensusProxyResponse {
+interface CensusProxyResponse extends AreasResponse {
   state?: unknown;
   /** Raw Census fields: CD### (named for the Congress), GEOID, BASENAME, NAME. */
   congressional_district?: Record<string, unknown> | null;
@@ -26,7 +33,12 @@ export function parseCensusProxyResponse(
     entry && typeof entry === "object" ? censusDistrictCode(entry) : null;
   if (typeof state !== "string" || !state.trim() || district == null)
     return null;
-  return { state: state.trim(), congressionalDistrict: district };
+  const areas = areasFromResponse(body ?? {});
+  return {
+    state: state.trim(),
+    congressionalDistrict: district,
+    ...(areas ? { areas } : {}),
+  };
 }
 
 /**

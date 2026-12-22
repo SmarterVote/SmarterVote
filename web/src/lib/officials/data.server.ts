@@ -127,3 +127,10 @@ export function placeEntries(): Array<{ code: string; place: string }> {
     ),
   );
 }
+
+/** The counties with a file of their places' officials (countyPlaces). */
+export function countyEntries(): Array<{ code: string; place: string }> {
+  return placeEntries().filter(
+    ({ code, place }) => getPlace(code, place)?.place.kind === "county",
+  );
+}

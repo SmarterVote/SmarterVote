@@ -109,7 +109,12 @@
     {none.join(", ")}.
   </p>
 {/if}
-{#if notApplicable.length > 0}
+{#if notApplicable.length > 0 && entries.length === 0}
+  <p class="text-sm leading-6 text-content-muted">
+    The issues we research are outside this office’s powers, so we did not look
+    for positions on them.
+  </p>
+{:else if notApplicable.length > 0}
   <p class="mt-3 text-sm leading-6 text-content-muted">
     <span class="font-semibold text-content">
       Outside this office’s powers:

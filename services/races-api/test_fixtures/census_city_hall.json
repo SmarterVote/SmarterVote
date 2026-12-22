@@ -1,0 +1,424 @@
+{
+  "result": {
+    "input": {
+      "address": {
+        "address": "113 W Mountain St, Fayetteville, AR 72701"
+      },
+      "vintage": {
+        "isDefault": true,
+        "id": "4",
+        "vintageName": "Current_Current",
+        "vintageDescription": "Current Vintage - Current Benchmark"
+      },
+      "benchmark": {
+        "isDefault": true,
+        "benchmarkDescription": "Public Address Ranges - Current Benchmark",
+        "id": "4",
+        "benchmarkName": "Public_AR_Current"
+      }
+    },
+    "addressMatches": [
+      {
+        "tigerLine": {
+          "side": "L",
+          "tigerLineId": "49045663"
+        },
+        "geographies": {
+          "2020 Census Public Use Microdata Areas": [
+            {
+              "GEOID": "0500202",
+              "CENTLAT": "+36.0489553",
+              "AREAWATER": 5760614,
+              "BASENAME": "Washington County (Central)--Fayetteville City",
+              "STATE": "05",
+              "OID": "2177029550540633",
+              "LSADC": "P0",
+              "FUNCSTAT": "S",
+              "INTPTLAT": "+36.0509192",
+              "NAME": "Washington County (Central)--Fayetteville City PUMA",
+              "OBJECTID": 2167,
+              "CENTLON": "-094.1609949",
+              "AREALAND": 347729119,
+              "INTPTLON": "-094.1611710",
+              "MTFCC": "G6120",
+              "PUMA": "00202"
+            }
+          ],
+          "2020 Census ZIP Code Tabulation Areas": [
+            {
+              "GEOID": "72701",
+              "CENTLAT": "+35.9872576",
+              "AREAWATER": 4849243,
+              "BASENAME": "72701",
+              "OID": "221704258474515",
+              "ZCTA5": "72701",
+              "LSADC": "Z5",
+              "FUNCSTAT": "S",
+              "INTPTLAT": "+35.9923867",
+              "NAME": "ZCTA5 72701",
+              "OBJECTID": 7060,
+              "CENTLON": "-094.0817169",
+              "AREALAND": 326315429,
+              "INTPTLON": "-094.0855841",
+              "MTFCC": "G6350",
+              "ZCTA5CC": "B5"
+            }
+          ],
+          "Urban Areas": [
+            {
+              "GEOID": "29494",
+              "CENTLAT": "+36.2627821",
+              "AREAWATER": 6232449,
+              "BASENAME": "Fayetteville--Springdale--Rogers, AR--MO",
+              "OID": "27021718465379",
+              "UA": "29494",
+              "LSADC": "67",
+              "FUNCSTAT": "S",
+              "INTPTLAT": "+36.2626668",
+              "NAME": "Fayetteville--Springdale--Rogers, AR--MO Urban Area",
+              "OBJECTID": 2556,
+              "CENTLON": "-094.1893986",
+              "AREALAND": 513555200,
+              "INTPTLON": "-094.1843228",
+              "MTFCC": "G3500"
+            }
+          ],
+          "Incorporated Places": [
+            {
+              "DISP_CLR": 1,
+              "STGEOMETRY_Area": 223168272.52226454,
+              "NECTAPCI": "N",
+              "GEOID": "0523290",
+              "CENTLAT": "+36.0715918",
+              "AREAWATER": 3558052,
+              "BASENAME": "Fayetteville",
+              "STATE": "05",
+              "OID": "27890723502865",
+              "LSADC": "25",
+              "PLACE": "23290",
+              "FUNCSTAT": "A",
+              "INTPTLAT": "+36.0714508",
+              "NAME": "Fayetteville city",
+              "OBJECTID": 32119,
+              "PLACECC": "C1",
+              "CENTLON": "-094.1663098",
+              "STGEOMETRY_Length": 198329.25738026574,
+              "CBSAPCI": "Y",
+              "AREALAND": 141940621,
+              "INTPTLON": "-094.1666787",
+              "PLACENS": "02403601",
+              "MTFCC": "G4110"
+            }
+          ],
+          "Counties": [
+            {
+              "GEOID": "05143",
+              "CENTLAT": "+35.9789670",
+              "AREAWATER": 27850648,
+              "STATE": "05",
+              "BASENAME": "Washington",
+              "OID": "27590717963670",
+              "LSADC": "06",
+              "FUNCSTAT": "A",
+              "INTPTLAT": "+35.9780010",
+              "NAME": "Washington County",
+              "OBJECTID": 1315,
+              "CENTLON": "-094.2157053",
+              "COUNTYCC": "H1",
+              "COUNTYNS": "00069905",
+              "AREALAND": 2438393825,
+              "INTPTLON": "-094.2172695",
+              "MTFCC": "G4020",
+              "COUNTY": "143"
+            }
+          ],
+          "Unified School Districts": [
+            {
+              "LOGRADE": "PK",
+              "GEOID": "0506120",
+              "CENTLAT": "+36.0827785",
+              "AREAWATER": 4650770,
+              "STATE": "05",
+              "BASENAME": "Fayetteville School District",
+              "OID": "28490723662557",
+              "SDTYP": "",
+              "LSADC": "00",
+              "FUNCSTAT": "E",
+              "INTPTLAT": "+36.0817401",
+              "SDUNI": "06120",
+              "NAME": "Fayetteville School District",
+              "OBJECTID": 631,
+              "CENTLON": "-094.1019332",
+              "HIGRADE": "12",
+              "AREALAND": 289468700,
+              "INTPTLON": "-094.1029469",
+              "MTFCC": "G5420"
+            }
+          ],
+          "2020 Census Blocks": [
+            {
+              "SUFFIX": "",
+              "GEOID": "051430113021021",
+              "CENTLAT": "+36.0614122",
+              "BLOCK": "1021",
+              "AREAWATER": 0,
+              "STATE": "05",
+              "BASENAME": "1021",
+              "OID": "210701006717455",
+              "LSADC": "BK",
+              "FUNCSTAT": "S",
+              "INTPTLAT": "+36.0614122",
+              "NAME": "Block 1021",
+              "OBJECTID": 4972873,
+              "TRACT": "011302",
+              "CENTLON": "-094.1612574",
+              "BLKGRP": "1",
+              "AREALAND": 13147,
+              "INTPTLON": "-094.1612574",
+              "MTFCC": "G5040",
+              "LWBLKTYP": "L",
+              "UR": "U",
+              "COUNTY": "143"
+            }
+          ],
+          "States": [
+            {
+              "STATENS": "00068085",
+              "GEOID": "05",
+              "CENTLAT": "+34.8941718",
+              "AREAWATER": 3122427118,
+              "STATE": "05",
+              "BASENAME": "Arkansas",
+              "STUSAB": "AR",
+              "OID": "2749045148374",
+              "LSADC": "00",
+              "FUNCSTAT": "A",
+              "INTPTLAT": "+34.8955256",
+              "DIVISION": "7",
+              "NAME": "Arkansas",
+              "REGION": "3",
+              "OBJECTID": 10,
+              "CENTLON": "-092.4418676",
+              "AREALAND": 134658805539,
+              "INTPTLON": "-092.4446262",
+              "MTFCC": "G4000"
+            }
+          ],
+          "Census Block Groups": [
+            {
+              "GEOID": "051430113021",
+              "CENTLAT": "+36.0606032",
+              "AREAWATER": 0,
+              "STATE": "05",
+              "BASENAME": "1",
+              "OID": "2089015482309212",
+              "LSADC": "BG",
+              "FUNCSTAT": "S",
+              "INTPTLAT": "+36.0606032",
+              "NAME": "Block Group 1",
+              "OBJECTID": 225432,
+              "TRACT": "011302",
+              "CENTLON": "-094.1635291",
+              "BLKGRP": "1",
+              "AREALAND": 635950,
+              "INTPTLON": "-094.1635291",
+              "MTFCC": "G5030",
+              "COUNTY": "143"
+            }
+          ],
+          "County Subdivisions": [
+            {
+              "COUSUB": "92716",
+              "GEOID": "0514392716",
+              "CENTLAT": "+36.0715918",
+              "AREAWATER": 3558052,
+              "STATE": "05",
+              "BASENAME": "Fayetteville",
+              "OID": "27690723479818",
+              "LSADC": "44",
+              "FUNCSTAT": "N",
+              "INTPTLAT": "+36.0714508",
+              "NAME": "Fayetteville township",
+              "OBJECTID": 7694,
+              "CENTLON": "-094.1663098",
+              "COUSUBCC": "Z1",
+              "AREALAND": 141940621,
+              "INTPTLON": "-094.1666787",
+              "MTFCC": "G4040",
+              "COUSUBNS": "02406952",
+              "COUNTY": "143"
+            }
+          ],
+          "2026 State Legislative Districts - Upper": [
+            {
+              "GEOID": "05030",
+              "CENTLAT": "+36.0915413",
+              "AREAWATER": 2670406,
+              "STATE": "05",
+              "BASENAME": "30",
+              "OID": "2129042393384451",
+              "SLDU": "030",
+              "LSADC": "LU",
+              "FUNCSTAT": "N",
+              "INTPTLAT": "+36.0901982",
+              "NAME": "State Senate District 30",
+              "OBJECTID": 1468,
+              "CENTLON": "-094.1340578",
+              "LSY": "2026",
+              "AREALAND": 130823101,
+              "INTPTLON": "-094.1310630",
+              "MTFCC": "G5210",
+              "LDTYP": "O"
+            }
+          ],
+          "Census Divisions": [
+            {
+              "GEOID": "7",
+              "CENTLAT": "+32.4683953",
+              "AREAWATER": 49213835709,
+              "BASENAME": "West South Central",
+              "OID": "2739020719806",
+              "LSADC": "69",
+              "FUNCSTAT": "S",
+              "INTPTLAT": "+32.4680012",
+              "DIVISION": "7",
+              "REGION": "3",
+              "NAME": "West South Central Division",
+              "OBJECTID": 1,
+              "CENTLON": "-097.3217459",
+              "AREALAND": 1100925237701,
+              "INTPTLON": "-097.3301012",
+              "MTFCC": "G1200"
+            }
+          ],
+          "120th Congressional Districts": [
+            {
+              "STGEOMETRY_Area": 16836702027.536835,
+              "CD120": "03",
+              "GEOID": "0503",
+              "CENTLAT": "+36.0053996",
+              "CDSESSN": "120",
+              "AREAWATER": 207716803,
+              "STATE": "05",
+              "BASENAME": "3",
+              "OID": "2119042393277246",
+              "LSADC": "C2",
+              "FUNCSTAT": "N",
+              "INTPTLAT": "+36.0007166",
+              "NAME": "Congressional District 3",
+              "OBJECTID": 172,
+              "CENTLON": "-094.0310802",
+              "STGEOMETRY_Length": 698714.3283718195,
+              "AREALAND": 10786701713,
+              "INTPTLON": "-094.0298134",
+              "MTFCC": "G5200"
+            }
+          ],
+          "2026 State Legislative Districts - Lower": [
+            {
+              "GEOID": "05021",
+              "CENTLAT": "+36.0529121",
+              "SLDL": "021",
+              "AREAWATER": 93721,
+              "STATE": "05",
+              "BASENAME": "21",
+              "OID": "2139042393384792",
+              "LSADC": "LL",
+              "FUNCSTAT": "N",
+              "INTPTLAT": "+36.0527165",
+              "NAME": "State House District 21",
+              "OBJECTID": 953,
+              "CENTLON": "-094.1590853",
+              "LSY": "2026",
+              "AREALAND": 31171996,
+              "INTPTLON": "-094.1595457",
+              "MTFCC": "G5220",
+              "LDTYP": "O"
+            }
+          ],
+          "Census Regions": [
+            {
+              "GEOID": "3",
+              "CENTLAT": "+33.5118953",
+              "AREAWATER": 148755379603,
+              "BASENAME": "South",
+              "OID": "2729020719822",
+              "LSADC": "68",
+              "FUNCSTAT": "S",
+              "INTPTLAT": "+33.5144473",
+              "REGION": "3",
+              "NAME": "South Region",
+              "OBJECTID": 1,
+              "CENTLON": "-090.1228227",
+              "AREALAND": 2249831112956,
+              "INTPTLON": "-090.1228714",
+              "MTFCC": "G1100"
+            }
+          ],
+          "Metropolitan Statistical Areas": [
+            {
+              "POP100": "",
+              "GEOID": "22220",
+              "CENTLAT": "+36.1081875",
+              "AREAWATER": 130045798,
+              "BASENAME": "Fayetteville-Springdale-Rogers, AR",
+              "OID": "2629034687907319",
+              "LSADC": "M1",
+              "FUNCSTAT": "S",
+              "INTPTLAT": "+36.1163935",
+              "NAME": "Fayetteville-Springdale-Rogers, AR Metro Area",
+              "CSA": "",
+              "OBJECTID": 243,
+              "CENTLON": "-094.0750992",
+              "CBSA": "22220",
+              "AREALAND": 6794809652,
+              "INTPTLON": "-094.0795449",
+              "HU100": "",
+              "MTFCC": "G3110"
+            }
+          ],
+          "Census Tracts": [
+            {
+              "GEOID": "05143011302",
+              "CENTLAT": "+36.0639197",
+              "AREAWATER": 0,
+              "STATE": "05",
+              "BASENAME": "113.02",
+              "OID": "2079015482309045",
+              "LSADC": "CT",
+              "FUNCSTAT": "S",
+              "INTPTLAT": "+36.0639197",
+              "NAME": "Census Tract 113.02",
+              "OBJECTID": 40641,
+              "TRACT": "011302",
+              "CENTLON": "-094.1628822",
+              "AREALAND": 1677639,
+              "INTPTLON": "-094.1628822",
+              "MTFCC": "G5020",
+              "COUNTY": "143"
+            }
+          ]
+        },
+        "coordinates": {
+          "x": -94.160792928182,
+          "y": 36.061862175602
+        },
+        "addressComponents": {
+          "zip": "72701",
+          "streetName": "MOUNTAIN",
+          "preType": "",
+          "city": "FAYETTEVILLE",
+          "preDirection": "W",
+          "suffixDirection": "",
+          "fromAddress": "101",
+          "state": "AR",
+          "suffixType": "ST",
+          "toAddress": "199",
+          "suffixQualifier": "",
+          "preQualifier": ""
+        },
+        "matchedAddress": "113 W MOUNTAIN ST, FAYETTEVILLE, AR, 72701"
+      }
+    ]
+  }
+}

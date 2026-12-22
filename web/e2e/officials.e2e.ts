@@ -1,7 +1,10 @@
 import { test, expect } from "./support/test";
 import { gotoAndSettle } from "./support/interactions";
 import { mockCensusGeocoder } from "./support/network";
-import { OHIO_DISTRICT_05_CENSUS_RESPONSE } from "./fixtures/census";
+import {
+  FAYETTEVILLE_CENSUS_RESPONSE,
+  OHIO_DISTRICT_05_CENSUS_RESPONSE,
+} from "./fixtures/census";
 
 /**
  * Runs against the committed officials files, which change as people take and
@@ -31,6 +34,35 @@ test.describe("officials entry page", () => {
     expect(
       await page.evaluate(() => JSON.stringify(sessionStorage)),
     ).not.toMatch(/Example St/);
+  });
+
+  test("shows every level down to the city, from a link without the address", async ({
+    page,
+  }) => {
+    await mockCensusGeocoder(page, FAYETTEVILLE_CENSUS_RESPONSE);
+    await gotoAndSettle(page, "/officials/");
+    await page.getByLabel("Home address").fill("1 Example St, Fayetteville");
+    await page.getByRole("button", { name: "Show my officials" }).click();
+    await expect(page).toHaveURL(
+      /\/state\/ar\/\?district=03&senate=30&house=21&county=washington-county&city=fayetteville&school=/,
+    );
+
+    const yours = page.getByTestId("your-officials");
+    for (const role of [
+      "State Senator, District 30",
+      "State Representative, District 21",
+      "Sheriff",
+      "Mayor",
+    ])
+      await expect(yours.getByText(role, { exact: true })).toBeVisible();
+    await expect(yours).toContainText("can’t tell which ward");
+    await page.reload();
+    await expect(yours.getByText("Mayor", { exact: true })).toBeVisible();
+
+    await yours
+      .getByRole("link", { name: "More about Fayetteville", exact: true })
+      .click();
+    await expect(page).toHaveURL(/\/state\/ar\/fayetteville\/$/);
   });
 
   test("searches by name and opens the profile from the keyboard", async ({

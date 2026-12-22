@@ -50,6 +50,32 @@ export interface PeopleSection {
   people: PersonRow[];
   /** Plain sentences about vacant seats and missing people. */
   notes: string[];
+  /** Set instead of `people` when the section is split up. */
+  groups?: PeopleGroup[];
+}
+
+/** People listed under their own heading, by court or circuit where it helps. */
+export interface PeopleGroup {
+  id: string;
+  heading: string;
+  count: number;
+  notes: string[];
+  areas: PeopleArea[];
+}
+
+export interface PeopleArea {
+  /** "Fourth Judicial Circuit"; empty when the group is one plain list. */
+  name: string;
+  /** "Madison and Washington counties". */
+  detail: string;
+  people: PersonRow[];
+}
+
+/** Everyone in a section, whether or not it is split up. */
+export function sectionPeople(section: PeopleSection): PersonRow[] {
+  return section.groups
+    ? section.groups.flatMap(({ areas }) => areas.flatMap((a) => a.people))
+    : section.people;
 }
 
 // ---------------------------------------------------------------------------
@@ -375,9 +401,16 @@ export function hasOwnPage(place: Jurisdiction, state: StateData): boolean {
   return LOCAL_KINDS.has(place.kind) && !!state.officials.get(place.id)?.length;
 }
 
+/** Whoever leads a body comes first: its chief justice, president or chair. */
+function leaderRank(title: string): number {
+  if (/\bvice\b/i.test(title)) return 1;
+  return /^chief\b|\b(president|chair\w*)\b/i.test(title) ? 0 : 2;
+}
+
 function sortOfficials(a: StateOfficial, b: StateOfficial): number {
   return (
     OFFICE_ORDER.indexOf(a.office) - OFFICE_ORDER.indexOf(b.office) ||
+    leaderRank(a.title) - leaderRank(b.title) ||
     a.title.localeCompare(b.title, "en") ||
     compareSeatText(a.seat, b.seat) ||
     a.last_name.localeCompare(b.last_name, "en")
@@ -387,6 +420,86 @@ function sortOfficials(a: StateOfficial, b: StateOfficial): number {
 /** "Justice of the Peace" gives "Justices of the Peace". */
 function pluralTitle(title: string): string {
   return /^\w+ of /.test(title) ? title.replace(" of ", "s of ") : `${title}s`;
+}
+
+/** The title everyone has, when there are several of them. */
+function sharedTitleOf(people: readonly StateOfficial[]): string | null {
+  const titles = new Set(people.map((official) => official.title));
+  return titles.size === 1 && people.length > 1 ? [...titles][0] : null;
+}
+
+/** "Madison and Washington counties". */
+function countiesText(
+  ids: readonly string[],
+  places: ReadonlyMap<string, Jurisdiction>,
+): string {
+  const names = ids.map((id) => places.get(id)?.name ?? "").filter(Boolean);
+  if (names.length < 2) return names.join("");
+  return names.every((name) => name.endsWith(" County"))
+    ? `${listText(names.map((name) => name.replace(/ County$/, "")))} counties`
+    : listText(names);
+}
+
+/** One group of a long section; judges are listed by circuit or district. */
+function buildGroup(
+  group: OfficeSection,
+  officials: readonly StateOfficial[],
+  coverage: readonly OfficialsCoverage[],
+  places: ReadonlyMap<string, Jurisdiction>,
+): PeopleGroup {
+  const people = officials
+    .filter((official) => group.offices.includes(official.office))
+    .sort(sortOfficials);
+  const title = sharedTitleOf(people);
+  const byArea = new Map<string, StateOfficial[]>();
+  for (const official of people) {
+    const area = places.get(official.jurisdiction_id);
+    const key = area?.kind === "judicial_district" ? area.id : "";
+    byArea.set(key, [...(byArea.get(key) ?? []), official]);
+  }
+  const areas = [...byArea]
+    .sort(([a], [b]) => a.localeCompare(b, "en", { numeric: true }))
+    .map(([id, members]) => ({
+      name: places.get(id)?.name ?? "",
+      detail: countiesText(places.get(id)?.county_ids ?? [], places),
+      members,
+    }));
+  const row = (official: StateOfficial, area = "") =>
+    localRow(
+      official,
+      [title ? null : official.title, area, official.seat]
+        .filter(Boolean)
+        .join(", "),
+    );
+  // One person per circuit: a single list says it in fewer lines.
+  const flat = areas.every(({ members }) => members.length === 1);
+  return {
+    id: group.id,
+    heading:
+      title && group.offices.length === 1 && byArea.size > 0 && !byArea.has("")
+        ? pluralTitle(title)
+        : group.heading,
+    count: people.length,
+    notes: coverageNotes(
+      coverage.filter((entry) => group.offices.includes(entry.office)),
+      people,
+    ),
+    areas: flat
+      ? [
+          {
+            name: "",
+            detail: "",
+            people: areas.map(({ name, detail, members }) =>
+              row(members[0], detail ? `${name} (${detail})` : name),
+            ),
+          },
+        ]
+      : areas.map(({ name, detail, members }) => ({
+          name,
+          detail,
+          people: members.map((official) => row(official)),
+        })),
+  };
 }
 
 /**
@@ -407,26 +520,45 @@ function buildSections(
     heading: "Other offices",
     offices: OFFICE_ORDER.filter((office) => !placed.has(office)),
   };
-  return [...layout, leftover].flatMap((section) => {
+  return [...layout, leftover].flatMap((section): PeopleSection[] => {
+    if (section.groups) {
+      const groups = section.groups.map((group) =>
+        buildGroup(group, officials, coverage, places),
+      );
+      const { id, heading } = section;
+      const found = groups.filter(({ count }) => count > 0);
+      return [
+        ...(found.length > 0
+          ? [{ id, heading, people: [], notes: [], groups: found }]
+          : []),
+        // Nobody found: these are listed with the other gaps.
+        ...groups
+          .filter(({ count, notes }) => count === 0 && notes.length > 0)
+          .map(({ id, heading, notes }) => ({
+            id,
+            heading,
+            notes,
+            people: [],
+          })),
+      ];
+    }
     const people = officials
       .filter((official) => section.offices.includes(official.office))
       .sort(sortOfficials);
     const rows = coverage.filter((row) => section.offices.includes(row.office));
     if (people.length === 0 && rows.length === 0) return [];
-    const titles = new Set(people.map((official) => official.title));
-    const sharedTitle =
-      titles.size === 1 &&
-      people.length > 1 &&
-      people.filter((p) => p.seat).length * 2 > people.length
-        ? [...titles][0]
-        : null;
+    const isBody = section.id === "body";
+    const sharedTitle = isBody ? sharedTitleOf(people) : null;
+    const offices = [...new Set(people.map((official) => official.office))];
+    const anySeat = people.some((official) => official.seat);
     return [
       {
         id: section.id,
-        // The rows leave the title out, so a council's heading carries it.
-        heading:
-          sharedTitle && section.id === "body"
-            ? pluralTitle(sharedTitle)
+        // The rows leave a shared title out, so the heading carries it.
+        heading: sharedTitle
+          ? pluralTitle(sharedTitle)
+          : isBody && offices.length === 1
+            ? OFFICE_PLURALS[offices[0]]
             : section.heading,
         people: people.map((official) => {
           const place = places.get(official.jurisdiction_id);
@@ -439,7 +571,7 @@ function buildSections(
             sharedTitle ? null : official.title,
             district,
             official.seat ??
-              (sharedTitle && !district ? "Seat not listed" : null),
+              (sharedTitle && anySeat ? "Seat not listed" : null),
           ].filter(Boolean);
           return localRow(official, role.join(", "), withPhone);
         }),
@@ -509,7 +641,11 @@ export function statePage(
       ? buildSections(
           STATE_SECTIONS,
           state.file.officials.filter((o) => !isLocal(o.jurisdiction_id)),
-          state.file.coverage.filter((row) => !isLocal(row.jurisdiction_id)),
+          // Statewide rows for local offices are in the coverage table.
+          state.file.coverage.filter(
+            (row) =>
+              !isLocal(row.jurisdiction_id) && !LOCAL_OFFICES.has(row.office),
+          ),
           state.places,
           false,
         )
@@ -559,7 +695,7 @@ export interface PlacePageData {
   counties: PlaceLink[];
   sections: PeopleSection[];
   /** Judges, prosecutors and legislators whose district includes the county. */
-  covering: PersonRow[];
+  covering: PeopleGroup[];
   cities: PlaceLink[];
   schools: PlaceLink[];
   /** Other places of the same kind sharing a county. */
@@ -614,27 +750,20 @@ export function placePage(
     ),
     covering:
       place.kind === "county"
-        ? file.officials
-            .filter((official) => {
+        ? buildSections(
+            STATE_SECTIONS,
+            file.officials.filter((official) => {
               const area = places.get(official.jurisdiction_id);
               return (
                 (area?.kind === "judicial_district" ||
                   area?.kind === "legislative_district") &&
                 area.county_ids.includes(place.id)
               );
-            })
-            .sort(sortOfficials)
-            .map((official) =>
-              localRow(
-                official,
-                [
-                  official.title,
-                  official.seat ?? places.get(official.jurisdiction_id)?.name,
-                ]
-                  .filter(Boolean)
-                  .join(", "),
-              ),
-            )
+            }),
+            [],
+            places,
+            false,
+          ).flatMap((section) => section.groups ?? [])
         : [],
     cities: inside("municipality"),
     schools: inside("school_district"),
@@ -650,6 +779,29 @@ export function placePage(
             .slice(0, NEIGHBOUR_LIMIT)
             .map(link),
   };
+}
+
+/** One place in a county's file: what the address results show of it. */
+export type CountyPlace = Pick<
+  PlacePageData,
+  "slug" | "name" | "kind" | "phone" | "sections"
+>;
+
+/** The county, its cities and its school districts, for the address results. */
+export function countyPlaces(
+  county: Jurisdiction,
+  state: StateData,
+): CountyPlace[] {
+  return state.file.jurisdictions
+    .filter(
+      (place) =>
+        hasOwnPage(place, state) &&
+        (place.id === county.id || place.county_ids.includes(county.id)),
+    )
+    .map((place) => {
+      const { slug, name, kind, phone, sections } = placePage(place, state, "");
+      return { slug, name, kind, phone, sections };
+    });
 }
 
 /** People who serve alongside an official, for the foot of a profile. */
@@ -712,6 +864,9 @@ export function localColleagues(
   const section = STATE_SECTIONS.find((s) =>
     s.offices.includes(official.office),
   );
+  const anchor =
+    section?.groups?.find((g) => g.offices.includes(official.office)) ??
+    section;
   const bench = state.officials.get(official.jurisdiction_id) ?? [];
   // Statewide officials and legislators are listed together on the state page;
   // judges sit with their own court first.
@@ -745,14 +900,17 @@ export function localColleagues(
     people: others.slice(start, start + COLLEAGUE_LIMIT).map((o) => {
       const area = state.places.get(o.jurisdiction_id);
       const court =
-        area?.kind === "judicial_district" && !o.seat?.includes(area.name)
+        // The heading names the court when everyone sits on it.
+        pool !== bench &&
+        area?.kind === "judicial_district" &&
+        !o.seat?.includes(area.name)
           ? area.name
           : null;
       return localRow(o, [o.title, court, o.seat].filter(Boolean).join(", "));
     }),
     href: own
       ? placePath(state.file.state, own.slug)
-      : `${statePath(state.file.state)}${section ? `#${section.id}` : ""}`,
+      : `${statePath(state.file.state)}${anchor ? `#${anchor.id}` : ""}`,
     linkText: own ? `All ${own.name} officials` : `All ${stateName} officials`,
   };
 }

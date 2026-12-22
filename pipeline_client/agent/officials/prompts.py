@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, Iterable, List
+from typing import Any, Dict, Iterable, List, Mapping
 
 from shared.models import CanonicalIssue
 from shared.official_directory import OfficialRecord
@@ -31,6 +31,17 @@ LITTLE ON RECORD IS A RESULT:
 - Leave out home addresses, family members, health and other private matters
   unless they are part of the official's public record in office."""
 
+SOURCE_RULES = """\
+EVERY FACT NEEDS ITS PAGE:
+- List every page you took a fact from, and leave out any fact whose page you
+  do not list. Naming a page in the text ("the campaign site says") is not enough.
+- Say how they voted only if a page shows their own vote. Being present, or a
+  result with no names, is not a vote: a unanimous result counts if they were there.
+- Keep each fact exactly as the page has it: who sponsored what, in which
+  chamber, for or against, passed or failed. Check the outcome of anything the
+  page calls pending.
+- Do not state a reason or motive unless they gave it."""
+
 JUDGE_RULES = """\
 THIS PERSON IS A JUDGE:
 - Judicial ethics rules limit what judges may say about issues. Report only
@@ -48,6 +59,8 @@ are given.
 {IDENTITY_RULES}
 
 {HONESTY_RULES}
+
+{SOURCE_RULES}
 
 {_SHARED_RULES}"""
 
@@ -169,9 +182,31 @@ Record them with save_actions, most important first, at most 8:
 If the record shows nothing after a few searches, call save_actions with an empty list.{_feedback(notes)}"""
 
 
-def issue_prompt(record: OfficialRecord, subject_text: str, issue: str, notes: Iterable[str], prior: str = "") -> str:
+def _established(actions: Iterable[Mapping[str, Any]]) -> str:
+    """What the actions step recorded, so an issue neither misses nor contradicts it."""
+    lines = [
+        f"- {action['title']} ({action.get('date') or 'no date'}): {action['description']} "
+        f"[{', '.join(source['url'] for source in action['sources'])}]"
+        for action in actions
+    ]
+    if not lines:
+        return ""
+    return (
+        "\n\nAlready established about this official. Use what fits this issue, with its page as a source, "
+        "and do not contradict it:\n" + "\n".join(lines)
+    )
+
+
+def issue_prompt(
+    record: OfficialRecord,
+    subject_text: str,
+    issue: str,
+    notes: Iterable[str],
+    prior: str = "",
+    actions: Iterable[Mapping[str, Any]] = (),
+) -> str:
     prior_text = f"\n\n2026 race research recorded this, but its sources could not be confirmed: {prior}" if prior else ""
-    return f"""{subject_text}{prior_text}
+    return f"""{subject_text}{prior_text}{_established(actions)}
 
 Research what this official has done or said on ONE issue: {issue}.
 Stay within the powers of their office. In order of weight:

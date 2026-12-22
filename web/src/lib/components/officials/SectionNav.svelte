@@ -1,10 +1,11 @@
 <script lang="ts">
   /** Jump links to the sections of a long page. */
   export let links: ReadonlyArray<{ id: string; label: string }>;
+  export let label = "On this page";
 </script>
 
 {#if links.length > 1}
-  <nav aria-label="On this page">
+  <nav aria-label={label}>
     <!-- One row to swipe on a phone, where wrapped links would fill the screen. -->
     <ul
       class="-mx-4 flex gap-2 overflow-x-auto px-4 py-1 sm:mx-0 sm:flex-wrap sm:px-0"
