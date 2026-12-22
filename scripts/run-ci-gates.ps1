@@ -185,8 +185,8 @@ try {
     }
 
     Invoke-Step "Python formatting" {
-        Invoke-Python -m black --check shared smartervote_mcp services/races-api tests pipeline_client scripts
-        Invoke-Python -m isort --check-only shared smartervote_mcp services/races-api tests pipeline_client scripts
+        Invoke-Python -m black --check shared smartervote_mcp services/races-api tests pipeline_client officials_discovery scripts
+        Invoke-Python -m isort --check-only shared smartervote_mcp services/races-api tests pipeline_client officials_discovery scripts
     }
 
     Invoke-Step "Type sync, model catalog sync and mypy" {

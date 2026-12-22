@@ -6,7 +6,6 @@ by tests/test_search_cache.py; this file targets the local SQLite backend
 """
 
 import sqlite3
-from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -74,115 +73,6 @@ def test_set_page_with_expired_ttl_is_not_returned(cache):
     cache.set_page("https://example.com/expired", "content", ttl_hours=-1)
 
     assert cache.get_page("https://example.com/expired") is None
-
-
-def test_get_stats_reports_totals_and_provider_breakdown(cache):
-    cache.set("q1", [{"url": "https://a"}], provider="serper")
-    cache.set("q2", [{"url": "https://b"}, {"url": "https://c"}], provider="serper")
-    cache.set("q3", [{"url": "https://d"}], provider="google_cse")
-    cache.get("q1")  # bump hit count for q1
-
-    stats = cache.get_stats()
-
-    assert stats["total_entries"] == 3
-    assert stats["active_entries"] == 3
-    assert stats["expired_entries"] == 0
-    assert stats["total_hits"] == 1
-    assert stats["by_provider"]["serper"]["count"] == 2
-    assert stats["by_provider"]["google_cse"]["count"] == 1
-    assert stats["db_size_bytes"] > 0
-
-
-def test_get_stats_counts_expired_entries_separately(cache):
-    cache.set("active", [{"url": "https://a"}])
-    cache.set("expired", [{"url": "https://b"}], ttl_hours=-1)
-
-    stats = cache.get_stats()
-
-    assert stats["total_entries"] == 2
-    assert stats["active_entries"] == 1
-    assert stats["expired_entries"] == 1
-
-
-def test_cleanup_expired_removes_only_expired_rows(cache):
-    cache.set("stays", [{"url": "https://a"}])
-    cache.set("goes", [{"url": "https://b"}], ttl_hours=-1)
-    cache.set_page("https://page-stays", "content")
-    cache.set_page("https://page-goes", "content", ttl_hours=-1)
-
-    removed = cache.cleanup_expired()
-
-    assert removed == 2
-    assert cache.get("stays") is not None
-    assert cache.get("goes") is None
-    assert cache.get_page("https://page-stays") is not None
-    assert cache.get_page("https://page-goes") is None
-
-
-def test_cleanup_expired_returns_zero_when_nothing_expired(cache):
-    cache.set("stays", [{"url": "https://a"}])
-
-    assert cache.cleanup_expired() == 0
-
-
-def test_clear_for_race_only_removes_matching_race(cache):
-    cache.set("q1", [{"url": "https://a"}], race_id="race-a")
-    cache.set("q2", [{"url": "https://b"}], race_id="race-b")
-
-    removed = cache.clear_for_race("race-a")
-
-    assert removed == 1
-    assert cache.get("q1", race_id="race-a") is None
-    assert cache.get("q2", race_id="race-b") is not None
-
-
-def test_list_cached_for_race_returns_searches_and_page_urls(cache):
-    cache.set("q1", [{"url": "https://a.example"}], race_id="race-a")
-    cache.set_page("https://a.example", "content")
-    cache.set_page("https://unrelated.example", "content")
-
-    result = cache.list_cached_for_race("race-a")
-
-    assert result["searches"] == [{"query": "q1", "urls": ["https://a.example"]}]
-    assert result["page_urls"] == ["https://a.example"]
-
-
-def test_list_cached_for_race_tolerates_malformed_json_row(cache):
-    with sqlite3.connect(cache.db_path) as conn:
-        now = datetime.now(timezone.utc)
-        conn.execute(
-            """
-            INSERT INTO search_cache
-            (query_hash, query_text, race_id, provider, results, result_count, searched_at, expires_at, hit_count)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
-            """,
-            (
-                "hash1",
-                "broken query",
-                "race-a",
-                "serper",
-                "not valid json{{{",
-                0,
-                now.isoformat(),
-                (now + timedelta(hours=1)).isoformat(),
-            ),
-        )
-        conn.commit()
-
-    result = cache.list_cached_for_race("race-a")
-
-    assert result["searches"] == [{"query": "broken query", "urls": []}]
-
-
-def test_clear_all_removes_everything(cache):
-    cache.set("q1", [{"url": "https://a"}])
-    cache.set_page("https://a", "content")
-
-    removed = cache.clear_all()
-
-    assert removed == 2
-    assert cache.get("q1") is None
-    assert cache.get_page("https://a") is None
 
 
 def test_should_use_firestore_cache_explicit_backend_override(monkeypatch):

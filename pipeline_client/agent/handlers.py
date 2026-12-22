@@ -1,9 +1,6 @@
-"""Editing tool handler factory for tools-mode agent phases.
+"""Editing tool handlers for tools-mode agent phases.
 
-``_make_editing_handlers(race_json, log)`` returns a dict of handler
-functions keyed by tool name.  Each handler closes over *race_json*,
-mutates it in-place, and returns a short confirmation string that the
-LLM receives as the tool result.
+Each handler closes over *race_json*, edits it in place, and returns the short text the model sees as the result.
 """
 
 import json
@@ -18,13 +15,15 @@ from urllib.parse import unquote, urlparse
 _METADATA_KEY_RE = re.compile(r"^[a-z][a-z0-9_]+$")
 
 from pipeline_client.agent.ballotpedia import default_ballotpedia_race_url
-from pipeline_client.agent.evidence import merge_source_lists
+from pipeline_client.agent.evidence import merge_source_lists, url_key
 from pipeline_client.agent.images import _is_valid_image_url
 from pipeline_client.agent.polling_quality import (
     is_duplicate_removal_reason,
+    is_near_date_duplicate,
     is_recency_removal_reason,
     is_relabeled_same_survey,
     is_same_poll,
+    is_sponsor_label,
     merge_relabeled_survey,
     normalize_pollster_name,
     poll_population_rank,
@@ -32,7 +31,7 @@ from pipeline_client.agent.polling_quality import (
     same_survey_key,
 )
 from pipeline_client.agent.prompts import CANONICAL_ISSUES
-from pipeline_client.agent.roster import ROSTER_CAP
+from pipeline_client.agent.roster import NAME_SUFFIXES, ROSTER_CAP, blank_candidate, is_placeholder_name
 from pipeline_client.agent.roster_adjudicator import Claim as _Claim
 from pipeline_client.agent.roster_contract import (
     COMPLETENESS_SOURCE_CLASSES,
@@ -48,14 +47,19 @@ from pipeline_client.agent.roster_contract import (
     tier_rejection_reason,
 )
 from pipeline_client.agent.source_types import normalize_source_type
-from pipeline_client.agent.utils import iso_timestamp_or_now
+from pipeline_client.agent.stance import is_missing_stance_text, is_no_position_stance
+from pipeline_client.agent.utils import iso_timestamp_or_now as _iso_timestamp_or_now
 from pipeline_client.agent.web_tools import fresh_read_texts
 from shared.election_results import unread_counts, validate_race_result
 from shared.name_variants import canonical_given_name, text_names_given_name
+from shared.text_quality import clean_pipeline_language, normalize_no_position_stance
 
 logger = logging.getLogger("pipeline")
 
 _CANONICAL_ISSUE_SET = set(CANONICAL_ISSUES)
+
+CAREER_YEAR_ERROR = "ERROR: career start_year/end_year must be integers or omitted."
+EDUCATION_YEAR_ERROR = "ERROR: education year must be an integer or omitted."
 
 ADJ_MEMBERSHIP = _Claim.MEMBERSHIP
 ADJ_OMISSION = _Claim.OMISSION
@@ -63,9 +67,7 @@ ADJ_WRONG_CONTEST = _Claim.WRONG_CONTEST
 ADJ_COMPLETENESS = _Claim.COMPLETENESS
 ADJ_WITHDRAWAL = _Claim.WITHDRAWAL
 
-# The roster-evidence contract lives in roster_contract so that the prompt text
-# the model reads and the checks enforced here cannot drift apart. Do not
-# redefine any of these locally — tests/test_roster_contract.py asserts identity.
+# One contract for the prompt text and these checks; tests/test_roster_contract.py asserts these are the same objects.
 _ROSTER_SOURCE_TYPES = SOURCE_CLASSES
 _QUALIFYING_ROSTER_SOURCE_TYPES = QUALIFYING_SOURCE_CLASSES
 _CONTEST_STAGES = CONTEST_STAGES
@@ -110,13 +112,7 @@ _TENS_CARDINALS = {20: "twenty", 30: "thirty", 40: "forty", 50: "fifty"}
 
 
 def _ordinal_word(number: int) -> str:
-    """Spell a district number the way an election authority writes it.
-
-    Massachusetts titles its qualified-candidate sections "Second District", not
-    "2nd District" or "District 2". Matching only numerals rejected the state's
-    own official list as not naming the contest, which is what left MA-02
-    unprovable even though the evidence was sitting right there.
-    """
+    """Spell a district number: Massachusetts titles its sections "Second District", not "2nd" or "District 2"."""
     if number < len(_ONES_ORDINALS):
         return _ONES_ORDINALS[number]
     tens, ones = divmod(number, 10)
@@ -129,16 +125,7 @@ def _ordinal_word(number: int) -> str:
 
 
 def _optional_year(value: Any) -> int | None:
-    """Normalize a tool-supplied year, treating 0 as "unknown".
-
-    ``EducationEntry.year`` / ``CareerEntry.start_year`` model an unknown year as
-    ``None``. Tool schemas used to declare these as plain ``integer`` while their
-    descriptions said "null if unknown", so a model obeying the schema had no way
-    to express the absence and sent ``0`` instead. Reviewers then correctly
-    flagged the ``0`` as invalid placeholder data, and the iteration pass could
-    not clear the flag because re-calling the tool re-sent ``0``. The schemas now
-    accept null; this keeps the stored data clean for older callers and for any
-    model that still reaches for the sentinel.
+    """Normalize a tool-supplied year, treating 0 as unknown because models send it for "absent".
 
     Raises ``ValueError`` for values that are not year-like at all.
     """
@@ -167,12 +154,7 @@ def _source_supports_exact_contest(source: Dict[str, Any], *, race_id: str) -> b
     district = str(int(match.group(1)))
     ordinal = _ordinal_word(int(match.group(1)))
     text = _roster_source_text(source)
-    # "CD5" / "CD-5" is congressional-district shorthand, so it establishes the
-    # office and the district at once. Counting it only toward the district half
-    # meant a source had to *also* spell out "Congress" somewhere, and headlines
-    # do not: az-house-05-2026 was blocked on "Mark Lamb wins Republican primary,
-    # Elizabeth Lee wins Democratic primary in Arizona CD5" — correct evidence for
-    # a correct two-nominee roster — and shipped missing the Democratic nominee.
+    # "CD5" names the office and the district at once: headlines say "Arizona CD5" without "Congress".
     cd_shorthand = bool(re.search(rf"\bcd\s*[-#]?\s*0*{re.escape(district)}\b", text))
     federal_house = bool(
         cd_shorthand
@@ -196,14 +178,7 @@ def _source_supports_exact_contest(source: Dict[str, Any], *, race_id: str) -> b
 
 
 def _published_year(value: Any) -> int | None:
-    """Return the publication year from any reasonable date the model supplies.
-
-    Election authorities date documents in many shapes, and a model reading one
-    reports what it saw — "2026" from a filing list, "2026-08" from a header, an
-    ISO timestamp from a news page. Parsing only full ISO dates treated a bare
-    year as no date at all, and Nebraska's certified filing list was rejected as
-    undated while naming every candidate in the contest.
-    """
+    """Return the publication year from any date shape a source prints: "2026", "2026-08", an ISO timestamp."""
     text = str(value or "").strip().replace("Z", "+00:00")
     if not text:
         return None
@@ -231,24 +206,16 @@ def _source_is_current_cycle(source: Dict[str, Any], *, race_id: str, text: str)
 def _source_names_candidate(text: str, candidate_name: str) -> bool:
     """True when every word of the candidate's name appears in the source text.
 
-    A cheap prefilter, not a decision. Unordered substring matching over a
-    concatenated blob, so "Justin Maldonado" is satisfied by a page mentioning a
-    different Justin and a different Maldonado. Confirming a source is really
-    about this person is the adjudicator's job; this only avoids paying for a
-    model call on evidence that plainly does not mention them.
+    A cheap prefilter: two different people can satisfy it. The adjudicator confirms who the source is about.
     """
     name_words = re.findall(r"[a-z0-9]+", candidate_name.casefold())
     return bool(name_words) and all(word in text for word in name_words)
 
 
 def _verdict_for(args: Dict[str, Any], claim: str, url: Any = "") -> Dict[str, Any] | None:
-    """Look up the adjudicator's verdict for one claim about one source.
+    """Look up the verdict the agent loop injected under ``_adjudications`` for one claim about one source.
 
-    The agent loop resolves these before dispatch and injects them under
-    ``_adjudications`` (see ``roster_adjudicator.collect_roster_adjudications``).
-    A missing verdict is not an approval — callers must treat absence as a block,
-    which is what keeps a direct handler call or an unreachable adjudicator from
-    opening the gate.
+    A missing verdict is not an approval: callers must treat absence as a block.
     """
     adjudications = args.get("_adjudications")
     if not isinstance(adjudications, dict):
@@ -267,11 +234,7 @@ def _adjudicator_supports(args: Dict[str, Any], claim: str, url: Any = "") -> bo
 
 
 def _adjudicator_reason(args: Dict[str, Any], claim: str, url: Any = "") -> str:
-    """The adjudicator's own words, surfaced verbatim to the calling model.
-
-    Generic rejections are what sent models hunting for more sources when a
-    single field was wrong, so the specific reason has to survive to the caller.
-    """
+    """The adjudicator's own words; a generic rejection sends the model hunting for more sources."""
     verdict = _verdict_for(args, claim, url)
     if not verdict:
         return "no adjudication was recorded for this source"
@@ -279,11 +242,7 @@ def _adjudicator_reason(args: Dict[str, Any], claim: str, url: Any = "") -> str:
 
 
 def _record_verdict_on_source(source: Dict[str, Any], args: Dict[str, Any], claim: str) -> None:
-    """Persist the verdict onto the stored source so the decision outlives the run.
-
-    Without this a rejection is a flaky gate nobody can debug after the fact;
-    with it, a published draft carries why each source was accepted.
-    """
+    """Persist the verdict onto the stored source, so a draft carries why each source was accepted."""
     verdict = _verdict_for(args, claim, source.get("url"))
     if verdict:
         source["adjudication"] = dict(verdict)
@@ -291,18 +250,12 @@ def _record_verdict_on_source(source: Dict[str, Any], args: Dict[str, Any], clai
 
 def _canonical_roster_name(name: str) -> str:
     """Normalize harmless middle initials, suffixes, and nicknames for roster-set comparison."""
-    suffixes = {"jr", "sr", "ii", "iii", "iv"}
-    # Official candidate lists routinely carry a quoted or parenthesized nickname
-    # that the roster name omits: Delaware publishes `Michael "Dr. Mike" Katz` and
-    # `Joseph "Dr. Joe" Arminio`. Those extra tokens survived tokenization, so the
-    # completeness set never equalled the proposed roster and finalize_roster was
-    # blocked on every retry — the model cannot satisfy both lists at once, and it
-    # escalated to an expensive model and aborted instead (de-senate-2026, ~$1/run).
-    # Only double quotes and parentheses are stripped; apostrophes are left alone
-    # so O'Donnell-style surnames keep their tokens.
+    # Official lists add nicknames the roster omits (`Michael "Dr. Mike" Katz`). Apostrophes stay: O'Donnell.
     without_nickname = re.sub(r"\"[^\"]*\"|“[^”]*”|\([^)]*\)", " ", str(name))
     tokens = [
-        token for token in re.findall(r"[a-z0-9]+", without_nickname.casefold()) if len(token) > 1 and token not in suffixes
+        token
+        for token in re.findall(r"[a-z0-9]+", without_nickname.casefold())
+        if len(token) > 1 and token not in NAME_SUFFIXES
     ]
     # "Tim Long" on the state list and "Timothy Long" in the roster are one candidate.
     if len(tokens) > 1:
@@ -325,15 +278,9 @@ def _text_names_candidate(candidate_name: str, text: str) -> bool:
 
 
 def _source_proves_different_contest(source: Dict[str, Any], *, candidate_name: str, race_id: str) -> bool:
-    """Validate that a wrong-contest removal cites real, current, on-topic evidence.
+    """Check that a wrong-contest removal cites a real source naming the candidate.
 
-    Deliberately structural. Whether the cited page describes a *different* office
-    is a reading-comprehension judgment, and the model that fetched the page has
-    already made it. Re-deriving it from keyword patterns does not stop a model
-    that wants to fabricate — bogus evidence text matches an office regex just as
-    easily as honest text — it only rejects correctly-reasoned removals whose
-    wording differs, which is how this check previously failed every race that was
-    not a U.S. House contest.
+    Structural only: whether the page describes a *different* office is the adjudicator's judgment.
     """
     if source.get("type") not in QUALIFYING_SOURCE_CLASSES:
         return False
@@ -353,11 +300,8 @@ def _source_omits_candidate_from_roster(
 ) -> bool:
     """Return true when a roster listing for THIS race enumerates the field and omits the candidate.
 
-    Absence of evidence is only meaningful from a source that demonstrably *has*
-    the roster, so this requires the listing to name at least two other candidates
-    currently on the profile. That is what separates a real "never in this race"
-    finding from a blocked, empty, or truncated page — the failure mode that
-    otherwise deletes real candidates.
+    The listing must name at least two other candidates on the profile, which rules out a blocked, empty or truncated
+    page.
     """
     if source.get("type") not in ROSTER_LISTING_SOURCE_CLASSES:
         return False
@@ -373,10 +317,7 @@ def _source_omits_candidate_from_roster(
     if not _source_is_current_cycle(source, race_id=race_id, text=text):
         return False
 
-    # A model may mention the target while accurately narrating an omission, but
-    # a source that simply lists the target is affirmative roster evidence and
-    # must never be accepted as proof of absence. If the target appears, require
-    # explicit omission/withdrawal language tied to that account of the listing.
+    # A source that names the target is evidence of membership unless it explicitly says the target is omitted.
     if _source_names_candidate(text, candidate_name) and not re.search(
         r"\b(?:without|omit(?:s|ted)?|absent|not\s+(?:listed|included|named)|"
         r"does\s+not\s+(?:list|include|name)|withdr(?:ew|awn)|disqualified)\b",
@@ -395,17 +336,6 @@ def _source_omits_candidate_from_roster(
     return corroborating >= 2
 
 
-def _iso_timestamp_or_now(*candidates: Any) -> str:
-    """Delegate to the shared validator so both write paths behave identically.
-
-    This lived here alone while the normaliser in ``llm.py`` still used a bare
-    ``setdefault``, which leaves a present-but-invalid value untouched. The two
-    paths drifted and tx-house-05 shipped a schema-invalid ``last_accessed``
-    anyway. Keep one implementation.
-    """
-    return iso_timestamp_or_now(*candidates)
-
-
 def _citation_key(url: Any) -> str:
     return str(url or "").strip().rstrip("/").casefold()
 
@@ -422,10 +352,7 @@ def _flag_unobserved_citations(
 ) -> None:
     """Warn (never block) when a stance cites a URL this research loop never observed.
 
-    A URL that was neither fetched nor returned by a search in this phase, and is
-    not already part of the candidate's record, was either invented by the model
-    or planted by injected page text. Blocking could break legitimate runs, so it
-    is logged and surfaced in the run audit's publish-attention notes instead.
+    Such a URL was invented by the model or planted by page text; the run audit repeats the warning.
     """
     trace = args.get("_research_trace")
     if not isinstance(trace, dict) or not new_sources:
@@ -474,18 +401,8 @@ def _normalize_observed_sources(sources: Any, research_trace: Any, *, default_ty
     if not isinstance(research_trace, dict):
         return normalized
 
-    def url_key(raw_url: Any) -> str:
-        parsed = urlparse(str(raw_url or "").strip())
-        path = parsed.path.rstrip("/") or "/"
-        return f"{parsed.scheme.casefold()}://{parsed.netloc.casefold()}{path}?{parsed.query}".rstrip("?")
-
     observed = {url_key(url) for key in ("researched_urls", "fetched_urls") for url in research_trace.get(key) or []}
     return [source for source in normalized if url_key(source.get("url")) in observed]
-
-
-def _classify_roster_source_type(raw_type: Any, *, title: str | None, url: str | None, host: str) -> str:
-    """Map a free-form roster source label onto a known roster source class."""
-    return classify_source_class(raw_type, title=title, url=url, host=host)
 
 
 def _normalize_roster_source(source: Any, *, race_id: str = "") -> Dict[str, Any] | None:
@@ -506,7 +423,7 @@ def _normalize_roster_source(source: Any, *, race_id: str = "") -> Dict[str, Any
         or None
     )
     host = urlparse(url or "").netloc.casefold()
-    source_type = _classify_roster_source_type(source.get("type"), title=title, url=url, host=host)
+    source_type = classify_source_class(source.get("type"), title=title, url=url, host=host)
     if not any((url, title, evidence)):
         return None
     normalized: Dict[str, Any] = {
@@ -537,28 +454,17 @@ def _apply_roster_research_provenance(
 ) -> Dict[str, Any] | None:
     """Grade evidence from URLs the current agent loop actually observed.
 
-    Model-provided ``retrieved`` and tier fields are claims, not provenance. The
-    loop injects its real search/fetch URL trace into editing calls so fabricated
-    citations copied from the goal cannot masquerade as retrieved evidence.
-    Direct handler callers that do not provide a trace retain legacy behavior;
-    production agent loops always provide one.
+    Model-provided ``retrieved`` and tier fields are claims, not provenance. Production loops always inject the trace;
+    direct callers without one keep the source as given.
     """
     if not isinstance(research_trace, dict):
         return source
-
-    def url_key(raw_url: Any) -> str:
-        parsed = urlparse(str(raw_url or "").strip())
-        path = parsed.path.rstrip("/") or "/"
-        return f"{parsed.scheme.casefold()}://{parsed.netloc.casefold()}{path}?{parsed.query}".rstrip("?")
 
     url = url_key(source.get("url"))
     researched = {url_key(item) for item in research_trace.get("researched_urls") or []}
     fetched = {url_key(item) for item in research_trace.get("fetched_urls") or []}
     if url in fetched:
-        # Models sometimes omit the optional source-type label even after they
-        # successfully fetched a conventional news article. Do not discard that
-        # real content on a labeling technicality. This promotion is deliberately
-        # limited to fetched sources and never grants official/FEC authority.
+        # Models omit the type label on news they fetched. Fetched pages only; this never grants official/FEC tier.
         if infer_fetched_news and source.get("type") == "other":
             source["type"] = "news"
         source["retrieval_status"] = "content"
@@ -597,9 +503,7 @@ def _normalize_observed_roster_sources(
 def _roster_source_rejection_reason(source: Dict[str, Any], *, candidate_name: str, race_id: str) -> str | None:
     """Return why one persisted source fails the roster-evidence contract, or None if it passes.
 
-    Callers surface the reason verbatim to the model. A generic "not enough
-    evidence" message sends it hunting for more sources when the real problem is
-    often a single malformed field, which turns one bad call into a retry loop.
+    Callers show the reason to the model verbatim, so name the one field that is wrong.
     """
     if source.get("type") not in _QUALIFYING_ROSTER_SOURCE_TYPES:
         return (
@@ -632,11 +536,6 @@ def _roster_source_rejection_reason(source: Dict[str, Any], *, candidate_name: s
     return tier_rejection_reason(source)
 
 
-def _source_supports_candidate_addition(source: Dict[str, Any], *, candidate_name: str, race_id: str) -> bool:
-    """Validate one persisted source against the graded roster-evidence contract."""
-    return _roster_source_rejection_reason(source, candidate_name=candidate_name, race_id=race_id) is None
-
-
 def _qualifying_candidate_addition_sources(
     sources: Any,
     *,
@@ -648,19 +547,16 @@ def _qualifying_candidate_addition_sources(
 ) -> list[Dict[str, Any]]:
     """Return qualifying sources, enforcing corroboration for non-authoritative snippets.
 
-    ``require_corroboration`` guards *adding* a candidate to the roster, where an
-    uncorroborated snippet is the fabrication risk. Attaching evidence to a
-    candidate who is already on the roster is a different operation and does not
-    need a second independent domain.
+    ``require_corroboration`` guards *adding* a candidate; evidence for one already on the roster needs no second
+    domain.
     """
     normalized = [src for src in (_normalize_roster_source(source, race_id=race_id) for source in sources or []) if src]
     qualifying = [
         source
         for source in normalized
-        if _source_supports_candidate_addition(source, candidate_name=candidate_name, race_id=race_id)
+        if _roster_source_rejection_reason(source, candidate_name=candidate_name, race_id=race_id) is None
     ]
-    # Structure is settled above; whether the text actually names this candidate
-    # in this exact contest is a reading judgment. ``args`` is None only for
+    # Whether the text names this candidate in this contest is the adjudicator's call. ``args`` is None only for
     # direct callers outside the agent loop.
     if args is not None:
         qualifying = [source for source in qualifying if _adjudicator_supports(args, claim, source.get("url"))]
@@ -677,14 +573,7 @@ def _roster_source_rejection_summary(
     args: Dict[str, Any] | None = None,
     claim: str = ADJ_MEMBERSHIP,
 ) -> str:
-    """Summarize per-source rejection reasons for a blocked roster edit.
-
-    Adjudicator refusals are reported alongside structural ones. Without that a
-    source that is structurally perfect but semantically wrong falls through to
-    the generic tier-3 corroboration message, which sends the model hunting for
-    a second domain when the real problem was that its evidence described a
-    different office.
-    """
+    """Summarize per-source rejection reasons for a blocked roster edit, structural and adjudicated alike."""
     normalized = [src for src in (_normalize_roster_source(source, race_id=race_id) for source in sources or []) if src]
     if not normalized:
         return "no usable source objects were supplied"
@@ -710,12 +599,7 @@ def _roster_completeness_source_rejection_reason(
     identity: Dict[str, Any],
     args: Dict[str, Any] | None = None,
 ) -> str | None:
-    """Validate evidence that describes the roster as a whole, not one member.
-
-    Accepted classes and tiers come from ``roster_contract`` so the prompt cannot
-    promise the model a source class this rejects — the drift that stranded
-    ne-house-02-2026 on a stale roster while its model burned every iteration.
-    """
+    """Validate evidence that describes the roster as a whole, not one member."""
     if source.get("type") not in COMPLETENESS_SOURCE_CLASSES:
         return "completeness evidence must be an official roster/ballot, Ballotpedia race page, or retrieved news report"
     parsed_url = urlparse(str(source.get("url") or ""))
@@ -729,37 +613,19 @@ def _roster_completeness_source_rejection_reason(
         return "evidence does not name this exact contest and district"
     if source.get("retrieval_status") != "content" or source.get("evidence_tier") not in COMPLETENESS_TIERS:
         return "completeness evidence must come from retrieved page content, not a search snippet"
-    # Whether the page presents the whole field, rather than mentioning a couple
-    # of names in passing, is a reading judgment. The phrase match this replaced
-    # rejected New Jersey's own certified list for not saying "candidate list".
+    # Whether the page presents the whole field, and whether that field matches the roster, is the adjudicator's call:
+    # official lists use no fixed phrase, and "Andrew Harris" is "Andy Harris".
     if args is not None and not _adjudicator_supports(args, ADJ_COMPLETENESS, source.get("url")):
         return _adjudicator_reason(args, ADJ_COMPLETENESS, source.get("url"))
 
-    # Whether the evidence accounts for the proposed roster is now the
-    # adjudicator's call (it is given the roster as its subject and told to match
-    # people by identity). The name-containment test that used to live here could
-    # not tell "Andrew Harris" from "Andy Harris" and blocked MD-01 on the source
-    # announcing his own primary win.
     text = _roster_source_text(source)
-    # Real election authorities do not use one fixed phrase. New Jersey publishes
-    # "Official List Candidates for US Senate For GENERAL ELECTION", which named
-    # the full certified field yet failed a pattern that only accepted "candidate
-    # list" in that word order — the authoritative source rejected by the check
-    # meant to require an authoritative source.
-    # A source that names every candidate on the proposed roster has demonstrated
-    # completeness directly; demanding it also *say* "certified" is prose matching
-    # of the kind that rejected New Jersey's own certified list and Ballotpedia's
-    # standard full-field sentence. Phrasing stays a valid alternative for lists
-    # that assert completeness without enumerating inline.
 
     primary_status = str(identity.get("primary_status") or "")
     if "special" in primary_status.casefold():
         if "special" not in text:
             return "race identity is a special election, but the source does not identify the special contest"
-        # Match the date for the stage whose roster is being finalized. Before
-        # the primary, primary_status supplies the special-primary date even if
-        # the profile stores November. After it, the active field is the general
-        # election and evidence must identify race_identity.election_date.
+        # Before the primary, primary_status holds the special-primary date; afterwards election_date is the one to
+        # match.
         parsed_date = None
         contest_stage = str(identity.get("contest_stage") or "").casefold()
         date_text = primary_status if contest_stage == "pre_primary" else str(identity.get("election_date") or "")
@@ -877,23 +743,12 @@ def _make_editing_handlers(
     restrict_to_candidate: str | None = None,
     poll_removals: Optional[list] = None,
 ) -> Dict[str, Any]:
-    """Build editing-tool handlers closed over *race_json*.
+    """Build the ``{tool_name: handler}`` dict that ``_agent_loop`` takes as ``extra_tool_handlers``.
 
-    Returns a ``{tool_name: handler_fn}`` dict compatible with the
-    ``extra_tool_handlers`` parameter of ``_agent_loop``.
+    *restrict_to_candidate* rejects any edit of a different existing candidate, for per-candidate turns.
 
-    When *restrict_to_candidate* is set, every handler that targets a
-    specific existing candidate by name is guarded so a call naming a
-    *different* candidate is rejected instead of silently applied. This
-    matters for per-candidate turns (e.g. the review-iteration pass, which
-    runs one ``_agent_loop`` per candidate): without it, a model mistake in
-    one candidate's turn (e.g. passing the wrong ``candidate_name``) can
-    silently corrupt a *different* candidate's data, since these handlers
-    otherwise look up any candidate by name across the whole roster.
-
-    When *poll_removals* is a list, remove_poll appends ``{"poll", "reason",
-    "validity"}`` for each entry it removes, so the phase can tell a removal for
-    invalidity from a lost poll (``restore_dropped_baseline_polls``).
+    When *poll_removals* is a list, remove_poll appends ``{"poll", "reason", "validity"}`` for each entry it removes,
+    so ``restore_dropped_baseline_polls`` can tell a removal for invalidity from a lost poll.
     """
     _ALLOWED_CANDIDATE_FIELDS = {"party", "incumbent", "website", "image_url"}
     _ALLOWED_RACE_FIELDS = {
@@ -907,9 +762,8 @@ def _make_editing_handlers(
         "contest_stage",
     }
 
-    # Snapshot durable evidence before this loop can edit the roster. A refresh
-    # may reuse a previously retrieved official document without fetching it
-    # again; the stored object, not newly model-authored text, is authoritative.
+    # Snapshot evidence before this loop edits the roster: a refresh may reuse a retrieved document without fetching
+    # it again, and only the stored object is trusted.
     persisted_roster_sources: Dict[str, Dict[str, Any]] = {}
     for existing_candidate in race_json.get("candidates", []):
         if not isinstance(existing_candidate, dict):
@@ -924,7 +778,7 @@ def _make_editing_handlers(
                 and existing_source.get("evidence_tier") in {1, 2}
                 and existing_source.get("evidence")
             ):
-                persisted_roster_sources[url.rstrip("/").casefold()] = dict(existing_source)
+                persisted_roster_sources[_citation_key(url)] = dict(existing_source)
 
     def _find_candidate(name: str) -> Optional[Dict[str, Any]]:
         for c in race_json.get("candidates", []):
@@ -932,29 +786,23 @@ def _make_editing_handlers(
                 return c
         return None
 
+    def _with_candidate(edit: Callable[[Dict[str, Any], str, Dict[str, Any]], str]) -> Callable[[Dict[str, Any]], str]:
+        """Resolve ``candidate_name`` before calling *edit(candidate, name, args)*."""
+
+        def handler(args: Dict[str, Any]) -> str:
+            name = args["candidate_name"]
+            candidate = _find_candidate(name)
+            if not candidate:
+                return f"Candidate '{name}' not found."
+            return edit(candidate, name, args)
+
+        return handler
+
     # --- Roster handlers ---
 
     def add_candidate(args: Dict[str, Any]) -> str:
         name = args["name"]
-        _PLACEHOLDER_NAMES = {
-            "",
-            "unknown",
-            "tbd",
-            "to be determined",
-            "n/a",
-            "na",
-            "none",
-            "dummy",
-            "test",
-            "placeholder",
-            "candidate",
-            "sample",
-            "example",
-            "insert name here",
-            "insert candidate name",
-            "[candidate name]",
-        }
-        if name.strip().lower() in _PLACEHOLDER_NAMES or name.strip().startswith("["):
+        if is_placeholder_name(name):
             log("warning", f"    add_candidate('{name}') BLOCKED: placeholder/test name rejected")
             return (
                 f"Blocked: '{name}' looks like a placeholder name, not a real candidate. Only add confirmed real candidates."
@@ -1018,25 +866,7 @@ def _make_editing_handlers(
                         f"Blocked adding '{name}': {existing_name} is already the {party_key.title()} nominee. "
                         "Only replace a nominee after a verified withdrawal or disqualification."
                     )
-        candidate = {
-            "name": name,
-            "party": party,
-            "incumbent": args.get("incumbent", False),
-            "roster_sources": roster_sources,
-            "summary": "",
-            "summary_sources": [],
-            "image_url": None,
-            "website": None,
-            "social_media": {},
-            "career_history": [],
-            "education": [],
-            "donor_summary": None,
-            "donor_source_url": None,
-            "voting_summary": None,
-            "voting_source_url": None,
-            "links": [],
-            "issues": {},
-        }
+        candidate = {**blank_candidate(name, party, args.get("incumbent", False)), "roster_sources": roster_sources}
         race_json.setdefault("candidates", []).append(candidate)
         log("info", f"    Added candidate: {name} ({args.get('party', '?')})")
         return f"Added candidate '{name}'."
@@ -1074,10 +904,8 @@ def _make_editing_handlers(
                         race_id=race_id,
                         other_roster_names=other_roster_names,
                     )
-                    # Structural check above proves the listing is real and current;
-                    # the adjudicator reads whether it actually enumerates this field
-                    # without the candidate. A blocked or truncated page reads as
-                    # absence to a regex and as nothing to a reader.
+                    # The adjudicator reads whether the listing really enumerates the field; a truncated page only
+                    # looks like absence.
                     and _adjudicator_supports(args, ADJ_OMISSION, source.get("url"))
                 ]
                 if not proof:
@@ -1122,18 +950,11 @@ def _make_editing_handlers(
                 return f"Removed {label} candidate '{name}' from the active roster."
             return f"Candidate '{name}' not found - no action taken."
 
-        # Whether a stated reason describes an actual race exit is reading
-        # comprehension. This used to be a keyword scan over the prose — an
-        # _EXIT_KEYWORDS set plus regexes for primary losses, specific dates,
-        # official-result language, and former-officeholder phrasing — and it
-        # reliably rejected correct removals whose wording differed while doing
-        # nothing to stop a model that wanted to fabricate one. The adjudicator
-        # judges the same sentence and reports why in its own words.
+        # Whether a stated reason describes an actual race exit is the adjudicator's judgment.
         withdrawal_ok = _adjudicator_supports(args, ADJ_WITHDRAWAL)
 
-        # Structurally invalid entries (e.g. a metadata key like "updated_utc"
-        # stored as a candidate name) are a data-shape problem, not a claim about
-        # the race, so they are deleted outright without consulting a model.
+        # A metadata key stored as a candidate name ("updated_utc") is a data-shape problem, not a claim about the
+        # race.
         is_structural_garbage = bool(_METADATA_KEY_RE.match(name))
 
         if not withdrawal_ok and not is_structural_garbage:
@@ -1144,9 +965,6 @@ def _make_editing_handlers(
             )
             return (
                 f"ERROR: remove_candidate blocked for '{name}'. {detail} "
-                # Same grounds the prompt states and the adjudicator is asked about,
-                # from one definition — restating them here is how the prompt and
-                # the handler drifted apart before.
                 f"Use this tool only when the candidate has actually left the race: {removal_grounds_sentence()}. "
                 "Say which, plainly, in the reason. If instead you found no evidence this person "
                 "was ever a candidate here, call remove_candidate with not_on_roster=true and cite "
@@ -1197,15 +1015,10 @@ def _make_editing_handlers(
         log("info", f"    Renamed: {old_name} -> {new_name}")
         return f"Renamed '{old_name}' to '{new_name}'."
 
-    def set_candidate_roster_sources(args: Dict[str, Any]) -> str:
-        name = args["candidate_name"]
-        c = _find_candidate(name)
-        if not c:
-            return f"Candidate '{name}' not found."
+    @_with_candidate
+    def set_candidate_roster_sources(c: Dict[str, Any], name: str, args: Dict[str, Any]) -> str:
         race_id = str(race_json.get("id") or "").strip()
-        # This candidate is already on the roster, so the corroboration rule that
-        # guards *adding* one does not apply — a single valid source is enough to
-        # attach evidence to an existing entry.
+        # Already on the roster, so one valid source is enough; corroboration guards only additions.
         supplied_sources = _normalize_observed_roster_sources(
             args.get("sources"), race_id=race_id, research_trace=args.get("_research_trace")
         )
@@ -1244,14 +1057,7 @@ def _make_editing_handlers(
             if value in (None, "") or (isinstance(value, str) and value.strip().lower() in ("null", "none", "n/a")):
                 continue
             identity[key] = value
-        # The date this contest's primary was held (or is scheduled for). Stored so a
-        # catalogue sweep can ask "which races have had their primary since the roster
-        # was last built" directly, instead of that being calendar knowledge carried in
-        # someone's head — which is how post-primary staleness has been found so far.
-        #
-        # Deliberately optional and non-blocking: some contests have no party primary
-        # at all (Louisiana's jungle primary *is* the general election), and a run that
-        # cannot source the date should still be able to lock an identity.
+        # Optional and non-blocking: some contests have no party primary (Louisiana), and a run may not find the date.
         primary_date = args.get("primary_date")
         if primary_date not in (None, ""):
             try:
@@ -1285,18 +1091,8 @@ def _make_editing_handlers(
         if not isinstance(identity, dict) or not identity.get("office") or not identity.get("contest_stage"):
             return "ERROR: roster finalization blocked. Lock the exact office and contest stage with set_race_identity."
 
-        # The roster and the stage it belongs to are one fact: a pre-primary field
-        # and a general-election field are different sets of people. The identity
-        # above is only required to *exist* — it is inherited from the baseline, and
-        # nothing re-checks it against what this run just proved. That is how
-        # nh-governor-2026 finalized a correct general-election roster and rewrote
-        # its description to "Ayotte won the September 8 primary" while the stored
-        # contest_stage stayed pre_primary, contradicting both.
-        #
-        # Validated here, before the expensive source work, so a bad value costs one
-        # cheap retry. Absent, we keep the inherited stage rather than blocking:
-        # repeated blocked edits escalate roster-sync to a frontier model, and a new
-        # blocking condition would hand that path another trigger for no gain.
+        # The roster and its stage are one fact. A missing stage inherits the stored one instead of blocking, because
+        # repeated blocked edits escalate roster-sync to a frontier model.
         submitted_stage = args.get("contest_stage")
         if submitted_stage is not None:
             submitted_stage = str(submitted_stage).strip().lower()
@@ -1313,33 +1109,20 @@ def _make_editing_handlers(
             require_fetch=True,
             infer_fetched_news=True,
         )
-        observed_urls = {str(source.get("url") or "").rstrip("/").casefold() for source in completeness_sources}
+        observed_urls = {_citation_key(source.get("url")) for source in completeness_sources}
         for submitted in args.get("completeness_sources") or []:
             if not isinstance(submitted, dict):
                 continue
-            url_key = str(submitted.get("url") or "").strip().rstrip("/").casefold()
-            trusted = persisted_roster_sources.get(url_key)
-            if trusted and url_key not in observed_urls:
+            key = _citation_key(submitted.get("url"))
+            trusted = persisted_roster_sources.get(key)
+            if trusted and key not in observed_urls:
                 completeness_sources.append(dict(trusted))
-                observed_urls.add(url_key)
-        # Durable tier-1/2 evidence is part of the profile's verified state and
-        # should remain available to a cheap refresh even when the final model
-        # neglects to repeat its URL. The handler evaluates the stored objects
-        # against the new proposed roster; it never trusts new unfetched claims.
-        for url_key, trusted in persisted_roster_sources.items():
-            if url_key not in observed_urls:
+                observed_urls.add(key)
+        # Stored tier-1/2 evidence counts even when the model does not repeat its URL.
+        for key, trusted in persisted_roster_sources.items():
+            if key not in observed_urls:
                 completeness_sources.append(dict(trusted))
-                observed_urls.add(url_key)
-        # Whether the evidence actually accounts for the proposed roster is a
-        # reading judgment, so the adjudicator makes it — it receives the roster as
-        # its subject and is told to match people by identity. String-matching every
-        # name here could not survive ordinary naming: MD-01's own primary result
-        # reads "Andrew Harris" while the roster says "Andy Harris", and Harris was
-        # reported missing from the source announcing his win. Nicknames, initials,
-        # married names and surname-only references are unbounded, so no matcher
-        # closes that gap; a model reading the page does. The structural checks that
-        # remain are the ones that are genuinely deterministic — source class, tier,
-        # retrieval status, exact contest, and current cycle.
+                observed_urls.add(key)
         source_rejections = [
             _roster_completeness_source_rejection_reason(source, race_id=race_id, identity=identity, args=args)
             for source in completeness_sources
@@ -1352,12 +1135,8 @@ def _make_editing_handlers(
             if completeness_rejections:
                 detail = "; ".join(completeness_rejections)
             elif args.get("completeness_sources"):
-                # Sources were supplied but `require_fetch` discarded every one
-                # before it could be judged, so there is no rejection reason to
-                # report. Saying "no sources were supplied" sends the model off
-                # hunting for more URLs when the actual problem is that it cited
-                # a page it never retrieved — it then burns its whole iteration
-                # budget searching instead of calling fetch_page once.
+                # `require_fetch` dropped every source before it could be judged; say so, or the model searches for
+                # more URLs instead of calling fetch_page.
                 submitted_count = len([source for source in args["completeness_sources"] if isinstance(source, dict)])
                 detail = (
                     f"{submitted_count} source(s) were supplied but discarded because they were never "
@@ -1390,13 +1169,7 @@ def _make_editing_handlers(
                     "roster extracted from the completeness evidence (middle initials and suffixes may differ)."
                 )
 
-            # Atomic finalization may add newly verified candidates, but it must
-            # never silently erase an active candidate already carried by the
-            # profile. That is exactly how TX-SENATE lost Libertarian Ted Brown:
-            # a major-party-only sentence was accepted as complete and the
-            # replacement array omitted him. Removal has its own evidence and
-            # adjudication contract; require the agent to use it first so every
-            # deletion is explicit and auditable.
+            # Finalization must never silently drop an active candidate; removal has its own evidence contract.
             proposed_name_set = set(normalized_names)
             silently_removed = [
                 str(candidate.get("name") or "").strip()
@@ -1436,30 +1209,19 @@ def _make_editing_handlers(
                 if not candidate_sources:
                     missing_evidence.append(name)
                     continue
-                candidate = dict(existing_by_name.get(name.casefold()) or {})
-                candidate.update(
-                    {
-                        "name": name,
-                        "party": str(spec.get("party") or "Unknown"),
-                        "incumbent": bool(spec.get("incumbent", candidate.get("incumbent", False))),
-                        "roster_sources": candidate_sources,
-                        "withdrawn": False,
-                        "withdrawal_reason": None,
-                    }
-                )
-                candidate.setdefault("summary", "")
-                candidate.setdefault("summary_sources", [])
-                candidate.setdefault("image_url", None)
-                candidate.setdefault("website", None)
-                candidate.setdefault("social_media", {})
-                candidate.setdefault("career_history", [])
-                candidate.setdefault("education", [])
-                candidate.setdefault("donor_summary", None)
-                candidate.setdefault("donor_source_url", None)
-                candidate.setdefault("voting_summary", None)
-                candidate.setdefault("voting_source_url", None)
-                candidate.setdefault("links", [])
-                candidate.setdefault("issues", {})
+                existing = existing_by_name.get(name.casefold()) or {}
+                party = str(spec.get("party") or "Unknown")
+                incumbent = bool(spec.get("incumbent", existing.get("incumbent", False)))
+                candidate = {
+                    **blank_candidate(name, party, incumbent),
+                    **existing,
+                    "name": name,
+                    "party": party,
+                    "incumbent": incumbent,
+                    "roster_sources": candidate_sources,
+                    "withdrawn": False,
+                    "withdrawal_reason": None,
+                }
                 active_candidates.append(candidate)
             if missing_evidence:
                 return (
@@ -1496,13 +1258,8 @@ def _make_editing_handlers(
             name = str(candidate.get("name") or "").strip()
             if not _text_names_candidate(name, combined_evidence):
                 uncovered_names.append(name)
-        # A retrieved exact-contest page that explicitly reports the field size
-        # establishes that it is describing the field even when its compact
-        # summary does not repeat every name. The adjudicator has already
-        # confirmed that semantic claim, and candidate membership is separately
-        # enforced above from current-cycle exact-contest sources. Requiring the
-        # count source itself to name everyone recreated the Texas failure after
-        # the adjudicator correctly accepted "General Election · 6 candidates".
+        # A page that states the field size describes the field even if it does not repeat every name; membership is
+        # enforced separately above.
         has_explicit_field_size = any(_source_states_field_size(source) for source in qualifying_completeness)
         if uncovered_names and not has_explicit_field_size:
             return (
@@ -1541,16 +1298,12 @@ def _make_editing_handlers(
 
     # --- Candidate field handlers ---
 
-    def set_candidate_field(args: Dict[str, Any]) -> str:
-        name, field, value = args["candidate_name"], args["field"], args["value"]
+    @_with_candidate
+    def set_candidate_field(c: Dict[str, Any], name: str, args: Dict[str, Any]) -> str:
+        field, value = args["field"], args["value"]
         if field not in _ALLOWED_CANDIDATE_FIELDS:
             return f"Field '{field}' not allowed. Allowed: {', '.join(sorted(_ALLOWED_CANDIDATE_FIELDS))}."
-        c = _find_candidate(name)
-        if not c:
-            return f"Candidate '{name}' not found."
-        # A blank string carries no information and is not a valid URL, so several
-        # of these fields (website, image_url) fail RaceJSON validation when one is
-        # stored. Clearing a field means null, not "".
+        # A blank string is not a valid URL and fails RaceJSON validation. Clearing a field means null.
         if isinstance(value, str) and not value.strip():
             value = None
         if field == "image_url" and value is not None and not _is_valid_image_url(value):
@@ -1560,11 +1313,8 @@ def _make_editing_handlers(
         log("info", f"    {name}.{field} = {value!r}")
         return f"Set {name}.{field} = {value!r}."
 
-    def set_candidate_summary(args: Dict[str, Any]) -> str:
-        name = args["candidate_name"]
-        c = _find_candidate(name)
-        if not c:
-            return f"Candidate '{name}' not found."
+    @_with_candidate
+    def set_candidate_summary(c: Dict[str, Any], name: str, args: Dict[str, Any]) -> str:
         c["summary"] = args["summary"]
         if args.get("sources"):
             new_sources = [
@@ -1624,23 +1374,18 @@ def _make_editing_handlers(
 
     # --- Issue handler ---
 
-    def set_issue_stance(args: Dict[str, Any]) -> str:
-        from pipeline_client.agent.agent import _is_missing_stance_text
-        from shared.text_quality import clean_pipeline_language, normalize_no_position_stance
-
-        name, issue = args["candidate_name"], args["issue"]
+    @_with_candidate
+    def set_issue_stance(c: Dict[str, Any], name: str, args: Dict[str, Any]) -> str:
+        issue = args["issue"]
         if issue not in _CANONICAL_ISSUE_SET:
             close = get_close_matches(issue, CANONICAL_ISSUES, n=1, cutoff=0.4)
             hint = f" Did you mean: {close[0]!r}?" if close else f" Valid issues: {', '.join(CANONICAL_ISSUES)}."
             return f"ERROR: '{issue}' is not a canonical issue.{hint}"
-        c = _find_candidate(name)
-        if not c:
-            return f"Candidate '{name}' not found."
         stance_text = str(args["stance"] or "")
         # "No specific public position was identified on ..." is the marker in
         # other words; store the exact marker so the frontend recognizes it.
         stance_text = normalize_no_position_stance(clean_pipeline_language(stance_text))
-        if _is_missing_stance_text(stance_text) and "no public position found" not in stance_text.lower():
+        if is_missing_stance_text(stance_text) and not is_no_position_stance(stance_text):
             log("warning", f"    set_issue_stance({name!r}, {issue!r}) BLOCKED: placeholder stance {stance_text!r}")
             return (
                 f"ERROR: {stance_text!r} looks like a placeholder, not a real position. "
@@ -1654,17 +1399,14 @@ def _make_editing_handlers(
         ]
         _flag_unobserved_citations(args, c, name, issue, new_sources)
         merged_sources = merge_source_lists(new_sources, existing_sources)
-        is_documented_absence = "no public position found" in stance_text.casefold()
+        is_documented_absence = is_no_position_stance(stance_text)
         if not merged_sources and not is_documented_absence:
             return (
                 f"ERROR: A substantive {issue} stance requires at least one supporting source. "
                 "Provide sources, or record a documented absence with "
                 "'No public position found'."
             )
-        # Keep the catalog marker machine-readable and consistent across issue
-        # research and later review/iteration passes. Models often append their
-        # search narrative to this field despite being told to use the exact
-        # marker; the research audit is the proper place for that evidence.
+        # Models append their search narrative to the marker; store it exactly so the catalog stays machine-readable.
         stored_stance = "No public position found" if is_documented_absence else stance_text
         stored_confidence = "low" if is_documented_absence else args["confidence"]
         stance_data: Dict[str, Any] = {
@@ -1672,9 +1414,7 @@ def _make_editing_handlers(
             "confidence": stored_confidence,
             "sources": merged_sources,
         }
-        # Issue research records a durable audit for documented absences.
-        # Refinement and iteration may improve the stance, but must not erase
-        # that evidence when they write the same candidate/issue again.
+        # Later passes rewrite stances but must not erase the audit that documents an absence.
         existing_audit = existing_stance.get("research_audit") if isinstance(existing_stance, dict) else None
         if isinstance(existing_audit, dict):
             stance_data["research_audit"] = dict(existing_audit)
@@ -1684,16 +1424,13 @@ def _make_editing_handlers(
 
     # --- Career, education, social media handlers ---
 
-    def add_career_entry(args: Dict[str, Any]) -> str:
-        name = args["candidate_name"]
-        c = _find_candidate(name)
-        if not c:
-            return f"Candidate '{name}' not found."
+    @_with_candidate
+    def add_career_entry(c: Dict[str, Any], name: str, args: Dict[str, Any]) -> str:
         try:
             start_year = _optional_year(args.get("start_year"))
             end_year = _optional_year(args.get("end_year"))
         except ValueError:
-            return "ERROR: career start_year/end_year must be integers or omitted."
+            return CAREER_YEAR_ERROR
         entry = {
             "title": args["title"],
             "organization": args["organization"],
@@ -1715,15 +1452,12 @@ def _make_editing_handlers(
         log("info", f"    Added career entry for {name}: {args['title']} at {args['organization']}")
         return f"Added career entry for '{name}': {args['title']} at {args['organization']}."
 
-    def add_education_entry(args: Dict[str, Any]) -> str:
-        name = args["candidate_name"]
-        c = _find_candidate(name)
-        if not c:
-            return f"Candidate '{name}' not found."
+    @_with_candidate
+    def add_education_entry(c: Dict[str, Any], name: str, args: Dict[str, Any]) -> str:
         try:
             year = _optional_year(args.get("year"))
         except ValueError:
-            return "ERROR: education year must be an integer or omitted."
+            return EDUCATION_YEAR_ERROR
         entry = {
             "institution": args["institution"],
             "degree": args["degree"],
@@ -1740,21 +1474,15 @@ def _make_editing_handlers(
         log("info", f"    Added education for {name}: {args['degree']} from {args['institution']}")
         return f"Added education for '{name}': {args['degree']} from {args['institution']}."
 
-    def set_social_media(args: Dict[str, Any]) -> str:
-        name = args["candidate_name"]
-        c = _find_candidate(name)
-        if not c:
-            return f"Candidate '{name}' not found."
+    @_with_candidate
+    def set_social_media(c: Dict[str, Any], name: str, args: Dict[str, Any]) -> str:
         platform = args["platform"].lower()
         c.setdefault("social_media", {})[platform] = args["url"]
         log("info", f"    {name}.social_media.{platform} = {args['url']}")
         return f"Set {name}'s {platform} to {args['url']}."
 
-    def remove_career_entry(args: Dict[str, Any]) -> str:
-        name = args["candidate_name"]
-        c = _find_candidate(name)
-        if not c:
-            return f"Candidate '{name}' not found."
+    @_with_candidate
+    def remove_career_entry(c: Dict[str, Any], name: str, args: Dict[str, Any]) -> str:
         org = args["organization"].lower()
         before = len(c.get("career_history", []))
         c["career_history"] = [e for e in c.get("career_history", []) if org not in e.get("organization", "").lower()]
@@ -1762,108 +1490,72 @@ def _make_editing_handlers(
         log("info", f"    🗑️ Removed {removed} career entry/entries matching '{args['organization']}' for {name}")
         return f"Removed {removed} career entry/entries matching '{args['organization']}' for '{name}'."
 
-    def update_career_entry(args: Dict[str, Any]) -> str:
-        name = args["candidate_name"]
-        c = _find_candidate(name)
-        if not c:
-            return f"Candidate '{name}' not found."
-        org = args["organization"].lower()
-        matched = [e for e in c.get("career_history", []) if org in e.get("organization", "").lower()]
-        if not matched:
-            return f"No career entry matching '{args['organization']}' found for '{name}'."
-        for entry in matched:
-            for field in ("title", "start_year", "end_year", "description"):
-                if field not in args:
-                    continue
-                if field in ("start_year", "end_year"):
-                    try:
-                        entry[field] = _optional_year(args[field])
-                    except ValueError:
-                        return "ERROR: career start_year/end_year must be integers or omitted."
-                else:
-                    entry[field] = args[field]
-        changes = {k: v for k, v in args.items() if k not in ("candidate_name", "organization")}
-        log("info", f"    ✏️ Updated career entry '{args['organization']}' for {name}: {changes}")
-        return f"Updated {len(matched)} career entry/entries for '{name}' matching '{args['organization']}'."
+    def _history_handlers(
+        list_key: str, label: str, match_key: str, fields: Dict[str, Callable[[Any], Any]], year_error: str
+    ) -> tuple[Callable, Callable]:
+        """Build the update and clear tools for career_history or education."""
 
-    def update_education_entry(args: Dict[str, Any]) -> str:
-        name = args["candidate_name"]
-        c = _find_candidate(name)
-        if not c:
-            return f"Candidate '{name}' not found."
-        inst = args["institution"].lower()
-        matched = [e for e in c.get("education", []) if inst in e.get("institution", "").lower()]
-        if not matched:
-            return f"No education entry matching '{args['institution']}' found for '{name}'."
-        for entry in matched:
-            for field in ("degree", "field", "year"):
-                if field in args:
-                    value = args[field]
-                    if field == "year":
-                        try:
-                            value = _optional_year(value)
-                        except ValueError:
-                            return "ERROR: education year must be an integer or omitted."
-                    else:
-                        value = _optional_text(value)
-                    entry[field] = value
-        changes = {k: v for k, v in args.items() if k not in ("candidate_name", "institution")}
-        log("info", f"    ✏️ Updated education entry '{args['institution']}' for {name}: {changes}")
-        return f"Updated {len(matched)} education entry/entries for '{name}' matching '{args['institution']}'."
+        @_with_candidate
+        def update(c: Dict[str, Any], name: str, args: Dict[str, Any]) -> str:
+            match = args[match_key]
+            matched = [entry for entry in c.get(list_key, []) if match.lower() in entry.get(match_key, "").lower()]
+            if not matched:
+                return f"No {label} entry matching '{match}' found for '{name}'."
+            try:
+                changes = {field: normalize(args[field]) for field, normalize in fields.items() if field in args}
+            except ValueError:
+                return year_error
+            for entry in matched:
+                entry.update(changes)
+            log("info", f"    ✏️ Updated {label} entry '{match}' for {name}: {changes}")
+            return f"Updated {len(matched)} {label} entry/entries for '{name}' matching '{match}'."
 
-    def clear_career_history(args: Dict[str, Any]) -> str:
-        name = args["candidate_name"]
-        c = _find_candidate(name)
-        if not c:
-            return f"Candidate '{name}' not found."
-        c["career_history"] = []
-        log("info", f"    🗑️ Cleared career_history for {name}")
-        return f"Cleared career_history for '{name}'. Use add_career_entry to add correct entries."
+        @_with_candidate
+        def clear(c: Dict[str, Any], name: str, args: Dict[str, Any]) -> str:
+            c[list_key] = []
+            log("info", f"    🗑️ Cleared {list_key} for {name}")
+            return f"Cleared {list_key} for '{name}'. Use add_{label}_entry to add correct entries."
 
-    def clear_education(args: Dict[str, Any]) -> str:
-        name = args["candidate_name"]
-        c = _find_candidate(name)
-        if not c:
-            return f"Candidate '{name}' not found."
-        c["education"] = []
-        log("info", f"    🗑️ Cleared education for {name}")
-        return f"Cleared education for '{name}'. Use add_education_entry to add correct entries."
+        return update, clear
+
+    update_career_entry, clear_career_history = _history_handlers(
+        "career_history",
+        "career",
+        "organization",
+        {"title": lambda v: v, "start_year": _optional_year, "end_year": _optional_year, "description": lambda v: v},
+        CAREER_YEAR_ERROR,
+    )
+    update_education_entry, clear_education = _history_handlers(
+        "education",
+        "education",
+        "institution",
+        {"degree": _optional_text, "field": _optional_text, "year": _optional_year},
+        EDUCATION_YEAR_ERROR,
+    )
 
     # --- Record handlers (summary setters) ---
 
-    def set_donor_summary(args: Dict[str, Any]) -> str:
-        name = args["candidate_name"]
-        c = _find_candidate(name)
-        if not c:
-            return f"Candidate '{name}' not found."
-        c["donor_summary"] = args["summary"]
-        if args.get("source_url"):
-            c["donor_source_url"] = args["source_url"]
-        if isinstance(args.get("sources"), list):
-            new_sources = [src for src in (_normalize_source(s) for s in args["sources"]) if src]
-            c["donor_sources"] = merge_source_lists(new_sources, c.get("donor_sources"))
-        log("info", f"    Updated donor summary for {name}")
-        return f"Updated donor summary for '{name}'."
+    def _record_setter(kind: str) -> Callable[[Dict[str, Any]], str]:
+        """Build the donor or voting summary setter."""
 
-    def set_voting_summary(args: Dict[str, Any]) -> str:
-        name = args["candidate_name"]
-        c = _find_candidate(name)
-        if not c:
-            return f"Candidate '{name}' not found."
-        c["voting_summary"] = args["summary"]
-        if args.get("source_url"):
-            c["voting_source_url"] = args["source_url"]
-        if isinstance(args.get("sources"), list):
-            new_sources = [src for src in (_normalize_source(s) for s in args["sources"]) if src]
-            c["voting_sources"] = merge_source_lists(new_sources, c.get("voting_sources"))
-        log("info", f"    Updated voting summary for {name}")
-        return f"Updated voting summary for '{name}'."
+        @_with_candidate
+        def set_summary(c: Dict[str, Any], name: str, args: Dict[str, Any]) -> str:
+            c[f"{kind}_summary"] = args["summary"]
+            if args.get("source_url"):
+                c[f"{kind}_source_url"] = args["source_url"]
+            if isinstance(args.get("sources"), list):
+                new_sources = [src for src in (_normalize_source(s) for s in args["sources"]) if src]
+                c[f"{kind}_sources"] = merge_source_lists(new_sources, c.get(f"{kind}_sources"))
+            log("info", f"    Updated {kind} summary for {name}")
+            return f"Updated {kind} summary for '{name}'."
 
-    def add_candidate_link(args: Dict[str, Any]) -> str:
-        name = args["candidate_name"]
-        c = _find_candidate(name)
-        if not c:
-            return f"Candidate '{name}' not found."
+        return set_summary
+
+    set_donor_summary = _record_setter("donor")
+    set_voting_summary = _record_setter("voting")
+
+    @_with_candidate
+    def add_candidate_link(c: Dict[str, Any], name: str, args: Dict[str, Any]) -> str:
         url = args["url"]
         existing_urls = {lnk.get("url") for lnk in c.get("links", []) if isinstance(lnk, dict)}
         if url in existing_urls:
@@ -1878,23 +1570,13 @@ def _make_editing_handlers(
         log("info", f"    🔗 Added link for {name}: {url[:60]}")
         return f"Added {args.get('type', 'other')} link for '{name}'."
 
-    def remove_candidate_source_url(args: Dict[str, Any]) -> str:
-        from pipeline_client.agent.agent import _is_missing_stance_text
-
-        name = args["candidate_name"]
+    @_with_candidate
+    def remove_candidate_source_url(c: Dict[str, Any], name: str, args: Dict[str, Any]) -> str:
         url = str(args["url"]).strip()
-        c = _find_candidate(name)
-        if not c:
-            return f"Candidate '{name}' not found."
         if not url:
             return "ERROR: url is required."
 
-        # Removal is otherwise atomic across the candidate profile. Refuse it
-        # before mutating any list when the URL is the last evidence for a
-        # substantive issue stance. The agent must first add replacement
-        # evidence or explicitly rewrite the stance as a documented absence.
-        # Without this preflight, iteration could create sources=[] while the
-        # durable research audit still reported source_count > 0.
+        # Check before changing any list: a substantive stance must keep at least one source.
         issues = c.get("issues")
         if isinstance(issues, dict):
             for issue_name, issue_data in issues.items():
@@ -1906,7 +1588,7 @@ def _make_editing_handlers(
                 removes_url = any(isinstance(source, dict) and source.get("url") == url for source in sources)
                 kept = [source for source in sources if not (isinstance(source, dict) and source.get("url") == url)]
                 stance = str(issue_data.get("stance") or "").strip()
-                if removes_url and not kept and stance and not _is_missing_stance_text(stance):
+                if removes_url and not kept and stance and not is_missing_stance_text(stance):
                     log(
                         "warning",
                         f"    remove_candidate_source_url({name!r}) BLOCKED: {url[:80]} is the last source for "
@@ -2039,24 +1721,8 @@ def _make_editing_handlers(
                     f"{merged.get('pollster')} ({merged.get('date')}) entry (identical topline) - merged, not duplicated."
                 )
         for existing in race_json.get("polling", []):
-            same_topline = (
-                bool(poll.get("matchups"))
-                and existing.get("matchups") == poll.get("matchups")
-                and existing.get("sample_size") == poll.get("sample_size")
-            )
-            try:
-                date_gap = abs(
-                    (
-                        datetime.fromisoformat(str(existing.get("date"))).date() - datetime.fromisoformat(args["date"]).date()
-                    ).days
-                )
-            except (TypeError, ValueError):
-                date_gap = 999
-            if same_topline and date_gap <= 3:
-                sponsor_pattern = re.compile(r"\b(?:DCCC|DSCC|NRCC|NRSC|committee|campaign)\b", re.IGNORECASE)
-                if sponsor_pattern.search(str(existing.get("pollster") or "")) and not sponsor_pattern.search(
-                    str(args["pollster"])
-                ):
+            if isinstance(existing, dict) and is_near_date_duplicate(existing, poll):
+                if is_sponsor_label(existing.get("pollster")) and not is_sponsor_label(args["pollster"]):
                     existing.update(poll)
                     if re.search(r"\bno public poll(?:ing|s)?\b", str(race_json.get("polling_note") or ""), re.I):
                         race_json["polling_note"] = None
@@ -2376,10 +2042,7 @@ def _make_editing_handlers(
     }
 
     if restrict_to_candidate:
-        # Tools that mutate an *existing* candidate's data by name. Roster-membership
-        # tools (add_candidate — no existing target to mismatch) and race-wide tools
-        # (set_race_identity, update_race_field, set_forecast, add/remove_poll) are
-        # intentionally excluded; read_profile is read-only.
+        # Only tools that change an existing candidate; race-wide tools and add_candidate have no target to mismatch.
         _scoped_tool_names = {
             "remove_candidate",
             "rename_candidate",
@@ -2401,18 +2064,22 @@ def _make_editing_handlers(
             "clear_education",
         }
 
+        _target_args = {"remove_candidate": "name", "rename_candidate": "old_name"}
+
         def _scope_guard(tool_name: str, handler: Callable) -> Callable:
+            target_arg = _target_args.get(tool_name, "candidate_name")
+
             def _guarded(args: Dict[str, Any]) -> str:
-                target = args.get("candidate_name")
+                target = args.get(target_arg)
                 if target and target != restrict_to_candidate:
                     log(
                         "warning",
-                        f"    {tool_name}(candidate_name={target!r}) BLOCKED — this turn is scoped "
+                        f"    {tool_name}({target_arg}={target!r}) BLOCKED — this turn is scoped "
                         f"to {restrict_to_candidate!r} only",
                     )
                     return (
                         f"ERROR: This turn may only edit '{restrict_to_candidate}'. "
-                        f"Call {tool_name} with candidate_name={restrict_to_candidate!r}, or skip this edit."
+                        f"Call {tool_name} with {target_arg}={restrict_to_candidate!r}, or skip this edit."
                     )
                 return handler(args)
 
@@ -2441,9 +2108,8 @@ def _make_results_handlers(race_json: Dict[str, Any], log: Callable) -> Dict[str
             for row in args.get("candidates") or []
             if isinstance(row, dict)
         ]
-        # Most network results pages print only shares, and the model then wrote votes 0 as a placeholder
-        # ("0" matches almost any page). A zero beside a nonzero share, or zero for everyone once precincts
-        # report, is a missing count: drop it and keep the share.
+        # Models write votes 0 when a results page prints only shares. A zero beside a nonzero share, or zero for
+        # everyone once precincts report, is a missing count.
         reporting = result.get("pct_reporting")
         all_zero = bool(result["candidates"]) and all(row.get("votes") == 0 for row in result["candidates"])
         for row in result["candidates"]:

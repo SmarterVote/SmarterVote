@@ -1,5 +1,4 @@
-"""Tests for Phase 1 of docs/pipeline-result-quality-plan.md — the race identity
-brief and its propagation into every downstream research/review phase.
+"""Tests for the race identity brief and its propagation into every downstream research/review phase.
 
 Covers:
 - ``phase_state.race_identity_context`` rendering (locked brief, fallback to
@@ -191,7 +190,6 @@ async def test_finance_polling_forecast_prompts_include_locked_race_identity():
 
     with (
         patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock) as mock_loop,
-        patch("pipeline_client.agent.phases._sync_ballotpedia_roster", new_callable=AsyncMock),
         patch("pipeline_client.agent.phases.fetch_kalshi_market_signals", new_callable=AsyncMock, return_value=[]),
         patch("pipeline_client.agent.agent._load_existing", return_value=existing),
     ):
@@ -239,7 +237,7 @@ async def test_iteration_pass_prompts_include_locked_race_identity():
         await _run_iteration_pass(
             "al-governor-2026",
             race_json,
-            [{"model": "claude", "flags": [{"field": "summary", "severity": "warning"}]}],
+            [{"model": "claude", "flags": [{"field": "candidates[0].summary"}, {"field": "description"}]}],
             model="test-model",
         )
 

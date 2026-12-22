@@ -1,75 +1,65 @@
 """Review-flag filtering and formatting for pipeline iteration passes."""
 
-from typing import Any, Dict, List
+from typing import Any, Dict, Iterator, List, Tuple
+
+_SEVERITY_RANK = {"info": 0, "warning": 1, "error": 2}
 
 
-def format_review_flags(
-    reviews: List[Dict[str, Any]],
-    *,
-    candidate_index: int | None = None,
-    candidate_name: str | None = None,
-    include_global: bool = True,
-) -> str:
-    lines: list[str] = []
-    candidate_prefix = f"candidates[{candidate_index}]" if candidate_index is not None else None
-    candidate_name_lower = candidate_name.casefold() if candidate_name else None
+def _current_flags(reviews: List[Dict[str, Any]]) -> Iterator[Tuple[Dict[str, Any], Dict[str, Any]]]:
+    """Yield ``(review, flag)``, skipping stale reviews: their positional flags may name a different candidate."""
+    for review in reviews:
+        if review.get("stale"):
+            continue
+        for flag in review.get("flags") or []:
+            if isinstance(flag, dict):
+                yield review, flag
+
+
+def _render(flags: List[Tuple[Dict[str, Any], Dict[str, Any]]]) -> str:
+    lines: List[str] = []
+    current = None
+    for review, flag in flags:
+        if review is not current:
+            current = review
+            lines.append(f"\n--- Review by {review.get('model', 'unknown')} (verdict: {review.get('verdict', 'unknown')}) ---")
+            if review.get("summary"):
+                lines.append(f"Summary: {review['summary']}")
+        lines.append(f"  [{str(flag.get('severity') or 'info').upper()}] {flag.get('field', '?')}: {flag.get('concern', '')}")
+        if flag.get("suggestion"):
+            lines.append(f"    Suggestion: {flag['suggestion']}")
+    return "\n".join(lines)
+
+
+def format_candidate_flags(reviews: List[Dict[str, Any]], index: int, name: str) -> str:
+    """Render the current flags on this candidate's fields or naming them; empty when there are none."""
 
     def applies(flag: Dict[str, Any]) -> bool:
-        if candidate_prefix is None and candidate_name_lower is None:
-            return True
-        field = str(flag.get("field") or "")
-        if candidate_prefix and field.startswith(candidate_prefix):
-            return True
         text = " ".join(str(flag.get(key) or "") for key in ("field", "concern", "suggestion")).casefold()
-        if candidate_name_lower and candidate_name_lower in text:
-            return True
-        return include_global and not field.startswith("candidates[")
+        return str(flag.get("field") or "").startswith(f"candidates[{index}]") or name.casefold() in text
 
-    for review in reviews:
-        review_lines = [f"\n--- Review by {review.get('model', 'unknown')} (verdict: {review.get('verdict', 'unknown')}) ---"]
-        if review.get("summary"):
-            review_lines.append(f"Summary: {review['summary']}")
-        for flag in review.get("flags", []):
-            if isinstance(flag, dict) and not applies(flag):
-                continue
-            review_lines.append(
-                f"  [{flag.get('severity', 'info').upper()}] {flag.get('field', '?')}: {flag.get('concern', '')}"
-            )
-            if flag.get("suggestion"):
-                review_lines.append(f"    Suggestion: {flag['suggestion']}")
-        if len(review_lines) > (2 if review.get("summary") else 1):
-            lines.extend(review_lines)
-    return "\n".join(lines) if lines else "  (no specific flags)"
+    return _render([(review, flag) for review, flag in _current_flags(reviews) if applies(flag)])
 
 
-def has_actionable_flags(
-    reviews: List[Dict[str, Any]], min_severity: str = "warning", exclude_fields: set | None = None
-) -> bool:
-    severity_rank = {"info": 0, "warning": 1, "error": 2}
-    threshold = severity_rank.get(min_severity, 1)
-    excluded = exclude_fields or set()
-    return any(
-        severity_rank.get(flag.get("severity", "info"), 0) >= threshold and flag.get("field", "") not in excluded
-        for review in reviews
-        for flag in review.get("flags", [])
+def format_race_flags(reviews: List[Dict[str, Any]]) -> str:
+    """Render the current flags that are not on a candidate's fields; empty when there are none."""
+    return _render(
+        [
+            (review, flag)
+            for review, flag in _current_flags(reviews)
+            if not str(flag.get("field") or "").startswith("candidates[")
+        ]
     )
 
 
-def flagged_fields(reviews: List[Dict[str, Any]], min_severity: str = "warning") -> set:
-    """Return the set of field paths carrying a flag at or above *min_severity*.
+def _at_or_above(reviews: List[Dict[str, Any]], min_severity: str) -> Iterator[Dict[str, Any]]:
+    threshold = _SEVERITY_RANK.get(min_severity, 1)
+    return (flag for _, flag in _current_flags(reviews) if _SEVERITY_RANK.get(flag.get("severity", "info"), 0) >= threshold)
 
-    Used to tell whether an iteration pass actually cleared what it was given.
-    A flag the model cannot act on — because the tool schema gives it no way to
-    express the fix, say — otherwise persists silently, costing the same grade
-    penalty on every future run with nothing in the logs to explain why.
-    """
-    severity_rank = {"info": 0, "warning": 1, "error": 2}
-    threshold = severity_rank.get(min_severity, 1)
-    return {
-        str(flag.get("field") or "").strip()
-        for review in reviews
-        for flag in review.get("flags") or []
-        if isinstance(flag, dict)
-        and severity_rank.get(flag.get("severity", "info"), 0) >= threshold
-        and str(flag.get("field") or "").strip()
-    }
+
+def has_actionable_flags(reviews: List[Dict[str, Any]], min_severity: str = "warning") -> bool:
+    return any(True for _ in _at_or_above(reviews, min_severity))
+
+
+def flagged_fields(reviews: List[Dict[str, Any]], min_severity: str = "warning") -> set:
+    """Return the field paths carrying a flag at or above *min_severity*."""
+    return {field for flag in _at_or_above(reviews, min_severity) if (field := str(flag.get("field") or "").strip())}

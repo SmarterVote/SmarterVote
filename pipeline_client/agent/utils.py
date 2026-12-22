@@ -12,18 +12,7 @@ _logger = logging.getLogger("pipeline")
 
 
 def iso_timestamp_or_now(*candidates: Any) -> str:
-    """First candidate that parses as an ISO-8601 timestamp, else the current time.
-
-    ``last_accessed`` is written from two places: the tool handlers, and the
-    normaliser that runs over raw model JSON. Only the handler path validated,
-    so a model that put garbage in the field on the JSON path still produced a
-    schema-invalid record -- tx-house-05 shipped the literal word "content"
-    (the value of the adjacent ``retrieval_status`` key), bare dates, and nulls.
-
-    Falling back to "now" rather than dropping the field is the honest choice:
-    the agent did just retrieve the source, so the retrieval time really is now;
-    only the model's transcription of it was garbage.
-    """
+    """First candidate that parses as an ISO-8601 timestamp, else the current time, when the source was just retrieved."""
     for value in candidates:
         text = str(value or "").strip()
         if not text:
@@ -37,14 +26,7 @@ def iso_timestamp_or_now(*candidates: Any) -> str:
 
 
 def _extract_json(text: str) -> Dict[str, Any]:
-    """Extract JSON from LLM output, handling markdown fences and trailing text.
-
-    Strategy:
-    1. Strip markdown code fences.
-    2. Try a direct json.loads (fast path).
-    3. Walk the string to find the outermost balanced ``{...}`` or ``[...]``
-       block — handles cases where the model appends trailing explanation text.
-    """
+    """Extract JSON from LLM output, ignoring markdown fences and trailing text."""
     cleaned = text.strip()
     cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
     cleaned = re.sub(r"\s*```\s*$", "", cleaned)
@@ -56,10 +38,7 @@ def _extract_json(text: str) -> Dict[str, Any]:
     except json.JSONDecodeError:
         pass
 
-    # Find the outermost balanced JSON object or array.  When the reply
-    # visibly opens as an object, never fall back to an array nested inside
-    # it: a truncated object would otherwise "parse" as its first inner list
-    # and hide the truncation from callers that retry on parse failure.
+    # If the reply opens as an object, never fall back to an array inside it: that would hide a truncated object.
     delimiters = [("{", "}"), ("[", "]")]
     if cleaned.startswith("{"):
         delimiters = [("{", "}")]

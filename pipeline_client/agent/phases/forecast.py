@@ -1,18 +1,8 @@
-"""Phase 4b: the race forecast.
+"""The race forecast.
 
-Three models from different developers (``FORECAST_PANEL_MODELS``) each
-estimate the race independently — numbers only, without seeing one another or
-the previous forecast. Their median is the forecast: the rating is derived from
-it and confidence from how far apart they were (``shared.forecast_math``). A
-writer then explains that consensus in prose without being able to change its
-numbers, and a fact-check sends back text that contradicts the race.
-
-Two failures shaped this. A single model's forecast carried that model's lean,
-and because the previous forecast was fed back in as context it also carried
-the old numbers forward: New Hampshire's 1st stayed "tilt D, primaries
-unresolved" for a week after its primary. And the single call could spend its
-whole output budget before calling set_forecast, which ended the loop as a
-success and left the stale forecast in place while the run reported healthy.
+Three models from different developers estimate the race independently, without seeing each other or the previous
+forecast. Their median sets the numbers (``shared.forecast_math``), a writer explains them without changing them, and
+a fact-check sends back text that contradicts the race.
 """
 
 import asyncio
@@ -55,6 +45,7 @@ from ..prompts import (
     FORECAST_USER,
     FORECAST_WRITER_SAME_PARTY_NOTE,
 )
+from ..roster import NAME_SUFFIXES
 from ..run_budget import RunBudgetExceeded
 from ..tools import FORECAST_PANEL_TOOLS, FORECAST_TOOLS, READ_PROFILE_TOOL
 from ._common import _await_with_run_budget, _classify_exception, _race_identity_context, _record_step_failure
@@ -96,13 +87,7 @@ def _compact_candidates(race_json: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _seat_control_line(race_json: Dict[str, Any]) -> str:
-    """Who holds the seat now, so the prose can tell a hold from a flip.
-
-    Candidates carry only their own incumbent flag, so an open seat reached the
-    writer with no holder at all. The Kansas governor forecast, an open
-    Democratic-held seat, said Republicans were "favored to hold" it, and a goal
-    stating the holder did not correct it.
-    """
+    """Who holds the seat now, so the prose can tell a hold from a flip even for an open seat."""
     return f"\nSeat control: {seat_control_note(race_json)}."
 
 
@@ -139,9 +124,7 @@ def _active_candidates(race_json: Dict[str, Any]) -> List[Dict[str, Any]]:
 def same_party_contest(race_json: Dict[str, Any]) -> Optional[str]:
     """The one party every active candidate shares, or None.
 
-    A top-two or jungle general between co-partisans (California's 11th: two
-    Democrats) has a certain party outcome, so a party-level estimate is
-    meaningless there; the panel has to estimate candidates instead.
+    The party outcome of such a race is certain, so the panel estimates candidates instead.
     """
     active = _active_candidates(race_json)
     # A candidate with no recorded party is unknown, not a match for another one.
@@ -168,12 +151,7 @@ def _numeric(value: Any) -> Optional[float]:
 
 
 def _to_party_probabilities(raw: Dict[str, Any], race_json: Dict[str, Any]) -> Dict[str, float]:
-    """A member's party probabilities, with any candidate-name keys mapped to that candidate's party.
-
-    Members sometimes answer by candidate ("Stefany Shaheen": 0.7) even when
-    asked by party; left alone, those keys become parties of their own and
-    split the consensus.
-    """
+    """A member's party probabilities; members sometimes answer by candidate name, which is mapped to that party."""
     party_of = {_name_key(c["name"]): normalize_party_label(c.get("party")) for c in _active_candidates(race_json)}
     merged: Dict[str, float] = {}
     for key, value in (raw or {}).items():
@@ -200,13 +178,7 @@ def _to_candidate_probabilities(raw: Dict[str, Any], race_json: Dict[str, Any]) 
 
 
 def _head_to_head_poll_count(race_json: Dict[str, Any]) -> int:
-    """Polls with at least one matchup between two or more current candidates.
-
-    A primary poll that reports one candidate's share ("Jay Feely 25%") says
-    nothing about the general election. Arizona's 1st had three and no
-    general-election poll, and counting them rated its forecast "high"
-    confidence, which an unpolled race never gets.
-    """
+    """Polls with a matchup between two or more current candidates; a primary poll says nothing about the general."""
     roster = {_name_key(candidate["name"]) for candidate in _active_candidates(race_json)}
     count = 0
     for poll in race_json.get("polling") or []:
@@ -224,13 +196,8 @@ def _share_text(value: float) -> str:
 
 
 def poll_facts(race_json: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Pre-computed arithmetic for each head-to-head poll of the current candidates, newest first.
-
-    The writer used to read raw percentages and subtract them itself, and got it
-    wrong: California's governor "18-point lead" from a 61-36 poll, Kansas's
-    NYT/Siena 44-49 written with the sides swapped, a 53-44 Fox poll counted
-    among "double-digit" leads. Each fact carries the shares, the leader and the
-    margin already computed, so the prose only has to copy them.
+    """Shares, leader and margin of each head-to-head poll, newest first, so the writer copies numbers and never
+    subtracts.
     """
     roster = {_name_key(candidate["name"]): candidate["name"] for candidate in _active_candidates(race_json)}
     facts: List[Dict[str, Any]] = []
@@ -275,12 +242,7 @@ def _poll_fact_line(fact: Dict[str, Any]) -> str:
 
 
 def _seat_fact_lines(race_json: Dict[str, Any]) -> List[str]:
-    """Seat status, who may be said to "hold" it, and each candidate's incumbent flag.
-
-    The fact-check caught "a safe Democratic hold" for a Republican seat, a
-    Republican "hold" of an open seat, and "both nominees are incumbents" when
-    the roster marked one as a challenger.
-    """
+    """Seat status, who may be said to "hold" it, and each candidate's incumbent flag."""
     holder, incumbent_running = _seat_holder(race_json)
     lines = [f"- Seat status: {seat_control_note(race_json)}."]
     if holder is None:
@@ -471,12 +433,7 @@ def build_consensus(
 
 
 def _poll_set_identity(polls: Any) -> frozenset:
-    """``poll_identity`` over normalized pollster names.
-
-    A relabel between runs ("Emerson College" -> "Emerson College (LV)", or a
-    bipartisan "(D)/(R)" pair dropped) is the same survey, so it must not read
-    as a new poll and disable the stability guards.
-    """
+    """``poll_identity`` over normalized pollster names, so a relabel does not read as a new poll."""
     normalized = []
     for poll in polls if isinstance(polls, list) else []:
         if isinstance(poll, dict):
@@ -487,13 +444,9 @@ def _poll_set_identity(polls: Any) -> frozenset:
 
 
 def forecast_evidence_key(race_json: Dict[str, Any]) -> tuple:
-    """What a forecast reads that can legitimately move it: the poll set, the roster, and the contest stage.
+    """What can legitimately move a forecast: the poll set, the roster and the contest stage.
 
-    The roster counts Democratic and Republican candidates plus anyone a poll
-    names; an unpolled minor-party or write-in candidate does not move it.
-
-    Prediction-market prices are left out on purpose: they tick continuously, so
-    including them would mean the guard never applies.
+    Market prices are left out: they tick continuously, so the guard would never apply.
     """
     polls = _usable_polls(race_json.get("polling"))
     polled = _polled_surnames(polls)
@@ -512,13 +465,8 @@ _MAJOR_PARTIES = frozenset({"Democratic", "Republican"})
 
 
 def _polled_surnames(polls: list) -> set:
-    """Surnames named in any poll matchup: the only minor-party candidates the guard's roster counts.
-
-    Discovery re-verification adds and drops unpolled write-ins and minor-party
-    candidates (NY-21: a write-in independent added; WY-AL: Libertarian and
-    Constitution swapped in for an independent). Counting them read as a new
-    roster, switched the guard off, and let an unchanged poll set drift NY-21
-    from Tilt D 0.55 to Toss-up 0.52. A polled independent still counts.
+    """Surnames in any poll matchup. Only polled minor-party candidates count toward the guard's roster, because
+    re-verification adds and drops the others.
     """
     return {
         _evidence_surname(name)
@@ -531,29 +479,14 @@ def _polled_surnames(polls: list) -> set:
     }
 
 
-_NAME_SUFFIXES = frozenset({"jr", "sr", "ii", "iii", "iv", "v"})
-
-
 def _evidence_surname(name: Any) -> str:
-    """Surname for the guard's roster identity, so a nickname is not a new candidate.
-
-    Discovery re-verification renames without the field changing (MI-Sen:
-    "Timothy Long" -> "Tim Long"), which read as a new roster, switched the guard
-    off, and let a no-new-poll rerun drift from Lean D to Tilt D. A sorted list
-    of (surname, party) still counts two same-surname candidates separately.
-    """
-    tokens = [token for token in re.findall(r"[^\W\d_]+", _name_key(name)) if token not in _NAME_SUFFIXES]
+    """Surname for the guard's roster identity, so a nickname is not a new candidate."""
+    tokens = [token for token in re.findall(r"[^\W\d_]+", _name_key(name)) if token not in NAME_SUFFIXES]
     return tokens[-1] if tokens else _name_key(name)
 
 
 def _usable_polls(polls: Any) -> list:
-    """Polls that survive end-of-run cleanup: at least one matchup naming two candidates.
-
-    The polling step can store a numberless entry mid-run (NJ-02: a GQR memo with
-    ``matchups=[]``) that ``shared.race_cleanup`` drops before the draft is saved.
-    Counting it here read as new evidence and switched the guard off for a run
-    whose saved poll set never changed.
-    """
+    """Polls that ``shared.race_cleanup`` will keep: at least one matchup naming two candidates."""
     return [
         poll
         for poll in (polls if isinstance(polls, list) else [])
@@ -567,9 +500,7 @@ def _usable_polls(polls: Any) -> list:
     ]
 
 
-#: Ballot labels for a candidate with no party. Discovery re-verification
-#: relabels between them (NE-Sen: "Independent" -> "Nonpartisan") without the
-#: field changing, so the stability guard must not read that as a new roster.
+#: Ballot labels for a candidate with no party; re-verification swaps them without the field changing.
 _UNAFFILIATED_LABELS = frozenset(
     {
         "independent",
@@ -590,20 +521,13 @@ def _evidence_party(label: Any) -> str:
     return "Independent" if party.casefold() in _UNAFFILIATED_LABELS else party
 
 
-#: The exact-evidence guard holds a rating only against a recent baseline. Its
-#: evidence key leaves out prediction markets and the passage of time, so for a
-#: race that is never polled the key never changes and, without this limit, the
-#: guard would freeze the rating band forever while markets and the calendar
-#: move. Past this age a rerun on unchanged evidence may re-rate freely.
+#: The evidence key ignores markets and the calendar, so without this limit the guard would freeze the rating of a race
+#: that is never polled.
 STABILITY_GUARD_MAX_BASELINE_AGE_DAYS = 14
 
 
 def _baseline_older_than_guard_limit(baseline_forecast: Dict[str, Any]) -> bool:
-    """True only when the baseline's ``generated_at`` is known and past the age limit.
-
-    A missing or unparseable timestamp keeps the guard on: the age is unknown,
-    and the guard's purpose is to stop churn.
-    """
+    """True when the baseline's ``generated_at`` is past the age limit; an unknown age keeps the guard on."""
     raw = baseline_forecast.get("generated_at")
     if isinstance(raw, datetime):
         generated = raw
@@ -628,23 +552,11 @@ def apply_stability_guard(
 ) -> Optional[str]:
     """Cap the consensus's move from the baseline forecast when the evidence is unchanged.
 
-    Reruns on an identical poll set used to move ratings materially just from
-    re-reasoning (AR-02 58% -> 66%, tilt_r -> lean_r). When the baseline had a
-    forecast and the poll set, roster and contest stage all match it, the
-    baseline leader's probability may move at most ``STABILITY_MAX_SHIFT``.
-    The capped probability is also held inside the baseline's rating band:
-    with no new evidence, re-reasoning alone may not change the rating (NC-05,
-    GA-01, IN-09 drifted Likely -> Safe on unchanged inputs).
+    The leader's probability may move at most ``STABILITY_MAX_SHIFT`` and stays in the baseline's rating band, unless
+    the baseline is older than ``STABILITY_GUARD_MAX_BASELINE_AGE_DAYS``. With only added polls,
+    ``_apply_directional_guard`` is tried instead.
 
-    The exact-evidence hold is skipped when the baseline is older than
-    ``STABILITY_GUARD_MAX_BASELINE_AGE_DAYS``.
-
-    When the evidence differs only by added polls, the one-sided
-    ``_apply_directional_guard`` is tried instead; at most one guard applies.
-
-    Mutates *consensus* in place and returns a human-readable note, or None
-    when the guard does not apply. Same-party (candidate-level) races are left
-    alone: their numbers describe candidates, not parties.
+    Mutates *consensus* and returns a note, or None when no guard applies. Same-party races are left alone.
     """
     if not isinstance(baseline_forecast, dict) or baseline_evidence is None:
         return None
@@ -680,24 +592,12 @@ def _apply_directional_guard(
     evidence: tuple,
     race_json: Dict[str, Any],
 ) -> Optional[str]:
-    """Stop a rerun moving against the baseline leader when every added poll favors that leader.
+    """Stop a rerun moving against what every added poll says.
 
-    NY-Gov: the baseline was Safe D, the only new poll was ActiVote Hochul +18
-    (more favorable than any before it), and the panel's re-reasoning dropped
-    the rating to Likely D by citing an older Pollfinity +3; the exact-evidence
-    guard was off because the poll set had changed. When the roster and contest
-    stage are unchanged, no baseline poll was dropped, and every new poll that
-    maps to the two leading parties shows the baseline leader ahead by at least
-    the baseline's ``margin_estimate`` (or simply ahead without one), the
-    leader's probability may fall at most ``STABILITY_MAX_SHIFT`` and not below
-    the baseline's rating band.
-
-    The mirror case is held the same way: when every mapped new poll shows the
-    baseline leader *less* far ahead than the baseline's ``margin_estimate`` (or
-    not ahead, without one), the leader's probability may rise at most
-    ``STABILITY_MAX_SHIFT`` and not above the baseline's band (FL-Gov: Lean R
-    0.794 -> Likely R 0.800 after a Donalds +2 poll, tighter than the average).
-    A move the new polls point toward is left alone.
+    Applies when roster and stage are unchanged and no baseline poll was dropped. If every new poll has the baseline
+    leader ahead by at least the baseline's ``margin_estimate`` (or simply ahead without one), the leader's
+    probability may fall at most ``STABILITY_MAX_SHIFT`` and not below the baseline's band. If every new poll shows a
+    smaller lead, the same limits apply to a rise.
     """
     if not (isinstance(baseline_evidence, tuple) and len(baseline_evidence) == 3):
         return None
@@ -750,12 +650,9 @@ def _apply_directional_guard(
 
 
 def apply_rating_hysteresis(consensus: Dict[str, Any], baseline_forecast: Optional[Dict[str, Any]]) -> Optional[str]:
-    """Keep the baseline's rating unless the consensus probability clears that band by ``RATING_HYSTERESIS``.
+    """Keep the baseline's rating unless the probability clears that band by ``RATING_HYSTERESIS``.
 
-    Runs after the stability guards. Only the label is held: the probabilities
-    stay as the panel (or a guard) set them. Mutates *consensus* in place and
-    returns a note, or None when the rating was left alone. Same-party
-    (candidate-level) races are skipped, like the guards.
+    Runs after the stability guards and holds only the label. Mutates *consensus* and returns a note, or None.
     """
     if not isinstance(baseline_forecast, dict) or consensus.get("candidate_probabilities"):
         return None
@@ -811,8 +708,7 @@ def _hold_consensus(
 ) -> str:
     """Write the *capped* probabilities into *consensus* and return the resulting rating.
 
-    The margin may fall at most ``STABILITY_MAX_MARGIN_SHIFT`` below the
-    baseline's and, with *margin_ceiling*, rise at most that much above it.
+    The margin moves at most ``STABILITY_MAX_MARGIN_SHIFT`` down, and with *margin_ceiling* at most that much up.
     """
     leader = leading_party(capped)
     rating = rating_for(capped)
@@ -922,10 +818,8 @@ async def _write_forecast(
     writer_models: Sequence[str],
     phase_suffix: str = "",
 ) -> Optional[str]:
-    """Run the writer, falling back through *writer_models*. Returns the model that wrote, or None.
-
-    *phase_suffix* separates a revision's tokens and cost from the first draft's
-    in the run's phase breakdown, so how often the repair runs is visible.
+    """Run the writer, falling back through *writer_models*; return the model that wrote, or None. *phase_suffix*
+    separates a revision's cost.
     """
     for model in writer_models:
         written: Dict[str, bool] = {}
@@ -1073,16 +967,7 @@ def _plural(count: int, word: str) -> str:
 
 
 def deterministic_forecast_text(forecast: Dict[str, Any], race_json: Dict[str, Any]) -> Dict[str, Any]:
-    """Plain-language forecast prose built only from the published numbers.
-
-    Used in place of the writer's prose when the fact-check still finds a
-    contradiction after a revision. Audit 4 found fifteen races where that
-    happened and the flagged text shipped anyway (California's governor "18
-    points" against a 25-point poll; Kansas's open Democratic seat described as
-    a Republican hold). These sentences can only repeat the rating, the
-    probability, the leader and the poll count, so they cannot contradict the
-    race the way free prose can.
-    """
+    """Forecast prose built only from the published numbers, used when the fact-check still objects after a revision."""
     rating = str(forecast.get("rating") or "")
     label = _rating_label(rating)
     probability = _percent(forecast.get("win_probability"))
@@ -1239,9 +1124,7 @@ async def run_forecast_phase(ctx: PhaseContext) -> None:
         text_unverified = False
         issues = await _check_forecast_text(ctx, _agent_loop)
         if issues:
-            # Exactly one repair: the same writer model, shown its own text and
-            # the objections, then one re-check. A second failure falls back to
-            # the plain numeric summary below.
+            # One repair only: a second failure falls back to the plain numeric summary below.
             log("warning", f"  Forecast check flagged {len(issues)} issue(s); revising once: {issues}")
             revision_prompt = (
                 writer_prompt

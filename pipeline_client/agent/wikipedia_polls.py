@@ -1,11 +1,6 @@
-"""Wikipedia general-election poll tables as reference context for the polling phase.
+"""Recent rows of Wikipedia's general-election poll tables, as reference data for the polling prompt.
 
-LLM web search keeps missing polls that Wikipedia's race pages list (PDF-only
-releases such as Trafalgar's, sponsored polls, ActiVote). This module fetches the
-race page's wikitext, parses the "General election → Polling" head-to-head table
-and renders recent rows for the polling prompt. The rows are reference data only:
-the agent still adds polls through ``add_poll``, so its validation and dedupe apply.
-Every failure is a silent no-op.
+The agent still adds polls through ``add_poll``. Every failure is a silent no-op.
 """
 
 from __future__ import annotations
@@ -21,6 +16,7 @@ import httpx
 from shared.race_titles import STATE_NAMES
 
 from .context import wrap_untrusted
+from .roster import NAME_SUFFIXES
 from .web_tools import _WIKIMEDIA_API_UA, ssrf_request_hook
 
 logger = logging.getLogger("pipeline")
@@ -48,11 +44,7 @@ def _today() -> date:
 
 
 def wikipedia_poll_page_title(race_json: Dict[str, Any], race_id: Optional[str] = None) -> Optional[str]:
-    """Return the Wikipedia race-page title for statewide Senate and governor races.
-
-    House races are not covered: their polls sit in per-district sections of a
-    statewide page whose layout varies too much to parse reliably.
-    """
+    """Return the page title for Senate and governor races. House polls sit in layouts too varied to parse."""
     match = _RACE_ID_RE.match(str(race_id or race_json.get("id") or "").strip().lower())
     if not match:
         return None
@@ -199,7 +191,7 @@ def _percentage(text: str) -> Optional[float]:
 
 
 def _surname(name: str) -> str:
-    tokens = [t for t in re.split(r"[\s.]+", name.lower()) if t and t not in {"jr", "sr", "ii", "iii", "iv"}]
+    tokens = [t for t in re.split(r"[\s.]+", name.lower()) if t and t not in NAME_SUFFIXES]
     return tokens[-1] if tokens else ""
 
 
@@ -286,11 +278,7 @@ _POPULATION_PREFERENCE = {"LV": 0, "RV": 1, "V": 2, "A": 3}
 
 
 def _dedupe_population_variants(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Keep one row per survey: Wikipedia lists a poll's LV and RV toplines as separate rows.
-
-    Rows are one survey when the pollster matches, the end date matches, and the start dates are
-    within a day. The likely-voter row wins, then registered voters, then adults, then unlabeled.
-    """
+    """Keep one row per survey, preferring likely voters, then registered voters, adults and unlabeled."""
     kept: List[Dict[str, Any]] = []
     for row in rows:
         rank = _POPULATION_PREFERENCE.get(row.get("population") or "", len(_POPULATION_PREFERENCE))
@@ -356,9 +344,8 @@ def _row_record(
         None,
     )
     pollster = _clean(_EFN_RE.sub("", raw_source))
-    # Wikipedia's "(R)"/"(D)" suffix marks a pollster or sponsor tied to a party. It comes off the
-    # name but is kept as a note, so a partisan poll is never passed on as a neutral one. A team
-    # marked by both parties, e.g. "Beacon Research (D)/Shaw & Co. (R)", is bipartisan, not partisan.
+    # The party suffix comes off the name but stays as a note, so a partisan poll is never passed on as neutral. A
+    # team marked by both parties is bipartisan.
     lean = sorted(set(re.findall(r"\((R|D|I|L|G)\)", pollster)))
     if {"D", "R"} <= set(lean):
         notes.append("Wikipedia marks this as a bipartisan pollster team")

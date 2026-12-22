@@ -80,7 +80,19 @@ def test_timeout_fails_closed(monkeypatch):
     assert verdict.unavailable is True
 
 
-@pytest.mark.parametrize("content", ["", "I think probably yes", "{malformed", "{}", '{"reason": "no verdict field"}'])
+@pytest.mark.parametrize(
+    "content",
+    [
+        "",
+        "I think probably yes",
+        "{malformed",
+        "{}",
+        '{"reason": "no verdict field"}',
+        '{"supports": "partially"}',
+        '{"supports": 1}',
+        '{"supports": null}',
+    ],
+)
 def test_unparseable_reply_fails_closed(monkeypatch, content):
     async def _reply_with(*args, **kwargs):
         return _reply(content)
@@ -109,6 +121,8 @@ def test_unknown_claim_fails_closed():
         ('{"supports": false, "reason": "wrong district"}', False),
         ('```json\n{"supports": true, "reason": "ok"}\n```', True),
         ('Here is my verdict: {"supports": false, "reason": "blocked page"} — done.', False),
+        ('{"supports": "false", "reason": "quoted boolean"}', False),
+        ('{"supports": "True", "reason": "quoted boolean"}', True),
     ],
 )
 def test_parses_verdict_shapes(monkeypatch, content, expected):

@@ -93,12 +93,12 @@ def test_duplicate_sources_are_omitted_after_first_fetch():
     assert context.deduplicated_results == 1
 
 
-def test_relevant_excerpt_and_url_survive_truncation():
+def test_leading_text_and_url_survive_truncation():
     context = AgentContext(
         _budget(max_single_tool_result_tokens=100),
         task_text="Jane Doe healthcare",
     )
-    raw = ("generic material " * 500) + "\n\nJane Doe healthcare plan is documented here."
+    raw = "Jane Doe healthcare plan is documented here.\n\n" + ("generic material " * 500)
 
     result = context.prepare_tool_result("fetch_page", raw, source_url="https://example.com/health")
     prepared = context.prepare_messages(

@@ -26,10 +26,7 @@ _ELECTION_RESULT_URL_MARKERS = (
     "/results-",
     "/returns/",
 )
-# A straw poll is a self-selected tally, not a sample. The Iowa State Fair's
-# corn-kernel poll was stored for IA-02 and IA-03 as "Iowa Secretary of State"
-# at 70-30, dragging both forecasts, and a run goal forbidding straw polls did
-# not keep it out.
+# A straw poll is a self-selected tally, not a sample.
 _STRAW_POLL_MARKERS = ("straw poll", "straw-poll", "straw_poll", "strawpoll")
 
 
@@ -59,12 +56,7 @@ def polling_semantic_problem(poll: Any, polling_note: Any = None) -> Optional[st
     return None
 
 
-# --- Same-survey normalization -------------------------------------------------
-#
-# A pollster that releases both a likely-voter and a registered-voter topline for one
-# survey was stored twice in me-senate-2026, the second as "Beacon Research/Shaw & Co.
-# Research (for Fox News) (D), (R) - registered voters". PollEntry has no population
-# field, so the label is read off the name, used to pick one row per survey, and dropped.
+# PollEntry has no population field: read the label off the pollster name, use it to pick one row per survey, drop it.
 
 _POPULATION_CODES = {
     "likely voters": "LV",
@@ -77,9 +69,8 @@ _POPULATION_CODES = {
     "adults": "A",
     "a": "A",
 }
-# An unlabeled entry ranks just behind an explicit likely-voter one: the agent tags only the
-# secondary variant (the me-senate-2026 LV row was stored bare beside "- registered voters"),
-# and a stored entry has already lost its label, so it must not lose to a later RV re-add.
+# An unlabeled entry ranks just behind likely voters: agents tag only the secondary variant, and a stored entry has
+# already lost its label.
 _POPULATION_RANK = {"LV": 0, "RV": 2, "A": 3}
 _UNKNOWN_POPULATION_RANK = 1
 _POP_WORDS = r"likely\s+voters?|registered\s+voters?|all\s+adults|adults"
@@ -169,14 +160,7 @@ def dedupe_same_survey_polls(polls: List[Dict[str, Any]]) -> Tuple[List[Dict[str
     return kept, removed
 
 
-# --- Baseline poll guard -------------------------------------------------------
-#
-# A polling refresh dropped distinct surveys that were already stored: ks-senate-2026 lost
-# InsiderAdvantage 2026-10-10 beside its 2026-10-14 release (and earlier NYT/Siena
-# 2026-09-30), and ne-governor-2026 lost NPA Polling 2026-10-05 beside its 2026-10-18
-# release. remove_poll offered "superseded by newer poll" as an example reason, and a
-# pollster-only call removed every survey by that pollster. A newer poll does not void an
-# older one (the forecast weights recency itself), so every distinct valid survey stays.
+# A newer poll does not void an older one (the forecast weights recency), so every distinct valid survey stays stored.
 
 # Comparatives ("newer", "latest", "older") only count when they describe another
 # poll, so "the latest topline in this entry is malformed" is not a recency claim.
@@ -191,11 +175,7 @@ NEAR_DATE_DUPLICATE_DAYS = 3
 
 
 def is_recency_removal_reason(reason: Any) -> bool:
-    """True when a removal reason only says the poll is older than another one.
-
-    A duplicate claim ("duplicate of the newer release") is not a recency claim:
-    remove_poll verifies it against the stored polls instead of refusing it.
-    """
+    """True when a removal reason only says the poll is older than another one, not that it is a duplicate."""
     text = str(reason or "")
     if is_duplicate_removal_reason(text):
         return False
@@ -275,17 +255,8 @@ def _pollsters_compatible(left: Dict[str, Any], right: Dict[str, Any]) -> bool:
 def is_same_poll(left: Any, right: Any) -> bool:
     """Whether two entries record one survey, allowing a relabeled pollster.
 
-    Same survey: normalized pollster + end date (``same_survey_key``); or, within
-    ``NEAR_DATE_DUPLICATE_DAYS``, one source URL or the identical topline and sample size
-    that ``_sanitize_polling`` already collapses (a sponsor relabel, or release date vs
-    field end date).
-
-    A shared source URL only identifies a survey when it is a single-poll page from
-    compatible pollsters: Wikipedia and aggregator tables list many distinct polls under
-    one URL, and counting those as one survey let a refresh drop baseline polls.
-
-    Also the same survey: a differently spelled label for the same firm with the exact
-    topline within ``RELABELED_SURVEY_DAYS`` (``is_relabeled_same_survey``).
+    A shared source URL counts only for a single-poll page from compatible pollsters: Wikipedia and aggregator tables
+    list many distinct polls under one URL.
     """
     if not isinstance(left, dict) or not isinstance(right, dict):
         return False
@@ -313,17 +284,31 @@ def is_same_poll(left: Any, right: Any) -> bool:
     )
 
 
-# --- Relabeled same-survey duplicates -------------------------------------------
-#
-# ia-senate-2026 stored each survey twice after one polling phase: one copy dated at the
-# field end, one at the release (4-8 days later), under a differently spelled pollster:
-# "Marist University" 10-11 vs "Marist Poll" 10-15, "NPA Polling" 10-12 vs "National
-# Public Affairs" 10-20, "GS Strategy Group/New River Strategies (for The Cook Political
-# Report)" 10-13 vs "New River / GSG" 10-21. Each pair carried the identical topline.
-#
-# The rule is deliberately narrow. An identical topline alone never merges unrelated firms
-# beyond the near-date window above, and one identically labeled pollster on two dates
-# stays two waves (ks-senate-2026 InsiderAdvantage 10-10 and 10-14 repeated a topline).
+_SPONSOR_RE = re.compile(r"\b(?:DCCC|DSCC|NRCC|NRSC|committee|campaign)\b", re.IGNORECASE)
+
+
+def is_sponsor_label(text: Any) -> bool:
+    """True when a pollster label or note names a party committee or campaign instead of a pollster."""
+    return bool(_SPONSOR_RE.search(str(text or "")))
+
+
+def is_near_date_duplicate(left: Dict[str, Any], right: Dict[str, Any]) -> bool:
+    """One published topline stored twice within three days. Numberless entries share no topline."""
+    if (
+        not left.get("matchups")
+        or left.get("matchups") != right.get("matchups")
+        or left.get("sample_size") != right.get("sample_size")
+    ):
+        return False
+    try:
+        dates = [datetime.fromisoformat(str(poll.get("date"))).date() for poll in (left, right)]
+    except ValueError:
+        return False
+    return abs((dates[0] - dates[1]).days) <= 3
+
+
+# One survey is often stored twice: by field end date and by release date, under differently spelled pollsters. An
+# identical topline alone never merges unrelated firms, and one label on two dates stays two waves.
 RELABELED_SURVEY_DAYS = 14
 
 # Words that say what kind of organization a pollster is, not which one.
@@ -362,11 +347,7 @@ def _significant_tokens(segments: List[List[str]]) -> set:
 
 
 def _is_acronym_of(token: str, words: List[str]) -> bool:
-    """True when ``token`` spells a run of 2+ consecutive words by their leading letters.
-
-    "npa" is National Public Affairs; "gsg" is GS Strategy Group (a word may give more
-    than its first letter, as "GS" does).
-    """
+    """True when ``token`` abbreviates 2+ consecutive words: "npa" is National Public Affairs, "gsg" is GS Strategy Group."""
     if not 2 <= len(token) <= 6 or len(words) < 2:
         return False
 
@@ -387,12 +368,7 @@ def _is_acronym_of(token: str, words: List[str]) -> bool:
 
 
 def pollster_identities_compatible(left: Any, right: Any) -> bool:
-    """Whether two poll entries' pollster labels plausibly name the same firm.
-
-    Compatible when the compacted names are equal or one contains the other, when they
-    share a distinctive word ("Marist University" / "Marist Poll"), or when a word of one
-    is an acronym of a firm named in the other ("NPA Polling" / "National Public Affairs").
-    """
+    """Whether two labels plausibly name one firm: equal or contained names, a shared distinctive word, or an acronym."""
     if not isinstance(left, dict) or not isinstance(right, dict):
         return False
     left_label, right_label = _pollster_label(left), _pollster_label(right)
@@ -415,11 +391,7 @@ def pollster_identities_compatible(left: Any, right: Any) -> bool:
 def is_relabeled_same_survey(left: Any, right: Any) -> bool:
     """One survey stored twice: field end date vs release date, pollster spelled differently.
 
-    Requires all of: the identical candidate -> percentage map in every matchup (order
-    independent, exact numbers); dates within ``RELABELED_SURVEY_DAYS``; equal sample
-    sizes, or one missing; and compatible pollster identities
-    (``pollster_identities_compatible``) that are not one identical label, because one
-    label on two dates is two waves of a tracking poll.
+    Two identical labels never match here, because one label on two dates is two waves of a tracking poll.
     """
     if not isinstance(left, dict) or not isinstance(right, dict):
         return False
@@ -454,13 +426,7 @@ def _richer_first(left: Dict[str, Any], right: Dict[str, Any]) -> Tuple[Dict[str
 
 
 def merge_relabeled_survey(left: Dict[str, Any], right: Dict[str, Any]) -> Dict[str, Any]:
-    """One record from two copies of a survey, keeping every known detail.
-
-    The richer copy (sample size, then a primary-source URL over an aggregator or
-    Wikipedia, then any URL) is the base, and fields it lacks come from the other copy.
-    The date is the earlier one, the field end date preceding the release, and the
-    pollster label is that copy's.
-    """
+    """Merge two copies: the richer one is the base, with the earlier date (field end) and that copy's pollster label."""
     base, other = _richer_first(left, right)
     merged = copy.deepcopy(base)
     for key, value in other.items():
@@ -477,11 +443,7 @@ def merge_relabeled_survey(left: Dict[str, Any], right: Dict[str, Any]) -> Dict[
 
 
 def merge_relabeled_survey_polls(polls: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[str]]:
-    """Collapse relabeled copies of one survey (``is_relabeled_same_survey``) into one entry.
-
-    Returns the kept polls, in their original order, and "pollster (date)" labels of the
-    copies merged away.
-    """
+    """Collapse relabeled copies of one survey; also return "pollster (date)" labels of the copies merged away."""
     kept: List[Any] = []
     removed: List[str] = []
     for poll in polls:
@@ -528,13 +490,9 @@ def restore_dropped_baseline_polls(
     removals: Optional[List[Dict[str, Any]]] = None,
     log: Any = None,
 ) -> List[str]:
-    """Put back any baseline poll an agent phase lost without a validity reason.
+    """Put back any baseline poll an agent phase lost without a validity reason, and return the labels restored.
 
-    A baseline poll is satisfied when an entry recording the same survey (``is_same_poll``)
-    is still stored, so a relabel ("Trafalgar Group" -> "Trafalgar Group (R)") is not
-    duplicated. Otherwise it is restored unless it is now invalid (non-poll entry, or no
-    matchup left on the current roster) or remove_poll recorded a validity reason for it
-    (``removals`` entries with ``validity: True``). Returns the "pollster (date)" labels restored.
+    A poll stays out if it is now invalid, or ``removals`` records a removal with ``validity: True``.
     """
     if not isinstance(baseline_polls, list) or not baseline_polls:
         return []

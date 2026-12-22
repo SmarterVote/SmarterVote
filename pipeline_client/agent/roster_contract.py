@@ -1,23 +1,7 @@
 """Single source of truth for the roster-evidence contract.
 
-The rules about what evidence may add a candidate to a roster, and what evidence
-proves a roster is *complete*, were previously written down twice: as prose in
-``prompts.ROSTER_SYNC_USER`` for the model to read, and as predicates in
-``handlers`` to enforce. Nothing kept the two in sync, so they drifted — the
-prompt would tell a model that a Ballotpedia race page was acceptable
-completeness evidence while the handler rejected it, and the model would burn
-its entire iteration budget unable to reconcile the instruction with the error.
-
-Both now derive from the definitions here: ``handlers`` imports the data and
-validates against it, and ``prompts`` embeds :func:`render_membership_rules` and
-:func:`render_completeness_rules` rather than restating them. Changing a rule in
-one place is no longer possible.
-
-This module is deliberately free of judgment calls. It encodes *structural*
-facts about a source object — its class, whether its content was retrieved or
-merely snippeted, how many independent domains back it. Whether the retrieved
-text actually says what it is claimed to say is reading comprehension and is
-adjudicated elsewhere.
+``handlers`` validates against these definitions and ``prompts`` renders them. Structural facts only: whether the text
+says what is claimed is for the adjudicator.
 """
 
 from __future__ import annotations
@@ -45,9 +29,7 @@ QUALIFYING_SOURCE_CLASSES: FrozenSet[str] = SOURCE_CLASSES - {"other"}
 #: Classes whose authority waives the tier-3 two-domain corroboration rule.
 AUTHORITATIVE_SOURCE_CLASSES: FrozenSet[str] = frozenset({"official", "fec"})
 
-#: Free-form labels models emit for roster evidence, mapped onto the classes
-#: above. Mirrors ``source_types.SOURCE_TYPE_ALIASES``, which exists for the same
-#: reason: models reliably invent plausible synonyms for enum values.
+#: Free-form labels models emit for roster evidence, mapped onto the classes above.
 SOURCE_CLASS_ALIASES: Dict[str, str] = {
     "article": "news",
     "ballot": "official",
@@ -81,22 +63,11 @@ SOURCE_CLASS_ALIASES: Dict[str, str] = {
     "wikipedia": "ballotpedia",
 }
 
-#: Election-stage values ``set_race_identity`` and ``update_race_field`` accept.
-#: Derived from the canonical enum rather than restated: a stage added for a
-#: state whose rules need one (say a Louisiana-style all-party primary) must
-#: reach the validator, the tool schema and the prompt together, or the model is
-#: offered a stage the tool rejects — or worse, the tool accepts one the model is
-#: never told exists.
+#: Election stages for the validator, the tool schema and the prompt, derived from the canonical enum.
 CONTEST_STAGES: FrozenSet[str] = frozenset(stage.value for stage in ContestStage)
 
-#: Ordered forms of the contract sets, for JSON-schema ``enum`` lists.
-#:
-#: A tool schema is a promise to the model about what it may send. Offering a
-#: value the handler rejects costs a whole iteration: the model picks it because
-#: the schema said it could, the call fails, and it has to guess what to try
-#: instead. ``other`` is the trap — it reads like a reasonable choice for an
-#: unclassifiable source, and it is the one class that can never carry roster
-#: evidence. Schemas take the qualifying set, not every class.
+#: Ordered forms for JSON-schema ``enum`` lists. Only qualifying classes: a schema must not offer what the handler
+#: rejects.
 QUALIFYING_SOURCE_CLASS_VALUES: list[str] = sorted(QUALIFYING_SOURCE_CLASSES)
 
 
@@ -109,10 +80,7 @@ QUALIFYING_SOURCE_CLASS_VALUES: list[str] = sorted(QUALIFYING_SOURCE_CLASSES)
 class EvidenceTier:
     """One grade of roster evidence.
 
-    ``retrieval_status`` distinguishes a page whose content the agent actually
-    fetched from a search-result snippet it merely saw. That distinction is
-    provenance, not a model claim — the agent loop injects its real fetch trace
-    into editing calls, so a fabricated citation cannot self-report as retrieved.
+    ``retrieval_status`` is provenance from the real fetch trace, not a claim by the model.
     """
 
     tier: int
@@ -149,23 +117,17 @@ MEMBERSHIP_TIERS: tuple[EvidenceTier, ...] = (
     ),
 )
 
-#: Every ``retrieval_status`` the tiers recognize, in tier order, for schema
-#: ``enum`` lists. Taken from the tiers themselves so a new provenance value
-#: cannot be graded by the contract while remaining unofferable to the model.
+#: Every ``retrieval_status`` the tiers recognize, in tier order, for schema ``enum`` lists.
 RETRIEVAL_STATUS_VALUES: list[str] = list(dict.fromkeys(tier.retrieval_status for tier in MEMBERSHIP_TIERS))
 
 #: Tiers that prove a roster listing is *complete*. A snippet cannot: partial
 #: text from a list page is indistinguishable from a truncated one.
 COMPLETENESS_TIERS: FrozenSet[int] = frozenset({1, 2})
 
-#: Classes that may carry completeness evidence. Ballotpedia belongs here
-#: because its per-race election pages publish the full qualified field, and
-#: RaceJSON treats ``ballotpedia_url`` as the canonical roster pointer.
+#: Classes that may carry completeness evidence. Ballotpedia's race pages publish the full qualified field.
 COMPLETENESS_SOURCE_CLASSES: FrozenSet[str] = frozenset({"official", "news", "ballotpedia"})
 
-#: Classes that can enumerate a field of candidates, and so can support an
-#: argument from a candidate's *absence* from a listing. A campaign site is
-#: excluded: it speaks for one candidate and never enumerates opponents.
+#: Classes whose silence about a candidate means something. A campaign site never lists its opponents.
 ROSTER_LISTING_SOURCE_CLASSES: FrozenSet[str] = QUALIFYING_SOURCE_CLASSES - {"campaign"}
 
 #: Minimum distinct domains behind a candidate addition backed only by tier-3
@@ -185,11 +147,8 @@ def tier_for(tier: Any) -> EvidenceTier | None:
 
 
 def tier_rejection_reason(source: Dict[str, Any]) -> str | None:
-    """Return why a source's tier/retrieval grade is invalid, or None if valid.
-
-    Structural only: this checks that the claimed grade is internally consistent
-    with the source's class and retrieval status. It says nothing about whether
-    the evidence text supports the claim being made.
+    """Return why a source's tier, class and retrieval status are inconsistent, or None. Says nothing about the
+    evidence text.
     """
     tier = source.get("evidence_tier")
     status = source.get("retrieval_status")
@@ -202,12 +161,7 @@ def tier_rejection_reason(source: Dict[str, Any]) -> str | None:
 
 
 def lacks_tier3_corroboration(sources: Iterable[Dict[str, Any]]) -> bool:
-    """True when an addition rests only on uncorroborated non-authoritative snippets.
-
-    An addition backed entirely by tier-3 snippets needs either an authoritative
-    source or two independent domains. Attaching evidence to a candidate already
-    on the roster is a different operation and does not need this.
-    """
+    """True when an addition rests on snippets from fewer than two independent domains and no authoritative source."""
     qualifying = list(sources)
     if not qualifying or not all(source.get("evidence_tier") == 3 for source in qualifying):
         return False
@@ -218,21 +172,10 @@ def lacks_tier3_corroboration(sources: Iterable[Dict[str, Any]]) -> bool:
 
 
 def classify_source_class(raw_type: Any, *, title: str | None, url: str | None, host: str) -> str:
-    """Map a free-form roster source label onto a known source class.
-
-    Host evidence is checked first, then the model's label via the recognized set
-    and :data:`SOURCE_CLASS_ALIASES`. Classification never depends on the label
-    being well-formed: a plausible synonym such as ``"web"`` or
-    ``"election_authority"`` used to be parked in ``"other"``, which can never
-    satisfy the contract, so valid Ballotpedia and official sources were rejected
-    on a spelling technicality.
-    """
+    """Map a source onto a known class: host evidence first, then the label and :data:`SOURCE_CLASS_ALIASES`."""
     title_and_url = f"{title or ''} {url or ''}".casefold()
 
-    # Host evidence outranks the model's label. The authoritative classes waive
-    # the tier-3 corroboration rule, so they must be earned by the host (or a
-    # party qualified-candidate list title) rather than self-declared —
-    # otherwise any page could be relabelled to bypass that guard.
+    # Authoritative classes waive corroboration, so the host (or a party list title) must earn them, not the label.
     host_class: str | None = None
     if host == "ballotpedia.org" or host.endswith(".ballotpedia.org"):
         host_class = "ballotpedia"
@@ -326,11 +269,7 @@ page cannot be distinguished from a truncated one.
 - When nothing else lists the full field, fetch the Ballotpedia race page."""
 
 
-#: What counts as a candidate genuinely leaving the race. Stated once because it
-#: is asserted in three places — the prompt that instructs the model, the error
-#: the tool returns when it refuses, and the question the adjudicator is asked.
-#: Three hand-written copies is how the prompt and the handler drifted apart in
-#: the first place.
+#: What counts as leaving the race, for the prompt, the tool's refusal and the adjudicator's question.
 REMOVAL_GROUNDS: tuple[str, ...] = (
     "withdrew or dropped out",
     "was disqualified",

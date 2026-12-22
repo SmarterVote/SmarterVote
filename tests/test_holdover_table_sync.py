@@ -81,13 +81,11 @@ def _ts_abbr_to_state() -> dict[str, str]:
 
 
 def _all_state_tables() -> dict[str, dict[str, str]]:
-    from pipeline_client.agent.ballotpedia import _STATE_NAMES
     from smartervote_mcp.server import _US_STATES
 
     tables = {
         "shared.forecast_summary.ABBR_TO_STATE": ABBR_TO_STATE,
         "shared.us_states.STATE_NAMES": STATE_NAMES,
-        "ballotpedia._STATE_NAMES": _STATE_NAMES,
         "smartervote_mcp.server._US_STATES": _US_STATES,
         "web/.../states.ts STATE_NAMES_BY_CODE": _ts_abbr_to_state(),
     }
@@ -123,7 +121,6 @@ def test_only_the_lookup_tables_carry_dc():
     """DC has no voting seat, so it must never reach chamber maths, but it does have races in the catalog."""
     tables = _all_state_tables()
     assert "dc" in tables["shared.us_states.STATE_NAMES"]
-    assert "dc" in tables["ballotpedia._STATE_NAMES"]
     assert "dc" in tables["smartervote_mcp.server._US_STATES"]
     assert "dc" in tables["web/.../states.ts STATE_NAMES_BY_CODE"]
     assert "dc" not in tables["shared.forecast_summary.ABBR_TO_STATE"]
