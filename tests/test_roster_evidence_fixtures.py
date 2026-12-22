@@ -23,6 +23,7 @@ def _all_cases():
             yield pytest.param(case, id=f"{path.stem}-{case['name'].replace(' ', '_')[:48]}")
 
 
+@pytest.mark.real_adjudication_gate
 @pytest.mark.parametrize("case", list(_all_cases()))
 def test_recorded_roster_evidence_case(case):
     accepted, detail = _run_case(case)

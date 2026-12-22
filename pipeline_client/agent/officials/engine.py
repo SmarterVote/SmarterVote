@@ -35,9 +35,12 @@ from shared.text_quality import NO_POSITION_MARKER, clean_pipeline_language, is_
 from ..cost import _cost_ctx
 from ..errors import PermanentProviderError
 from ..evidence import merge_source_lists
-from ..handlers import _make_editing_handlers, _normalize_observed_sources
+from ..handlers import _make_editing_handlers
+from ..handlers.sources import _normalize_observed_sources
 from ..llm import _agent_loop
-from ..review import REVIEW_MAX_FLAGS, _run_single_review, check_profile_links, compute_validation_grade, review_quorum
+from ..review import REVIEW_MAX_FLAGS, review_quorum, run_single_review
+from ..review_grading import compute_validation_grade
+from ..review_links import check_profile_links
 from ..run_budget import RunBudgetExceeded
 from ..source_types import normalize_source_type
 from ..spend_guard import SpendGuard
@@ -544,7 +547,7 @@ class _Run:
         failures: List[Dict[str, Any]] = []
         outcomes = await asyncio.gather(
             *(
-                _run_single_review(
+                run_single_review(
                     self.lookup_id,
                     "",
                     provider=seat,

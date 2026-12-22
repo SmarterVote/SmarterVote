@@ -1,9 +1,10 @@
 """Token cost accounting for the agent pipeline."""
 
+import copy
 import logging
 import os
 import re
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from typing import Any, Dict, Optional
 
 from shared.pipeline_config import PipelineRuntimeConfig
@@ -316,3 +317,89 @@ def search_provider_exhausted(provider: str) -> bool:
     if acc is None:
         return False
     return provider in (acc.get("exhausted_search_providers") or set())
+
+
+#: Counters a continuation carries over from the segment before it, and that every run reports.
+_REPORTED_COUNTERS = (
+    "search_budget_blocked",
+    "token_budget_nudges",
+    "page_fetches",
+    "fetched_chars",
+    "page_budget_blocked",
+    "context_requests",
+    "max_estimated_context_tokens",
+    "max_context_window_tokens",
+    "context_deduplicated_results",
+    "context_compacted_results",
+    "context_truncated_results",
+    "context_dropped_tool_turns",
+    "retry_rate_limits",
+    "retry_provider_failures",
+    "retry_deadline_exits",
+)
+_CARRIED_COUNTERS = (
+    "prompt_tokens",
+    "completion_tokens",
+    "priced_calls",
+    "unpriced_calls",
+    "serper_calls",
+    "searlo_calls",
+    *_REPORTED_COUNTERS,
+)
+_REPORTED_LIMITS = (
+    "max_search_calls",
+    "max_total_tokens",
+    "max_unit_search_calls",
+    "max_unit_tokens",
+    "max_page_fetches",
+    "max_fetched_chars",
+)
+
+
+def start_run_costs(prior: Optional[Dict[str, Any]]) -> tuple[Dict[str, Any], Token]:
+    """Open this run's accumulator, continuing from the *prior* segment's metrics."""
+    prior = prior or {}
+    acc: Dict[str, Any] = {key: int(prior.get(key, 0) or 0) for key in _CARRIED_COUNTERS}
+    acc["provider_cost_usd"] = float(prior.get("provider_cost_usd", 0.0) or 0.0)
+    acc["prior_duration_s"] = float(prior.get("duration_s", 0.0) or 0.0)
+    for key in ("model_breakdown", "phase_breakdown", "unit_budget"):
+        acc[key] = copy.deepcopy(prior.get(key) or {})
+    return acc, _cost_ctx.set(acc)
+
+
+def run_metrics(acc: Dict[str, Any], *, model: str, profile: str, elapsed: float) -> Dict[str, Any]:
+    """The ``agent_metrics`` of a finished run: provider-billed cost when every call was priced, else an estimate."""
+    prompt_tokens, completion_tokens = acc["prompt_tokens"], acc["completion_tokens"]
+    # Without a breakdown (a prior segment that recorded none), price every token at the primary model.
+    breakdown = acc["model_breakdown"]
+    by_model = breakdown or {model: {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens}}
+    estimated_llm_cost = sum(
+        estimate_cost(name, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0))
+        for name, usage in by_model.items()
+    )
+    search_cost = search_cost_usd(acc["serper_calls"], acc["searlo_calls"])
+    is_billed = acc["priced_calls"] > 0 and acc["unpriced_calls"] == 0
+    llm_cost = acc["provider_cost_usd"]
+    config = PipelineRuntimeConfig.from_env()
+    return {
+        "model": model,
+        "model_profile": profile,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": prompt_tokens + completion_tokens,
+        "llm_cost_usd": llm_cost if is_billed else None,
+        "search_cost_usd": search_cost,
+        "cost_usd": llm_cost + search_cost if is_billed else None,
+        "cost_source": "provider" if is_billed else "estimated",
+        "estimated_usd": round(estimated_llm_cost + search_cost, 6),
+        "model_breakdown": breakdown,
+        "phase_breakdown": acc["phase_breakdown"],
+        "duration_s": round(acc["prior_duration_s"] + elapsed, 1),
+        "segment_duration_s": round(elapsed, 1),
+        "serper_calls": acc["serper_calls"],
+        "searlo_calls": acc["searlo_calls"],
+        "search_calls": acc["serper_calls"] + acc["searlo_calls"],
+        "max_context_utilization": round(acc["max_estimated_context_tokens"] / max(acc["max_context_window_tokens"], 1), 4),
+        **{key: getattr(config, key) for key in _REPORTED_LIMITS},
+        **{key: acc[key] for key in _REPORTED_COUNTERS},
+    }

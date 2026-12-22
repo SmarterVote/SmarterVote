@@ -27,7 +27,6 @@ class PermanentProviderError(ProviderError):
 # Matched by name because two of these are defined in the backend, which imports the agent.
 _CONTROL_FLOW_EXCEPTION_NAMES = {
     "AgentCancelled",
-    "HandoffFailed",
     "HandoffTriggered",
     "PipelineWorkRemaining",
     "RunBudgetExceeded",

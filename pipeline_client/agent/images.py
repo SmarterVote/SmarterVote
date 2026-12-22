@@ -24,7 +24,7 @@ from .image_denylist import image_key, is_denied_image
 from .image_vision import inspect_candidate_photo
 from .run_budget import RunBudget
 from .utils import make_logger
-from .web_tools import _WIKIMEDIA_API_UA, MAX_PAGE_BYTES, _get_validated, _serper_image_search, ssrf_request_hook
+from .web_tools import _BROWSER_UA, _WIKIMEDIA_API_UA, MAX_PAGE_BYTES, _get_validated, _serper_image_search, ssrf_request_hook
 from .wikimedia_hosts import is_wikimedia_file_host
 
 logger = logging.getLogger("pipeline")
@@ -33,7 +33,6 @@ _SSRF_HOOKS = {"request": [ssrf_request_hook]}
 
 _IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif")
 
-_BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 _COMMONS_FILE_PAGE = "commons.wikimedia.org/wiki/File:"
 
 

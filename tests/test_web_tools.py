@@ -7,14 +7,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
-from pipeline_client.agent.agent import (
+from pipeline_client.agent.web_tools import (
+    SearchProviderUnavailable,
     _fetch_page,
     _is_unusable_page_text,
     _page_fetch_log_hint,
     _serper_image_search,
     _serper_search,
 )
-from pipeline_client.agent.web_tools import SearchProviderUnavailable
 
 
 @pytest.fixture(autouse=True)
@@ -103,6 +103,33 @@ async def test_serper_search_uses_cache():
 
     assert results == [{"title": "Cached", "snippet": "...", "url": "https://cached.com"}]
     mock_cache.get.assert_called_once_with("test query", "my-race")
+
+
+@pytest.mark.asyncio
+async def test_web_and_image_searches_do_not_share_cache_entries(tmp_path):
+    from pipeline_client.agent.search_cache import SearchCache
+
+    web = _searlo_ok("Race guide")
+    images = httpx.Response(
+        200,
+        json={"images": [{"title": "Portrait", "imageUrl": "https://example.com/p.jpg", "sourceUrl": "https://example.com"}]},
+        request=httpx.Request("GET", _SEARLO_IMAGES),
+    )
+    client = _search_client(web, images)
+    cache = SearchCache(cache_dir=str(tmp_path))
+
+    with (
+        patch.dict(os.environ, {"SEARLO_API_KEY": "k"}),
+        patch("pipeline_client.agent.web_tools._get_search_cache", return_value=cache),
+        patch("pipeline_client.agent.web_tools._get_search_client", return_value=client),
+    ):
+        for _ in range(2):
+            pages = await _serper_search("Jane Roe", race_id="az-senate-2026")
+            photos = await _serper_image_search("Jane Roe", race_id="az-senate-2026")
+            assert pages[0]["snippet"] == "Evidence"
+            assert photos[0]["imageUrl"] == "https://example.com/p.jpg"
+
+    assert client.get.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -809,7 +836,7 @@ def test_total_proxy_failure_is_logged_once(monkeypatch, caplog):
     outage_warnings = [record for record in caplog.records if "has failed all" in record.getMessage()]
     assert len(outage_warnings) == 1
     assert "JINA_API_KEY" in outage_warnings[0].getMessage()
-    assert web_tools.proxy_health_snapshot() == {"attempts": 8, "failures": 8}
+    assert (web_tools._proxy_attempts, web_tools._proxy_failures) == (8, 8)
 
 
 def test_proxy_success_prevents_outage_warning(monkeypatch, caplog):

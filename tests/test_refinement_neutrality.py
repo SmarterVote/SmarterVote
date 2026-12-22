@@ -3,9 +3,9 @@
 import pytest
 
 import pipeline_client.agent.phases as phases
-from pipeline_client.agent.agent import _build_run_audit
 from pipeline_client.agent.phases.context import PhaseContext
 from pipeline_client.agent.phases.refinement import run_refinement_phase
+from pipeline_client.agent.run_audit import build_run_audit
 
 GUNS = "Firearms & Second Amendment"
 LOADED = "Ken Paxton is an uncompromising defender of the Second Amendment and opposes new gun limits."
@@ -125,13 +125,13 @@ async def test_unfixed_hit_after_one_retry_is_recorded_in_run_audit(monkeypatch)
     field = f"candidates[1].issues.{GUNS}.stance"
     assert race["pipeline_state"]["neutrality_unfixed"] == [field]
 
-    audit = _build_run_audit(None, race)
+    audit = build_run_audit(None, race)
     assert audit["neutrality_unfixed"] == [f'{field}: "uncompromising"']
     assert any("loaded wording" in note for note in audit["publish_attention"])
 
     # Fixed later in the run (e.g. by iteration): the audit no longer reports it.
     race["candidates"][1]["issues"][GUNS]["stance"] = NEUTRAL
-    assert _build_run_audit(None, race)["neutrality_unfixed"] == []
+    assert build_run_audit(None, race)["neutrality_unfixed"] == []
 
 
 @pytest.mark.asyncio

@@ -18,7 +18,8 @@ from typing import Any, Optional
 
 import httpx
 
-from .cost import accumulate
+from .cost import accumulate, enforce_total_token_hard_limit
+from .spend_guard import SpendCapExceeded, active_spend_guard
 from .web_tools import ResponseTooLarge, _get_validated
 
 logger = logging.getLogger("pipeline")
@@ -186,6 +187,10 @@ async def inspect_candidate_photo(
     client: Optional[httpx.AsyncClient] = None,
 ) -> Optional[PhotoVerdict]:
     """Return what the model saw, or ``None`` ("no opinion", not a rejection) if it could not look."""
+    enforce_total_token_hard_limit()
+    if active_spend_guard() is not None:
+        # The guard can price only text, so a dollar-capped run may not send images.
+        raise SpendCapExceeded("an image request cannot be capped")
     owns_client = client is None
     client = client or httpx.AsyncClient()
     try:

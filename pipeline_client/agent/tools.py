@@ -5,6 +5,7 @@ from typing import Dict, List, Optional, Sequence
 from shared.models import ContestStage
 
 from .roster_contract import QUALIFYING_SOURCE_CLASS_VALUES, RETRIEVAL_STATUS_VALUES
+from .web_tools import _PAGE_MAX_CHARS
 
 CONTEST_STAGE_VALUES: List[str] = [stage.value for stage in ContestStage]
 
@@ -102,7 +103,7 @@ FETCH_TOOL = _tool(
     "Fetch the full text content of a web page. Use this when a search result URL looks promising "
     "but you need more detail than the snippet provides — e.g. to read a full article, find an "
     "image URL embedded in a page, or extract specific data from a government site. Returns the "
-    "page's readable text (HTML stripped), truncated to ~8000 characters.",
+    f"page's readable text (HTML stripped), truncated to {_PAGE_MAX_CHARS:,} characters.",
     {"url": _str("The full URL to fetch.")},
     ["url"],
 )

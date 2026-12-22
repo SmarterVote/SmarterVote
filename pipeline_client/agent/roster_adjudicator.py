@@ -318,76 +318,30 @@ async def adjudicate(
     return verdict
 
 
-#: Which tool arguments carry evidence, and what claim each is offered in support of.
-#: ``subject_key`` names the arg holding the candidate the claim is about; when it is
-#: None the claim is about the race as a whole.
-_TOOL_EVIDENCE_SPECS: Dict[str, tuple] = {
-    # (args_key, claim, subject_key, condition_key)
-    "add_candidate": (("roster_sources", Claim.MEMBERSHIP, "name", None),),
-    # This tool's argument is "sources", not "roster_sources".
-    "set_candidate_roster_sources": (("sources", Claim.MEMBERSHIP, "candidate_name", None),),
-    "remove_candidate": (
-        ("sources", Claim.OMISSION, "name", "not_on_roster"),
-        ("sources", Claim.WRONG_CONTEST, "name", "wrong_contest"),
-    ),
-    # The roster is the subject: the model, not a string match, equates "Andrew Harris" with "Andy Harris".
-    "finalize_roster": (("completeness_sources", Claim.COMPLETENESS, "source_candidate_names", None),),
-}
+class VerdictsNeeded(Exception):
+    """Raised by a roster tool whose free checks passed, naming what the adjudicator must judge before it can go on."""
+
+    def __init__(self, claim: str, subject: str, sources: list[Dict[str, Any]]) -> None:
+        super().__init__(f"{claim} verdicts needed for {subject}")
+        self.claim = claim
+        self.subject = subject
+        self.sources = sources
 
 
-async def collect_roster_adjudications(
-    *,
-    tool_name: str,
-    args: Mapping[str, Any],
-    race_id: str,
-    contest_label: str | None = None,
-    run_budget: Any = None,
+async def resolve_verdicts(
+    needed: VerdictsNeeded, *, contest: str, run_budget: Any = None
 ) -> Dict[str, Dict[str, Dict[str, Any]]]:
-    """Resolve every evidence judgment a roster tool call will need.
-
-    Returns ``{claim: {url: verdict_record}}``, empty for tools that carry no evidence. The async loop
-    calls this because the editing handlers are synchronous.
-    """
-    contest = contest_label or race_id
-    specs = _TOOL_EVIDENCE_SPECS.get(tool_name)
-    results: Dict[str, Dict[str, Dict[str, Any]]] = {}
-    if specs:
-        for args_key, claim, subject_key, condition_key in specs:
-            if condition_key and args.get(condition_key) is not True:
-                continue
-            sources = args.get(args_key)
-            if not isinstance(sources, list) or not sources:
-                continue
-            subject_value = args.get(subject_key) if subject_key else None
-            if isinstance(subject_value, list):
-                # finalize_roster's subject is the whole proposed roster.
-                subject = ", ".join(str(name).strip() for name in subject_value if str(name).strip())
-            else:
-                subject = str(subject_value or "")
-            verdicts = await adjudicate_sources(
-                claim=claim,
-                subject=subject,
-                contest=contest,
-                sources=[source for source in sources if isinstance(source, dict)],
-                run_budget=run_budget,
-            )
-            if verdicts:
-                results[claim] = verdicts
-
-    # An ordinary withdrawal is judged on its reason text, not its sources.
-    if tool_name == "remove_candidate" and args.get("not_on_roster") is not True and args.get("wrong_contest") is not True:
-        reason = str(args.get("reason") or "").strip()
-        if reason:
-            verdict = await adjudicate(
-                claim=Claim.WITHDRAWAL,
-                subject=str(args.get("name") or ""),
-                contest=contest,
-                source={"evidence": reason},
-                run_budget=run_budget,
-            )
-            results[Claim.WITHDRAWAL] = {"": verdict.to_record()}
-
-    return results
+    """Judge what a roster tool asked for, as ``{claim: {url: verdict_record}}``."""
+    if needed.claim == Claim.WITHDRAWAL:
+        # Judged on the stated reason, which has no URL.
+        verdict = await adjudicate(
+            claim=needed.claim, subject=needed.subject, contest=contest, source=needed.sources[0], run_budget=run_budget
+        )
+        return {needed.claim: {"": verdict.to_record()}}
+    verdicts = await adjudicate_sources(
+        claim=needed.claim, subject=needed.subject, contest=contest, sources=needed.sources, run_budget=run_budget
+    )
+    return {needed.claim: verdicts}
 
 
 async def adjudicate_sources(

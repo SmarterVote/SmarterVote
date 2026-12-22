@@ -8,14 +8,13 @@ from urllib.parse import quote, quote_plus
 
 import httpx
 
-from pipeline_client.agent.web_tools import ssrf_request_hook, text_proxy_headers, text_proxy_url
+from pipeline_client.agent.web_tools import _BROWSER_UA, ssrf_request_hook, text_proxy_headers, text_proxy_url
 from shared.us_states import STATE_NAMES
 
 logger = logging.getLogger("pipeline")
 # Validate every request (redirect hops included) against the SSRF guard.
 _SSRF_HOOKS = {"request": [ssrf_request_hook]}
 
-_BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 _UNUSABLE_MARKERS = (
     "verify that you're not a robot",
     "verify you are not a robot",

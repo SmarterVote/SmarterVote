@@ -135,7 +135,7 @@ def wrap_untrusted(text: str, source: Optional[str] = None) -> str:
 class AgentContext:
     """Tracks source deduplication and prepares bounded request histories."""
 
-    def __init__(self, budget: AgentContextBudget, *, task_text: str):
+    def __init__(self, budget: AgentContextBudget):
         self.budget = budget
         self._seen_payloads: set[str] = set()
         self._seen_urls: set[str] = set()

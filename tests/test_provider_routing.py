@@ -2,7 +2,9 @@
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
+from openai import APIStatusError, BadRequestError
 
 from pipeline_client.agent.llm import _call_openrouter
 from shared.model_catalog import DEFAULT_RESEARCH_MODEL, MODEL_CATALOG, MODEL_PROVIDER_PREFERENCES, provider_routing_for
@@ -50,3 +52,32 @@ async def test_no_extra_body_for_models_without_a_preference():
     with patch("pipeline_client.agent.llm._get_openrouter_client", return_value=client):
         await _call_openrouter([{"role": "user", "content": "hi"}], model="openai/gpt-6-luna")
     assert "extra_body" not in client.chat.completions.create.call_args.kwargs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", [DEFAULT_RESEARCH_MODEL, "vendor/not-in-the-catalog"])
+async def test_reasoning_effort_is_sent_on_every_attempt_beside_the_routing(model):
+    def error(cls, status, text):
+        request = httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
+        return cls(text, response=httpx.Response(status, request=request), body=None)
+
+    ok = MagicMock()
+    ok.usage = MagicMock(prompt_tokens=1, completion_tokens=1, cost=None)
+    client = MagicMock()
+    create = client.chat.completions.create = AsyncMock(
+        side_effect=[error(BadRequestError, 400, "content policy"), error(APIStatusError, 503, "down"), ok, ok]
+    )
+    messages = [{"role": "system", "content": "s"}] + [{"role": "user", "content": str(n)} for n in range(3)]
+
+    with (
+        patch("pipeline_client.agent.llm._get_openrouter_client", return_value=client),
+        patch("pipeline_client.agent.llm.asyncio.sleep", new_callable=AsyncMock),
+    ):
+        await _call_openrouter(messages, model=model, reasoning_effort="low")
+        await _call_openrouter(messages, model=model)
+
+    routing = {"provider": provider_routing_for(model)} if provider_routing_for(model) else {}
+    bodies = [call.kwargs.get("extra_body") for call in create.call_args_list]
+    assert bodies[:3] == [{**routing, "reasoning": {"effort": "low"}}] * 3
+    assert bodies[3] == (routing or None)
+    assert [len(call.kwargs["messages"]) for call in create.call_args_list] == [4, 3, 3, 4]

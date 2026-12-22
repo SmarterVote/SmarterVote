@@ -8,9 +8,10 @@ import pytest
 
 from pipeline_client.agent.errors import is_control_flow_exception
 from pipeline_client.agent.phases.context import PhaseContext
+from pipeline_client.agent.phases.forecast import run_forecast_phase
 from pipeline_client.agent.phases.polling import run_polling_phase
 from pipeline_client.agent.phases.voter_resources import run_voter_resources_phase
-from pipeline_client.backend.handlers.agent import AgentCancelled, HandoffFailed, HandoffTriggered
+from pipeline_client.backend.handlers.agent import AgentCancelled, HandoffTriggered
 
 
 def _ctx(race_json):
@@ -34,17 +35,20 @@ def _race():
     return {"id": "x-house-01-2026", "candidates": [{"name": "A", "party": "Independent"}], "polling": []}
 
 
-@pytest.mark.parametrize("phase", [run_polling_phase, run_voter_resources_phase])
+@pytest.mark.parametrize("phase", [run_polling_phase, run_forecast_phase, run_voter_resources_phase])
 @pytest.mark.parametrize(
     "exc",
-    [AgentCancelled("stop"), HandoffFailed("no continuation"), HandoffTriggered("c1", ["polling"])],
+    [AgentCancelled("stop"), HandoffTriggered("c1", ["polling"])],
 )
 @pytest.mark.asyncio
 async def test_phases_reraise_control_flow(phase, exc):
     async def fake(*_a, **_kw):
         raise exc
 
-    with patch("pipeline_client.agent.phases._agent_loop", new=fake):
+    with (
+        patch("pipeline_client.agent.phases._agent_loop", new=fake),
+        patch("pipeline_client.agent.phases.fetch_kalshi_market_signals", new=AsyncMock(return_value=[])),
+    ):
         with pytest.raises(type(exc)):
             await phase(_ctx(_race()))
 

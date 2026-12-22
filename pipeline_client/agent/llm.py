@@ -1,4 +1,4 @@
-"""OpenRouter client, chat-completions wrapper, agent loop, and data normalisation."""
+"""OpenRouter client, request retries, the tool-calling agent loop, and candidate normalisation."""
 
 import asyncio
 import datetime
@@ -9,7 +9,8 @@ import os
 import random
 import time
 import weakref
-from typing import Any, Callable, Dict, List, Optional
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from .ballotpedia import lookup_candidate_data as _ballotpedia_lookup
 from .ballotpedia import lookup_election_page as _ballotpedia_election_lookup
@@ -17,15 +18,16 @@ from .ballotpedia import state_name_for_race
 from .context import UNTRUSTED_CONTENT_NOTICE, AgentContext, AgentContextBudget
 from .cost import (
     accumulate,
+    enforce_total_token_hard_limit,
     record_context_metrics,
     record_retry_metric,
     record_token_budget_nudge,
     set_current_phase,
     total_token_budget_reached,
 )
-from .errors import PermanentProviderError, RetryableProviderError
+from .errors import PermanentProviderError, ProviderError, RetryableProviderError
 from .model_registry import MODEL_CATALOG, accepts_forced_tool_choice, escalation_for, normalize_model_id, provider_routing_for
-from .roster_adjudicator import collect_roster_adjudications
+from .roster_adjudicator import VerdictsNeeded, resolve_verdicts
 from .run_budget import RunBudget
 from .source_types import normalize_source_type
 from .spend_guard import active_spend_guard
@@ -50,10 +52,11 @@ from .web_tools import (
 logger = logging.getLogger("pipeline")
 
 
-#: How many times to re-issue a call that came back with finish_reason "error"
-#: and no content. Two is enough for a transient upstream blip without letting a
-#: persistently failing provider stall the loop.
+#: Re-issues of a call that came back with finish_reason "error" and no content.
 PROVIDER_ERROR_RETRIES = 2
+MAX_JSON_ATTEMPTS = 3
+
+_SEARCH_TOOLS = [SEARCH_TOOL, FETCH_TOOL, BALLOTPEDIA_TOOL, BALLOTPEDIA_ELECTION_TOOL, IMAGE_SEARCH_TOOL]
 
 
 def _tool_result_is_error(result: Any) -> bool:
@@ -61,13 +64,7 @@ def _tool_result_is_error(result: Any) -> bool:
 
 
 def _parse_tool_arguments(raw: Any) -> Dict[str, Any]:
-    """Decode tool-call arguments, raising ValueError instead of crashing the phase.
-
-    Models truncate long tool payloads against ``max_tokens`` often enough that an
-    unguarded ``json.loads`` here has aborted whole phases (a forecast run died on
-    ``Expecting ',' delimiter``). Callers turn the ValueError into a tool result the
-    model can act on.
-    """
+    """Decode tool-call arguments. Raises ValueError for the truncated payloads models send at ``max_tokens``."""
     if raw is None:
         return {}
     if isinstance(raw, dict):
@@ -117,11 +114,8 @@ def _accumulate_usage(resp: Any, model: str) -> None:
 
 #: Client for callers with no running event loop (the pool binds lazily on first use).
 _openrouter_client: Any = None
-#: One client per event loop. httpx pools cannot cross loops, so a sync caller that
-#: wraps each call in ``asyncio.run`` would otherwise get "Event loop is closed" on
-#: every call after the first. Keyed weakly by the loop object (not ``id(loop)``,
-#: which is reused after collection), so an entry vanishes with its loop; clients
-#: of loops that are closed but still referenced are pruned on the next lookup.
+#: One client per event loop, because httpx pools cannot cross loops. Keyed weakly by the loop object, not
+#: ``id(loop)``, which is reused after collection.
 _openrouter_clients_by_loop: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Any]" = weakref.WeakKeyDictionary()
 #: Strong references to in-flight ``close()`` tasks so they are not collected mid-run.
 _openrouter_close_tasks: "set[asyncio.Task]" = set()
@@ -175,8 +169,7 @@ def _get_openrouter_client() -> Any:
             _openrouter_client = _new_openrouter_client(api_key)
         return _openrouter_client
 
-    # A closed loop's client cannot be closed (that needs the dead loop), so just
-    # drop the reference and let it be garbage collected.
+    # Closing a client needs its loop, so clients of closed loops are only dropped.
     for stale_loop in [lp for lp in list(_openrouter_clients_by_loop.keys()) if lp.is_closed()]:
         _openrouter_clients_by_loop.pop(stale_loop, None)
 
@@ -194,9 +187,7 @@ def _get_openrouter_client() -> Any:
 def _model_supports_temperature(model: str) -> bool:
     """Whether the model accepts a ``temperature`` parameter.
 
-    OpenAI reasoning models (o1/o3/o4) and nano models reject it. Model IDs are
-    normalized to OpenRouter slugs (``openai/o3-mini``), so the provider prefix is
-    stripped before matching — matching the raw slug never fired.
+    OpenAI reasoning models (o1/o3/o4) and nano models reject it.
     """
     bare = str(model or "").rsplit("/", 1)[-1].lower()
     return not (bare.startswith(("o1", "o3", "o4")) or "nano" in bare)
@@ -231,12 +222,7 @@ async def _create_chat_completion(
     *,
     run_budget: RunBudget | None = None,
 ):
-    """Wrap SDK requests in an explicit asyncio timeout.
-
-    The OpenAI SDK has its own timeout, but long-running Cloud Run workers have
-    previously observed stalled awaits with no retry log. An outer timeout keeps
-    pipeline queue items from remaining active indefinitely.
-    """
+    """Send one request under an outer timeout, because the SDK's own has let awaits stall."""
     timeout = _openrouter_request_timeout_seconds()
     if run_budget:
         timeout = run_budget.bounded_timeout(timeout, minimum_seconds=5.0, operation="OpenRouter request")
@@ -258,11 +244,9 @@ async def _await_with_run_budget(
 ) -> Any:
     """Await a tool request and turn isolated tool timeouts into model-visible failures.
 
-    When *timeout_exception* is given, a timeout at the full requested ceiling
-    raises the exception it builds instead of returning *timeout_result*. Search
-    uses this so a hung provider fails the phase rather than feeding the model an
-    empty result list per query. A timeout the run budget shortened still returns
-    *timeout_result*: there the run, not the tool, is out of time.
+    With *timeout_exception*, a timeout at the full requested ceiling raises what it builds, so a hung search provider
+    fails the phase. A timeout the run budget shortened still returns *timeout_result*: there the run, not the tool,
+    is out of time.
     """
     timeout = requested_timeout
     if run_budget:
@@ -284,12 +268,7 @@ async def _await_with_run_budget(
 
 
 def _parse_retry_after(value: Any) -> float:
-    """Parse a Retry-After header into non-negative seconds.
-
-    Accepts integer or fractional delta-seconds and HTTP-dates (RFC 9110).
-    Anything unparseable returns 0.0 so the caller falls back to its default
-    backoff instead of crashing the retry path with a ValueError.
-    """
+    """Parse a Retry-After header (seconds or an HTTP date) into non-negative seconds; 0.0 when unusable."""
     if value is None:
         return 0.0
     text = str(value).strip()
@@ -312,6 +291,43 @@ def _parse_retry_after(value: Any) -> float:
     return max(0.0, seconds)
 
 
+def _provider_failure(exc: Exception, model: str) -> ProviderError:
+    """Classify an SDK error as retryable or permanent."""
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        return RetryableProviderError("OpenRouter connection failed", provider="openrouter", code="connection_failed")
+    if status == 429:
+        return RetryableProviderError("OpenRouter rate limited the request", provider="openrouter", code="rate_limited")
+    # A 404 also means "no eligible endpoint right now", which is what it means for a model we know exists.
+    if status >= 500 or (status == 404 and model in MODEL_CATALOG):
+        return RetryableProviderError(f"OpenRouter HTTP {status}", provider="openrouter", code="provider_unavailable")
+    if status == 400:
+        return PermanentProviderError("OpenRouter rejected the request", provider="openrouter", code="bad_request")
+    if status in (401, 402, 403):
+        return PermanentProviderError(
+            f"OpenRouter returned HTTP {status} (auth/quota failure)", provider="openrouter", code="auth_failure"
+        )
+    return PermanentProviderError(f"OpenRouter returned HTTP {status}", provider="openrouter", code="request_rejected")
+
+
+def _retry_delay(exc: Exception, attempt: int, waited: float) -> float:
+    """Seconds to back off before the next attempt; 0 or less once the wait budget is spent.
+
+    Rate limits start at 30 s and share 90 s, honouring Retry-After; other failures start at 2 s and share 60 s.
+    """
+    if getattr(exc, "status_code", None) != 429:
+        return min(60.0 - waited, 2 ** (attempt + 1) * random.uniform(0.8, 1.2))
+    max_wait = _env_int("OPENROUTER_RATE_LIMIT_MAX_WAIT_SECONDS", _DEFAULT_LLM_RATE_LIMIT_MAX_WAIT_SECONDS, minimum=1)
+    limit = min(max_wait, max(0.0, 90.0 - waited))
+    retry_after = _parse_retry_after(exc.response.headers.get("retry-after"))
+    return min(min(max(retry_after, 30 * 2**attempt), limit) * random.uniform(0.8, 1.2), limit)
+
+
+def _is_policy_violation(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return getattr(exc, "status_code", None) == 400 and ("policy" in text or "invalid_prompt" in text)
+
+
 async def _call_openrouter(
     messages: List[Dict[str, Any]],
     *,
@@ -322,221 +338,84 @@ async def _call_openrouter(
     max_tokens: int = 16384,
     run_budget: RunBudget | None = None,
     temperature: float | None = None,
+    reasoning_effort: str | None = None,
 ):
-    """Call OpenRouter's OpenAI-compatible Chat Completions API with retry.
+    """Call OpenRouter's Chat Completions API, making up to *max_retries* attempts, and return the ``ChatCompletion``.
 
-    429 rate-limit: exponential backoff starting at 30 s, capped at 10 min.
-    5xx transient errors: shorter exponential backoff (2, 4, 8 … s).
-    400 bad-request errors: raised immediately as RuntimeError (unretryable).
-    The Retry-After response header always takes precedence.
-
-    Policy violation errors (400 with "policy" in message) are attempted once
-    more with simplified messaging; if still rejected, fail with clear error.
-
-    *temperature* overrides the default for callers that need reproducibility
-    rather than the usual light sampling — the roster adjudicator gates
-    publication, so it asks for 0. Ignored for models that reject the parameter.
-
-    Returns an ``openai.types.chat.ChatCompletion`` object.
+    A content-policy 400 is retried once with only the opening messages and the last user turn. *temperature* overrides
+    the default for callers that need reproducibility; models that reject the parameter never get it. *reasoning_effort*
+    bounds hidden reasoning, which is billed and counts against *max_tokens*; None leaves the provider's default.
     """
-    from openai import APIConnectionError, APIStatusError, APITimeoutError, BadRequestError, RateLimitError
-
-    from .cost import enforce_total_token_hard_limit
+    from openai import APIConnectionError, APIStatusError
 
     enforce_total_token_hard_limit()
     client = _get_openrouter_client()
     model = normalize_model_id(model) or model
 
-    _supports_temperature = _model_supports_temperature(model)
     kwargs: Dict[str, Any] = {
         "model": model,
         "messages": messages,
         "max_tokens": max_tokens,
     }
-    if _supports_temperature:
+    if _model_supports_temperature(model):
         kwargs["temperature"] = 0.2 if temperature is None else temperature
     if tools:
         kwargs["tools"] = tools
         kwargs["tool_choice"] = tool_choice or "auto"
     provider_routing = provider_routing_for(model)
+    extra_body: Dict[str, Any] = {}
     if provider_routing:
-        kwargs["extra_body"] = {"provider": provider_routing}
+        extra_body["provider"] = provider_routing
+    if reasoning_effort:
+        extra_body["reasoning"] = {"effort": reasoning_effort}
+    if extra_body:
+        kwargs["extra_body"] = extra_body
 
-    rate_limit_wait = 0.0
-    transient_wait = 0.0
-    for attempt in range(max_retries):
+    waited = {"rate_limits": 0.0, "provider_failures": 0.0}
+    simplified = False
+    attempt = 0
+    while True:
+        if run_budget:
+            run_budget.require_call_time(5.0, operation="OpenRouter request")
         try:
-            if run_budget:
-                run_budget.require_call_time(5.0, operation="OpenRouter request")
             resp = await _create_chat_completion(client, kwargs, run_budget=run_budget)
             _accumulate_usage(resp, model)
             return resp
-        except BadRequestError as exc:
-            error_str = str(exc)
-            is_policy_violation = "policy" in error_str.lower() or "invalid_prompt" in error_str.lower()
+        except (APIStatusError, APIConnectionError, asyncio.TimeoutError) as exc:
+            if _is_policy_violation(exc) and not simplified:
+                last = messages[-1:] if len(messages) > 2 and messages[-1].get("role") == "user" else []
+                shorter = messages[:2] + last
+                if len(shorter) < len(messages):
+                    logger.warning("OpenRouter policy violation (400) for %s; retrying a shorter prompt: %s", model, exc)
+                    kwargs["messages"] = shorter
+                    simplified = True
+                    continue
 
-            if is_policy_violation and attempt == 0:
-                logger.warning(
-                    f"OpenRouter policy violation (400) for model={model}: {exc}\n"
-                    f"Attempting one retry with simplified prompt..."
+            failure = _provider_failure(exc, model)
+            if simplified and failure.code == "bad_request":
+                failure = PermanentProviderError(
+                    "OpenRouter rejected the simplified prompt due to content policy",
+                    provider="openrouter",
+                    code="policy_violation",
                 )
-                simplified_msgs = [
-                    m for i, m in enumerate(messages) if i < 2 or (i == len(messages) - 1 and m.get("role") == "user")
-                ]
-                if len(simplified_msgs) < len(messages):
-                    kwargs["messages"] = simplified_msgs
-                    try:
-                        resp = await _create_chat_completion(client, kwargs, run_budget=run_budget)
-                        _accumulate_usage(resp, model)
-                        logger.warning("Simplified prompt accepted; continuing.")
-                        return resp
-                    except BadRequestError as retry_exc:
-                        logger.error(
-                            f"OpenRouter policy violation persists even with simplified prompt for {model}: {retry_exc}"
-                        )
-                        raise PermanentProviderError(
-                            "OpenRouter rejected the simplified prompt due to content policy",
-                            provider="openrouter",
-                            code="policy_violation",
-                        ) from retry_exc
-
-            logger.error(
-                f"OpenRouter bad request (400) for model={model}: {exc}"
-                f"{' (policy violation)' if is_policy_violation else ''}"
-            )
-            raise PermanentProviderError(
-                "OpenRouter rejected the request",
-                provider="openrouter",
-                code="bad_request",
-            ) from exc
-        except RateLimitError as exc:
-            rate_limit_max_retries = min(
-                max_retries,
-                _env_int("OPENROUTER_RATE_LIMIT_MAX_RETRIES", _DEFAULT_LLM_RATE_LIMIT_MAX_RETRIES, minimum=0),
-            )
-            if attempt >= rate_limit_max_retries or attempt >= max_retries - 1:
-                raise RetryableProviderError(
-                    "OpenRouter rate limit retry budget exhausted",
-                    provider="openrouter",
-                    code="rate_limited",
-                ) from exc
-            max_wait = _env_int(
-                "OPENROUTER_RATE_LIMIT_MAX_WAIT_SECONDS",
-                _DEFAULT_LLM_RATE_LIMIT_MAX_WAIT_SECONDS,
-                minimum=1,
-            )
-            retry_after = 0.0
-            if exc.response is not None:
-                retry_after = _parse_retry_after(exc.response.headers.get("retry-after"))
-            backoff = min(max_wait, 30 * (2**attempt))
-            wait = min(max(retry_after, backoff), max_wait, max(0.0, 90.0 - rate_limit_wait))
-            wait = min(wait * random.uniform(0.8, 1.2), max_wait, max(0.0, 90.0 - rate_limit_wait))
-            if wait <= 0:
-                raise RetryableProviderError(
-                    "OpenRouter rate limit wait budget exhausted",
-                    provider="openrouter",
-                    code="rate_limited",
-                ) from exc
+            metric = "rate_limits" if failure.code == "rate_limited" else "provider_failures"
+            attempts = max_retries
+            if metric == "rate_limits":
+                retries = _env_int("OPENROUTER_RATE_LIMIT_MAX_RETRIES", _DEFAULT_LLM_RATE_LIMIT_MAX_RETRIES)
+                attempts = min(max_retries, retries + 1)
+            delay = _retry_delay(exc, attempt, waited[metric]) if failure.retryable and attempt < attempts - 1 else 0.0
+            if delay <= 0:
+                logger.error("OpenRouter call to %s failed (%s): %s", model, failure.code, exc)
+                raise failure from exc
             if run_budget:
-                wait = run_budget.bounded_sleep(wait, operation="OpenRouter rate-limit retry")
-            rate_limit_wait += wait
-            record_retry_metric("rate_limits")
-            logger.warning(f"OpenRouter 429, retrying in {wait}s (attempt {attempt + 1}/{rate_limit_max_retries + 1})")
-            await asyncio.sleep(wait)
-        except APIStatusError as exc:
-            # OpenRouter uses 404 for two materially different conditions: an
-            # unknown model slug and a known model with no currently eligible
-            # provider endpoints. Catalog models have already passed our slug
-            # validation, so retry their 404s as routing failures. This matters
-            # most for frontier escalation models, which can have only a few
-            # endpoints during rollout.
-            if exc.status_code == 404 and model in MODEL_CATALOG:
-                if attempt >= max_retries - 1:
-                    raise RetryableProviderError(
-                        "OpenRouter had no available endpoint for a catalog model",
-                        provider="openrouter",
-                        code="provider_unavailable",
-                    ) from exc
-                backoff = min(60.0 - transient_wait, (2 ** (attempt + 1)) * random.uniform(0.8, 1.2))
-                if backoff <= 0:
-                    raise RetryableProviderError(
-                        "OpenRouter endpoint retry wait budget exhausted",
-                        provider="openrouter",
-                        code="provider_unavailable",
-                    ) from exc
-                if run_budget:
-                    backoff = run_budget.bounded_sleep(backoff, operation="OpenRouter endpoint retry")
-                transient_wait += backoff
-                record_retry_metric("provider_failures")
-                logger.warning(
-                    f"OpenRouter has no available endpoint for {model}; retrying in {backoff}s "
-                    f"(attempt {attempt + 1}/{max_retries})"
-                )
-                await asyncio.sleep(backoff)
-                continue
-            if exc.status_code < 500:
-                # 401/402/403 are almost always an exhausted or invalid API key, not
-                # a malformed request — classify them distinctly so run-health
-                # reporting can tell "we're out of credit" apart from other
-                # permanent 4xx failures. 402 ("Payment Required") is the literal
-                # out-of-credit code and was missing here until 2026-08-30, when a
-                # zero OpenRouter balance returned it 2,277 times in 18 minutes and
-                # every one of those runs was filed as `request_rejected` — i.e. as
-                # if the agent had sent malformed prompts.
-                if exc.status_code in (401, 402, 403):
-                    raise PermanentProviderError(
-                        f"OpenRouter returned HTTP {exc.status_code} (auth/quota failure)",
-                        provider="openrouter",
-                        code="auth_failure",
-                    ) from exc
-                raise PermanentProviderError(
-                    f"OpenRouter returned HTTP {exc.status_code}",
-                    provider="openrouter",
-                    code="request_rejected",
-                ) from exc
-            if attempt >= max_retries - 1:
-                raise RetryableProviderError(
-                    f"OpenRouter HTTP {exc.status_code} retry budget exhausted",
-                    provider="openrouter",
-                    code="provider_unavailable",
-                ) from exc
-            backoff = min(60.0 - transient_wait, (2 ** (attempt + 1)) * random.uniform(0.8, 1.2))
-            if backoff <= 0:
-                raise RetryableProviderError(
-                    f"OpenRouter HTTP {exc.status_code} retry wait budget exhausted",
-                    provider="openrouter",
-                    code="provider_unavailable",
-                ) from exc
-            if run_budget:
-                backoff = run_budget.bounded_sleep(backoff, operation="OpenRouter provider retry")
-            transient_wait += backoff
-            record_retry_metric("provider_failures")
-            logger.warning(f"OpenRouter {exc.status_code}, retrying in {backoff}s " f"(attempt {attempt + 1}/{max_retries})")
-            await asyncio.sleep(backoff)
-        except (APIConnectionError, APITimeoutError, asyncio.TimeoutError) as exc:
-            if attempt >= max_retries - 1:
-                raise RetryableProviderError(
-                    "OpenRouter connection retry budget exhausted",
-                    provider="openrouter",
-                    code="connection_failed",
-                ) from exc
-            backoff = min(60.0 - transient_wait, (2 ** (attempt + 1)) * random.uniform(0.8, 1.2))
-            if backoff <= 0:
-                raise RetryableProviderError(
-                    "OpenRouter connection retry wait budget exhausted",
-                    provider="openrouter",
-                    code="connection_failed",
-                ) from exc
-            if run_budget:
-                backoff = run_budget.bounded_sleep(backoff, operation="OpenRouter connection retry")
-            transient_wait += backoff
-            record_retry_metric("provider_failures")
+                delay = run_budget.bounded_sleep(delay, operation="OpenRouter retry")
+            waited[metric] += delay
+            record_retry_metric(metric)
+            attempt += 1
             logger.warning(
-                f"OpenRouter connection error, retrying in {backoff}s " f"(attempt {attempt + 1}/{max_retries}): {exc}"
+                "OpenRouter %s for %s; retrying in %.1fs (attempt %d/%d)", failure.code, model, delay, attempt, attempts
             )
-            await asyncio.sleep(backoff)
-
-    raise RuntimeError("OpenRouter: max retries exceeded")
+            await asyncio.sleep(delay)
 
 
 # ---------------------------------------------------------------------------
@@ -630,8 +509,294 @@ def _ensure_dict(result: Any, phase_name: str, log: Any) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Generic agent loop used by each phase
+# Built-in tools
 # ---------------------------------------------------------------------------
+
+
+def _new_tool_trace() -> Dict[str, Any]:
+    return {
+        "search_calls": 0,
+        "web_search_calls": 0,
+        "page_fetches": 0,
+        "editing_calls": 0,
+        "token_budget_reached": False,
+        "max_iterations_reached": False,
+        "required_final_tool_succeeded": False,
+        "repeated_blocked_tool_abort": False,
+        "no_change_confirmed": False,
+        "no_change_reason": None,
+        "no_change_evidence_url": None,
+    }
+
+
+@dataclass
+class _LoopState:
+    """What one agent loop has read and done so far, shared with the functions that run its tools."""
+
+    context: AgentContext
+    log: Callable[[str, str], None]
+    phase_name: str
+    race_id: Optional[str]
+    contest_label: Optional[str]
+    run_budget: RunBudget | None
+    handlers: Dict[str, Any]
+    required_final_tool: Optional[str]
+    trace: Dict[str, Any] = field(default_factory=_new_tool_trace)
+    researched_urls: set[str] = field(default_factory=set)
+    fetched_urls: set[str] = field(default_factory=set)
+    consecutive_tool_errors: int = 0
+    #: Set once blocked edits have moved the loop to a stronger model.
+    escalated: bool = False
+    final_tool_blocked: bool = False
+    blocked_counts: Dict[tuple[str, str], int] = field(default_factory=dict)
+
+
+async def _run_web_search(state: _LoopState, args: Dict[str, Any]) -> str:
+    state.trace["search_calls"] += 1
+    state.trace["web_search_calls"] += 1
+    query = args.get("query", "")
+    state.log("info", f"    🔍 {query}")
+    results = await _await_with_run_budget(
+        _serper_search(query, race_id=state.race_id, run_budget=state.run_budget),
+        run_budget=state.run_budget,
+        requested_timeout=SEARCH_TOOL_TIMEOUT_SECONDS,
+        operation="Searlo search",
+        timeout_result=[],
+        timeout_exception=search_timeout_unavailable,
+    )
+    state.log("debug", f"    🔍 got {len(results)} results")
+    urls = (str(item.get("url") or item.get("link") or "").strip() for item in results if isinstance(item, dict))
+    state.researched_urls.update(url for url in urls if url)
+    return state.context.prepare_tool_result("web_search", results)
+
+
+async def _run_image_search(state: _LoopState, args: Dict[str, Any]) -> str:
+    state.trace["search_calls"] += 1
+    query = args.get("query", "")
+    state.log("info", f"    🖼️ {query}")
+    results = await _await_with_run_budget(
+        _serper_image_search(query, race_id=state.race_id, run_budget=state.run_budget),
+        run_budget=state.run_budget,
+        requested_timeout=SEARCH_TOOL_TIMEOUT_SECONDS,
+        operation="Searlo image search",
+        timeout_result=[],
+        timeout_exception=search_timeout_unavailable,
+    )
+    state.log("debug", f"    🖼️ got {len(results)} results")
+    return state.context.prepare_tool_result("web_image_search", results)
+
+
+async def _run_fetch_page(state: _LoopState, args: Dict[str, Any]) -> str:
+    state.trace["page_fetches"] += 1
+    url = args.get("url", "")
+    state.log("info", f"    📄 fetching {url[:80]}")
+    page_text = await _await_with_run_budget(
+        _fetch_page(url),
+        run_budget=state.run_budget,
+        requested_timeout=30.0,
+        operation="page fetch",
+        timeout_result="[Page fetch timed out; use another source.]",
+    )
+    state.log("debug", f"    📄 got {len(page_text)} chars")
+    # Short or bracketed text is a failure notice, which must not count as having read the page.
+    if len(page_text) >= 100 and not page_text.lstrip().startswith("["):
+        state.fetched_urls.add(url)
+        state.researched_urls.add(url)
+    fetch_hint = _page_fetch_log_hint(url, page_text)
+    if fetch_hint:
+        state.log("warning", f"    📄 {fetch_hint}")
+    return state.context.prepare_tool_result("fetch_page", page_text, source_url=url)
+
+
+async def _run_ballotpedia_lookup(state: _LoopState, args: Dict[str, Any]) -> str:
+    state.trace["search_calls"] += 1
+    candidate_name = args.get("candidate_name", "")
+    state.log("info", f"    📋 Ballotpedia lookup: {candidate_name}")
+    data = await _await_with_run_budget(
+        _ballotpedia_lookup(candidate_name, state=state_name_for_race(state.race_id)),
+        run_budget=state.run_budget,
+        requested_timeout=20.0,
+        operation="Ballotpedia candidate lookup",
+        timeout_result={"found": False, "error": "Candidate lookup timed out."},
+    )
+    state.log("debug", f"    📋 found={data.get('found')}")
+    return state.context.prepare_tool_result("ballotpedia_lookup", data)
+
+
+async def _run_ballotpedia_election_lookup(state: _LoopState, args: Dict[str, Any]) -> str:
+    state.trace["search_calls"] += 1
+    election_race_id = args.get("race_id", state.race_id or "")
+    state.log("info", f"    🗳️  Ballotpedia election lookup: {election_race_id}")
+    data = await _await_with_run_budget(
+        _ballotpedia_election_lookup(election_race_id),
+        run_budget=state.run_budget,
+        requested_timeout=20.0,
+        operation="Ballotpedia election lookup",
+        timeout_result={"found": False, "candidates": [], "error": "Election lookup timed out."},
+    )
+    n_found = len(data.get("candidates", []))
+    state.log("debug", f"    🗳️  found={data.get('found')} candidates={n_found}")
+    # The lookup fetched this exact page, so it counts as read. Its names still face every roster check.
+    election_url = str(data.get("page_url") or "").strip()
+    if data.get("found") is True and n_found > 0 and election_url.startswith(("http://", "https://")):
+        state.fetched_urls.add(election_url)
+        state.researched_urls.add(election_url)
+    return state.context.prepare_tool_result("ballotpedia_election_lookup", data)
+
+
+_BUILTIN_TOOLS: Dict[str, Callable[[_LoopState, Dict[str, Any]], Awaitable[str]]] = {
+    "web_search": _run_web_search,
+    "web_image_search": _run_image_search,
+    "fetch_page": _run_fetch_page,
+    "ballotpedia_lookup": _run_ballotpedia_lookup,
+    "ballotpedia_election_lookup": _run_ballotpedia_election_lookup,
+}
+
+
+def _no_change_problem(state: _LoopState, args: Dict[str, Any], *, editing_in_batch: bool) -> Optional[str]:
+    """Accept a ``finish_no_changes`` call by recording it in the trace, or return why it is refused."""
+    reason = str(args.get("reason") or "").strip()
+    evidence_url = str(args.get("evidence_url") or "").strip()
+    if state.trace["search_calls"] != 1 or state.trace["web_search_calls"] != 1:
+        return (
+            "Error: the no-change shortcut requires exactly one current web_search and no other "
+            "search calls; continue the normal phase."
+        )
+    if state.trace["editing_calls"] or editing_in_batch:
+        return "Error: edits already occurred; finish the normal phase instead."
+    if not reason:
+        return "Error: explain why the current evidence supports no material change."
+    if evidence_url.rstrip("/").casefold() not in {url.rstrip("/").casefold() for url in state.researched_urls}:
+        return "Error: evidence_url must come from this phase's current search results."
+    state.trace.update(no_change_confirmed=True, no_change_reason=reason, no_change_evidence_url=evidence_url)
+    state.log("info", f"  [{state.phase_name}] fast no-change exit: {reason}")
+    return None
+
+
+async def _call_handler(state: _LoopState, name: str, args: Dict[str, Any]) -> Any:
+    """Run one phase tool, paying for the verdicts a roster tool asks for once its free checks have passed."""
+    try:
+        return state.handlers[name](args)
+    except VerdictsNeeded as needed:
+        args["_adjudications"] = await resolve_verdicts(
+            needed, contest=state.contest_label or state.race_id or "", run_budget=state.run_budget
+        )
+        return state.handlers[name](args)
+
+
+async def _run_phase_tool(state: _LoopState, name: str, args: Dict[str, Any]) -> str:
+    if name != "read_profile":
+        state.trace["editing_calls"] += 1
+    state.log("info", f"    🔧 {name}({', '.join(f'{k}={v!r}' for k, v in args.items())})")
+    args["_research_trace"] = {
+        "researched_urls": sorted(state.researched_urls),
+        "fetched_urls": sorted(state.fetched_urls),
+    }
+    args["_can_adjudicate"] = True
+    # Only the adjudicator may supply verdicts, never the model's own arguments.
+    args.pop("_adjudications", None)
+    try:
+        if name == "read_profile" and state.context.budget.narrow_phase and args.get("section", "full") == "full":
+            result = (
+                "Full-profile reads are not available in this narrow phase. "
+                "Read section='candidate' with candidate_name, or section='issues'."
+            )
+        else:
+            result = await _call_handler(state, name, args)
+    except Exception as exc:
+        state.log("warning", f"    🔧 {name} → {exc}")
+        return state.context.prepare_tool_result(name, f"Error: {exc}")
+
+    is_final_tool = name == state.required_final_tool
+    if not _tool_result_is_error(result):
+        state.consecutive_tool_errors = 0
+        if is_final_tool:
+            state.trace["required_final_tool_succeeded"] = True
+        state.log("info", f"    🔧 {name} → OK")
+        return state.context.prepare_tool_result(name, result)
+
+    state.consecutive_tool_errors += 1
+    detail = " ".join(str(result).split())[:1200]
+    key = (name, detail.casefold())
+    state.blocked_counts[key] = state.blocked_counts.get(key, 0) + 1
+    state.log("warning", f"    🔧 {name} → BLOCKED: {detail}")
+    if is_final_tool:
+        state.final_tool_blocked = True
+        if state.escalated and state.blocked_counts[key] >= 3:
+            state.trace["repeated_blocked_tool_abort"] = True
+            raise RuntimeError(
+                f"[{state.phase_name}] aborting after {state.blocked_counts[key]} identical "
+                f"blocked {name} calls following model escalation: {detail}"
+            )
+    return state.context.prepare_tool_result(name, result)
+
+
+# ---------------------------------------------------------------------------
+# Agent loop
+# ---------------------------------------------------------------------------
+
+
+async def _request_reply(
+    state: _LoopState,
+    messages: List[Dict[str, Any]],
+    *,
+    model: str,
+    tools: List[Dict[str, Any]] | None,
+    tool_choice: Any,
+    max_retries: int,
+) -> tuple[Any, str, Any]:
+    """Request one turn and return ``(message, finish_reason, usage)``.
+
+    OpenRouter reports an upstream failure as HTTP 200 with finish_reason "error" and no content. Re-request those here,
+    so a turn the provider never produced does not use up one of the loop's iterations.
+    """
+    for retry in range(PROVIDER_ERROR_RETRIES + 1):
+        prepared = state.context.prepare_messages(messages, tools=tools)
+        record_context_metrics(
+            estimated_input_tokens=prepared.estimated_input_tokens,
+            context_window_tokens=state.context.budget.context_window_tokens,
+            deduplicated_results=prepared.deduplicated_results,
+            compacted_results=prepared.compacted_results,
+            truncated_results=prepared.truncated_results,
+            dropped_tool_turns=prepared.dropped_tool_turns,
+        )
+        result = await _call_openrouter(
+            prepared.messages,
+            model=model,
+            tools=tools,
+            tool_choice=tool_choice,
+            max_retries=max_retries,
+            max_tokens=state.context.budget.max_output_tokens,
+            run_budget=state.run_budget,
+        )
+        if not result or not getattr(result, "choices", None):
+            raise RuntimeError(f"[{state.phase_name}] OpenRouter returned an empty or invalid response: {result}")
+        choice = result.choices[0]
+        message = choice.message
+        if choice.finish_reason != "error" or message.tool_calls or str(message.content or "").strip():
+            break
+        if retry < PROVIDER_ERROR_RETRIES:
+            state.log(
+                "warning",
+                f"  [{state.phase_name}] provider returned finish=error with no content; "
+                f"retrying without spending an iteration ({retry + 1}/{PROVIDER_ERROR_RETRIES})",
+            )
+    return message, choice.finish_reason or "?", result.usage
+
+
+async def _request_final_tool_by_instruction(
+    state: _LoopState, messages: List[Dict[str, Any]], *, model: str, **request: Any
+) -> tuple[Any, str, Any]:
+    """Ask for the final tool in words, once more firmly if ignored, for a model that rejects a forced tool_choice."""
+    name = state.required_final_tool
+    state.log("info", f"  [{state.phase_name}] {model} rejects a forced tool_choice; requesting {name} by instruction")
+    for firm in (False, True):
+        messages.append(_unforced_final_tool_message(name, firm=firm))
+        reply = await _request_reply(state, messages, model=model, tool_choice=None, **request)
+        if _calls_tool(reply[0], name):
+            break
+        state.log("warning", f"  [{state.phase_name}] {model} did not call {name} under tool_choice=auto")
+    return reply
 
 
 async def _agent_loop(
@@ -663,16 +828,14 @@ async def _agent_loop(
     In tools_mode: the LLM uses editing tools to mutate state directly;
     the loop exits when the LLM stops making tool calls.  Returns ``{}``.
 
-    ``escalate_on_tool_errors`` asks for a climb to a stronger model after
-    repeated blocked edits. Callers say *whether* to escalate, never *to what*:
-    the target comes from :data:`shared.model_catalog.MODEL_ESCALATION`, keyed on
-    whatever model this loop is actually running. Naming a target at the call
-    site is how every phase ended up escalating to nemotron-3-ultra regardless
-    of profile — a model 12 index points weaker than the default research model
-    it was supposedly rescuing.
+    ``escalate_on_tool_errors`` climbs to a stronger model after repeated blocked edits. The target always comes from
+    the catalog, keyed on *model*, so a caller cannot name one that is weaker.
     """
     log = make_logger(on_log)
     set_current_phase(phase_name)
+
+    def tell_model(content: str) -> None:
+        messages.append({"role": "user", "content": content})
 
     messages: List[Dict[str, Any]] = [
         {"role": "system", "content": f"{system}\n\n{UNTRUSTED_CONTENT_NOTICE}"},
@@ -684,597 +847,201 @@ async def _agent_loop(
         max_iterations=max_iterations,
         max_output_tokens=max_tokens,
     )
-    context = AgentContext(context_budget, task_text=f"{system}\n{user}")
-
+    phase_tools = extra_tools or []
+    state = _LoopState(
+        context=AgentContext(context_budget),
+        log=log,
+        phase_name=phase_name,
+        race_id=race_id,
+        contest_label=contest_label,
+        run_budget=run_budget,
+        handlers=extra_tool_handlers or {},
+        required_final_tool=required_final_tool_name,
+    )
+    trace = state.trace
+    stronger_model = escalation_for(model)
     nudge_at = max(int(max_iterations / 1.5), 3)
-    _extra_tools = extra_tools or []
-    _extra_handlers = extra_tool_handlers or {}
-    _json_parse_failures = 0
-    _MAX_JSON_RETRIES = 3
-    token_budget_nudged = False
-    required_final_tool_succeeded = False
-    required_final_recovery_pending = False
-    consecutive_tool_errors = 0
-    tool_errors_escalated = False
-    blocked_tool_error_counts: Dict[tuple[str, str], int] = {}
-    # Resolved once from the loop's own model, so every escalation path in this
-    # function agrees on where "stronger" points.
-    tool_error_escalation_model = escalation_for(model) if escalate_on_tool_errors else None
-
-    researched_urls: set[str] = set()
-    fetched_urls: set[str] = set()
-    tool_trace = {
-        "search_calls": 0,
-        "web_search_calls": 0,
-        "page_fetches": 0,
-        "editing_calls": 0,
-        "token_budget_reached": False,
-        "max_iterations_reached": False,
-        "required_final_tool_succeeded": False,
-        "repeated_blocked_tool_abort": False,
-        "no_change_confirmed": False,
-        "no_change_reason": None,
-        "no_change_evidence_url": None,
-    }
+    failed_answers = 0
+    json_invalid = False
 
     for iteration in range(max_iterations):
-        token_budget_reached = total_token_budget_reached()
-        tool_trace["token_budget_reached"] = bool(tool_trace["token_budget_reached"] or token_budget_reached)
-        if token_budget_reached and not token_budget_nudged:
-            messages.append(
-                {
-                    "role": "user",
-                    "content": (
-                        "The logical run token ceiling has been reached. Do not perform more web research. "
-                        "Finalize now from the evidence already collected; do not invent missing facts."
-                    ),
-                }
+        out_of_tokens = total_token_budget_reached()
+        if out_of_tokens and not trace["token_budget_reached"]:
+            trace["token_budget_reached"] = True
+            tell_model(
+                "The logical run token ceiling has been reached. Do not perform more web research. "
+                "Finalize now from the evidence already collected; do not invent missing facts."
             )
             record_token_budget_nudge()
-            token_budget_nudged = True
             log("warning", f"  [{phase_name}] token ceiling reached; forcing finalization without search tools")
-        active_model = model
-        if tool_errors_escalated and tool_error_escalation_model:
-            active_model = tool_error_escalation_model
-        if _json_parse_failures > 0:
-            escalated = escalation_for(model)
-            if escalated:
-                active_model = escalated
-                log(
-                    "info",
-                    f"  [{phase_name}] JSON parsing failed previously — elevating model from {model} to {active_model} for retry prompt",
-                )
 
-        prepare_final_tool = bool(required_final_tool_name and not token_budget_reached and iteration == max_iterations - 2)
-        recovery_turn = required_final_recovery_pending
-        required_final_recovery_pending = False
+        active_model = stronger_model if stronger_model and (state.escalated or json_invalid) else model
+
+        # The last two turns are kept for applying findings and then calling the required tool. A blocked final call
+        # gets one turn with every phase tool to repair what blocked it.
+        prepare_final_tool = bool(required_final_tool_name and not out_of_tokens and iteration == max_iterations - 2)
+        repair_final_tool, state.final_tool_blocked = state.final_tool_blocked, False
         force_final_tool = bool(
-            required_final_tool_name and not recovery_turn and (token_budget_reached or iteration == max_iterations - 1)
+            required_final_tool_name and not repair_final_tool and (out_of_tokens or iteration == max_iterations - 1)
         )
         if prepare_final_tool:
-            messages.append(
-                {
-                    "role": "user",
-                    "content": (
-                        "Research is complete. Do not search or fetch again. Use the editing tools now to apply all "
-                        "supported findings from the accumulated evidence. Fix every validation error already "
-                        "reported, then leave the next turn for final validation."
-                    ),
-                }
+            tell_model(
+                "Research is complete. Do not search or fetch again. Use the editing tools now to apply all "
+                "supported findings from the accumulated evidence. Fix every validation error already "
+                "reported, then leave the next turn for final validation."
             )
         if force_final_tool:
-            messages.append(
-                {
-                    "role": "user",
-                    "content": required_final_instruction
-                    or f"Finalize the evidence now by calling {required_final_tool_name}. Do not perform more research.",
-                }
+            tell_model(
+                required_final_instruction
+                or f"Finalize the evidence now by calling {required_final_tool_name}. Do not perform more research."
             )
-        elif recovery_turn:
-            messages.append(
-                {
-                    "role": "user",
-                    "content": (
-                        f"Your previous {required_final_tool_name} call was blocked by an evidence guard. "
-                        "Use the available non-search editing tools to satisfy that exact prerequisite, then retry "
-                        f"{required_final_tool_name}. Do not repeat the blocked call unchanged."
-                    ),
-                }
+        elif repair_final_tool:
+            tell_model(
+                f"Your previous {required_final_tool_name} call was blocked by an evidence guard. "
+                "Use the available non-search editing tools to satisfy that exact prerequisite, then retry "
+                f"{required_final_tool_name}. Do not repeat the blocked call unchanged."
             )
 
         log("info", f"  [{phase_name}] iteration {iteration + 1}/{max_iterations} — calling {active_model}...")
 
-        if tools_mode:
-            search_tools = (
-                [SEARCH_TOOL, FETCH_TOOL, BALLOTPEDIA_TOOL, BALLOTPEDIA_ELECTION_TOOL, IMAGE_SEARCH_TOOL]
-                if allow_search_tools and not token_budget_reached and iteration < nudge_at
-                else []
-            )
-            no_change_available = (
-                allow_no_change_after_search and tool_trace["search_calls"] <= 1 and not tool_trace["editing_calls"]
-            )
-            phase_tools = _extra_tools + ([FINISH_NO_CHANGES_TOOL] if no_change_available else [])
-            tools_for_call = search_tools + phase_tools if (search_tools or phase_tools) else None
-            if prepare_final_tool:
-                tools_for_call = _extra_tools or None
-            if force_final_tool:
-                tools_for_call = [
-                    tool for tool in _extra_tools if tool.get("function", {}).get("name") == required_final_tool_name
-                ]
-
-            if iteration == nudge_at and len(messages) > 2:
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": (
-                            "You have used several searches. If you found real changes to make, "
-                            "use your editing tools to commit them now. "
-                            "If the data is already correct and no changes are needed, "
-                            "do NOT call any tools — just stop. "
-                            "Never invent or fabricate data to satisfy this prompt."
-                        ),
-                    }
-                )
-                log("info", f"  [{phase_name}] nudging model to commit edits (iteration {iteration + 1})")
+        if force_final_tool:
+            tools = [tool for tool in phase_tools if tool.get("function", {}).get("name") == required_final_tool_name]
+        elif prepare_final_tool:
+            tools = phase_tools
         else:
-            if iteration == nudge_at and len(messages) > 2:
-                messages = [
-                    messages[0],
-                    messages[1],
-                    {
-                        "role": "user",
-                        "content": (
-                            "You have finished searching. Please now compile your findings "
-                            "and return ONLY the final JSON response. No more searches."
-                        ),
-                    },
-                ]
-                log("info", f"  [{phase_name}] nudging model to produce output (iteration {iteration + 1})")
+            can_search = allow_search_tools and not out_of_tokens and iteration < nudge_at
+            tools = (_SEARCH_TOOLS if can_search else []) + phase_tools
+            if allow_no_change_after_search and trace["search_calls"] <= 1 and not trace["editing_calls"]:
+                tools = tools + [FINISH_NO_CHANGES_TOOL]
 
-            base_tools = (
-                [SEARCH_TOOL, FETCH_TOOL, BALLOTPEDIA_TOOL, BALLOTPEDIA_ELECTION_TOOL, IMAGE_SEARCH_TOOL]
-                if allow_search_tools and not token_budget_reached and iteration < nudge_at
-                else []
-            )
-            tools_for_call = (base_tools + _extra_tools) if (base_tools or _extra_tools) else None
-
-        # Some models reject a forced tool_choice with HTTP 400 (ModelSpec.
-        # forced_tool_choice). For those the final call is requested by
-        # instruction under tool_choice "auto", with one firmer retry; a model
-        # that still does not call the tool falls through to the same handling
-        # as a forced call that came back without one.
-        unforced_final_tool = bool(force_final_tool and tools_for_call and not accepts_forced_tool_choice(active_model))
-        if unforced_final_tool:
-            messages.append(_unforced_final_tool_message(required_final_tool_name, firm=False))
-            log(
-                "info",
-                f"  [{phase_name}] {active_model} rejects a forced tool_choice; "
-                f"requesting {required_final_tool_name} by instruction",
-            )
+        if iteration == nudge_at and len(messages) > 2:
+            if tools_mode:
+                tell_model(
+                    "You have used several searches. If you found real changes to make, "
+                    "use your editing tools to commit them now. "
+                    "If the data is already correct and no changes are needed, "
+                    "do NOT call any tools — just stop. "
+                    "Never invent or fabricate data to satisfy this prompt."
+                )
+            else:
+                tell_model(
+                    "You have finished searching. Please now compile your findings "
+                    "and return ONLY the final JSON response. No more searches."
+                )
+            log("info", f"  [{phase_name}] nudging model to finish (iteration {iteration + 1})")
 
         t_call = time.perf_counter()
-        for unforced_attempt in range(2 if unforced_final_tool else 1):
-            if unforced_attempt:
-                messages.append(_unforced_final_tool_message(required_final_tool_name, firm=True))
-            # OpenRouter reports an upstream provider failure as HTTP 200 carrying
-            # finish_reason "error" with no content and no usage, so the empty-response
-            # guard below never sees it. Treated as an ordinary empty turn it silently
-            # consumed one of the loop's iterations: ma-house-02-2026 lost 3 of its 12
-            # that way and ran out of budget before it could finalize. Retry the call
-            # rather than spending the turn on a response the provider never produced.
-            for provider_error_attempt in range(PROVIDER_ERROR_RETRIES + 1):
-                try:
-                    prepared = context.prepare_messages(messages, tools=tools_for_call)
-                    record_context_metrics(
-                        estimated_input_tokens=prepared.estimated_input_tokens,
-                        context_window_tokens=context_budget.context_window_tokens,
-                        deduplicated_results=prepared.deduplicated_results,
-                        compacted_results=prepared.compacted_results,
-                        truncated_results=prepared.truncated_results,
-                        dropped_tool_turns=prepared.dropped_tool_turns,
-                    )
-                    result = await _call_openrouter(
-                        prepared.messages,
-                        model=active_model,
-                        tools=tools_for_call,
-                        tool_choice=(
-                            {"type": "function", "function": {"name": required_final_tool_name}}
-                            if force_final_tool and not unforced_final_tool
-                            else None
-                        ),
-                        max_retries=max_request_retries,
-                        max_tokens=context_budget.max_output_tokens,
-                        run_budget=run_budget,
-                    )
-                except RuntimeError as e:
-                    if "policy violation" in str(e).lower():
-                        log("error", f"  [{phase_name}] policy violation detected; exiting iteration loop")
-                        raise
-                    raise
-
-                if not result or not getattr(result, "choices", None) or len(result.choices) == 0:
-                    raise RuntimeError(f"[{phase_name}] OpenRouter returned an empty or invalid response: {result}")
-                choice = result.choices[0]
-                message = choice.message
-                finish_reason = choice.finish_reason or "?"
-                usage = result.usage
-                produced_nothing = not message.tool_calls and not str(message.content or "").strip()
-                if finish_reason != "error" or not produced_nothing:
-                    break
-                if provider_error_attempt < PROVIDER_ERROR_RETRIES:
-                    log(
-                        "warning",
-                        f"  [{phase_name}] provider returned finish=error with no content; "
-                        f"retrying without spending iteration {iteration + 1} "
-                        f"({provider_error_attempt + 1}/{PROVIDER_ERROR_RETRIES})",
-                    )
-            if not unforced_final_tool or _calls_tool(message, required_final_tool_name):
-                break
-            log(
-                "warning",
-                f"  [{phase_name}] {active_model} did not call {required_final_tool_name} under tool_choice=auto"
-                + ("; retrying once with a firmer instruction" if unforced_attempt == 0 else ""),
-            )
-        elapsed_call = time.perf_counter() - t_call
+        request = {"model": active_model, "tools": tools or None, "max_retries": max_request_retries}
+        if force_final_tool and tools and not accepts_forced_tool_choice(active_model):
+            reply = await _request_final_tool_by_instruction(state, messages, **request)
+        else:
+            forced = {"type": "function", "function": {"name": required_final_tool_name}} if force_final_tool else None
+            reply = await _request_reply(state, messages, tool_choice=forced, **request)
+        message, finish_reason, usage = reply
         log(
             "info",
-            f"  [{phase_name}] response in {elapsed_call:.1f}s — "
+            f"  [{phase_name}] response in {time.perf_counter() - t_call:.1f}s — "
             f"finish={finish_reason} "
             f"tokens={getattr(usage, 'prompt_tokens', '?')}→{getattr(usage, 'completion_tokens', '?')}",
         )
 
-        # If the model wants to call tools, execute them
-        if message.tool_calls and tools_for_call:
-            msg_dict = {
-                "role": message.role,
-                "content": message.content,
-                "tool_calls": [tc.model_dump() for tc in message.tool_calls],
-            }
-            messages.append(msg_dict)
-            batch_has_editing_call = any(
-                call.function.name in _extra_handlers and call.function.name != "read_profile" for call in message.tool_calls
+        if message.tool_calls and tools:
+            messages.append(
+                {
+                    "role": message.role,
+                    "content": message.content,
+                    "tool_calls": [tc.model_dump() for tc in message.tool_calls],
+                }
+            )
+            editing_in_batch = any(
+                call.function.name in state.handlers and call.function.name != "read_profile" for call in message.tool_calls
             )
             for tool_call in message.tool_calls:
-                fn = tool_call.function
+                name = tool_call.function.name
                 try:
-                    args = _parse_tool_arguments(fn.arguments)
+                    args = _parse_tool_arguments(tool_call.function.arguments)
                 except ValueError as exc:
-                    # Truncated or otherwise malformed tool arguments used to raise
-                    # out of the loop and abort the whole phase. Hand the model the
-                    # parse error instead so it can reissue the call, and let the
-                    # existing consecutive-error escalation react if it cannot.
-                    consecutive_tool_errors += 1
-                    log("warning", f"    🔧 {fn.name} → malformed arguments: {exc}")
-                    messages.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tool_call.id,
-                            "content": (
-                                f"Error: arguments for '{fn.name}' were not valid JSON ({exc}). "
-                                "Reissue the call with complete, valid JSON. If the payload is long, "
-                                "split it across several smaller calls."
-                            ),
-                        }
+                    state.consecutive_tool_errors += 1
+                    log("warning", f"    🔧 {name} → malformed arguments: {exc}")
+                    content = (
+                        f"Error: arguments for '{name}' were not valid JSON ({exc}). "
+                        "Reissue the call with complete, valid JSON. If the payload is long, "
+                        "split it across several smaller calls."
                     )
-                    continue
-                if fn.name == "web_search":
-                    tool_trace["search_calls"] += 1
-                    tool_trace["web_search_calls"] += 1
-                    query = args.get("query", "")
-                    log("info", f"    🔍 {query}")
-                    search_results = await _await_with_run_budget(
-                        _serper_search(
-                            query,
-                            race_id=race_id,
-                            **({"run_budget": run_budget} if run_budget else {}),
-                        ),
-                        run_budget=run_budget,
-                        requested_timeout=SEARCH_TOOL_TIMEOUT_SECONDS,
-                        operation="Searlo search",
-                        timeout_result=[],
-                        timeout_exception=search_timeout_unavailable,
-                    )
-                    log("debug", f"    🔍 got {len(search_results)} results")
-                    for search_result in search_results:
-                        if isinstance(search_result, dict):
-                            result_url = str(search_result.get("url") or search_result.get("link") or "").strip()
-                            if result_url:
-                                researched_urls.add(result_url)
-                    messages.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tool_call.id,
-                            "content": context.prepare_tool_result("web_search", search_results),
-                        }
-                    )
-                elif fn.name == "web_image_search":
-                    tool_trace["search_calls"] += 1
-                    query = args.get("query", "")
-                    log("info", f"    🖼️ {query}")
-                    search_results = await _await_with_run_budget(
-                        _serper_image_search(
-                            query,
-                            race_id=race_id,
-                            **({"run_budget": run_budget} if run_budget else {}),
-                        ),
-                        run_budget=run_budget,
-                        requested_timeout=SEARCH_TOOL_TIMEOUT_SECONDS,
-                        operation="Searlo image search",
-                        timeout_result=[],
-                        timeout_exception=search_timeout_unavailable,
-                    )
-                    log("debug", f"    🖼️ got {len(search_results)} results")
-                    messages.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tool_call.id,
-                            "content": context.prepare_tool_result("web_image_search", search_results),
-                        }
-                    )
-                elif fn.name == "fetch_page":
-                    tool_trace["page_fetches"] += 1
-                    url = args.get("url", "")
-                    log("info", f"    📄 fetching {url[:80]}")
-                    page_text = await _await_with_run_budget(
-                        _fetch_page(url),
-                        run_budget=run_budget,
-                        requested_timeout=30.0,
-                        operation="page fetch",
-                        timeout_result="[Page fetch timed out; use another source.]",
-                    )
-                    log("debug", f"    📄 got {len(page_text)} chars")
-                    if page_text and len(page_text) >= 100 and not page_text.lstrip().startswith("["):
-                        fetched_urls.add(url)
-                        researched_urls.add(url)
-                    fetch_hint = _page_fetch_log_hint(url, page_text)
-                    if fetch_hint:
-                        log("warning", f"    📄 {fetch_hint}")
-                    messages.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tool_call.id,
-                            "content": context.prepare_tool_result("fetch_page", page_text, source_url=url),
-                        }
-                    )
-                elif fn.name == "ballotpedia_lookup":
-                    tool_trace["search_calls"] += 1
-                    candidate_name = args.get("candidate_name", "")
-                    log("info", f"    📋 Ballotpedia lookup: {candidate_name}")
-                    bp_data = await _await_with_run_budget(
-                        _ballotpedia_lookup(candidate_name, state=state_name_for_race(race_id)),
-                        run_budget=run_budget,
-                        requested_timeout=20.0,
-                        operation="Ballotpedia candidate lookup",
-                        timeout_result={"found": False, "error": "Candidate lookup timed out."},
-                    )
-                    log("debug", f"    📋 found={bp_data.get('found')}")
-                    messages.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tool_call.id,
-                            "content": context.prepare_tool_result("ballotpedia_lookup", bp_data),
-                        }
-                    )
-                elif fn.name == "ballotpedia_election_lookup":
-                    tool_trace["search_calls"] += 1
-                    election_race_id = args.get("race_id", race_id or "")
-                    log("info", f"    🗳️  Ballotpedia election lookup: {election_race_id}")
-                    election_data = await _await_with_run_budget(
-                        _ballotpedia_election_lookup(election_race_id),
-                        run_budget=run_budget,
-                        requested_timeout=20.0,
-                        operation="Ballotpedia election lookup",
-                        timeout_result={"found": False, "candidates": [], "error": "Election lookup timed out."},
-                    )
-                    n_found = len(election_data.get("candidates", []))
-                    log("debug", f"    🗳️  found={election_data.get('found')} candidates={n_found}")
-                    # The election lookup fetched and parsed this exact page;
-                    # preserve that provenance just like fetch_page. This does
-                    # not make its names authoritative by itself: roster edits
-                    # still pass source-class, exact-contest, current-cycle, and
-                    # independent completeness adjudication in the handler.
-                    election_url = str(election_data.get("page_url") or "").strip()
-                    if election_data.get("found") is True and n_found > 0 and election_url.startswith(("http://", "https://")):
-                        fetched_urls.add(election_url)
-                        researched_urls.add(election_url)
-                    messages.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tool_call.id,
-                            "content": context.prepare_tool_result("ballotpedia_election_lookup", election_data),
-                        }
-                    )
-                elif fn.name == "finish_no_changes" and allow_no_change_after_search:
-                    reason = str(args.get("reason") or "").strip()
-                    evidence_url = str(args.get("evidence_url") or "").strip()
-                    normalized_researched = {url.rstrip("/").casefold() for url in researched_urls}
-                    if tool_trace["search_calls"] != 1 or tool_trace["web_search_calls"] != 1:
-                        handler_result = (
-                            "Error: the no-change shortcut requires exactly one current web_search and no other "
-                            "search calls; continue the normal phase."
-                        )
-                    elif tool_trace["editing_calls"] or batch_has_editing_call:
-                        handler_result = "Error: edits already occurred; finish the normal phase instead."
-                    elif not reason:
-                        handler_result = "Error: explain why the current evidence supports no material change."
-                    elif evidence_url.rstrip("/").casefold() not in normalized_researched:
-                        handler_result = "Error: evidence_url must come from this phase's current search results."
-                    else:
-                        tool_trace["no_change_confirmed"] = True
-                        tool_trace["no_change_reason"] = reason
-                        tool_trace["no_change_evidence_url"] = evidence_url
-                        log("info", f"  [{phase_name}] fast no-change exit: {reason}")
-                        return {"_tool_trace": tool_trace}
-                    messages.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tool_call.id,
-                            "content": handler_result,
-                        }
-                    )
-                elif fn.name in _extra_handlers:
-                    if fn.name != "read_profile":
-                        tool_trace["editing_calls"] += 1
-                    log("info", f"    🔧 {fn.name}({', '.join(f'{k}={v!r}' for k, v in args.items())})")
-                    args["_research_trace"] = {
-                        "researched_urls": sorted(researched_urls),
-                        "fetched_urls": sorted(fetched_urls),
-                    }
-                    # Reading-comprehension judgments about roster evidence need a
-                    # network call, and the editing handlers are synchronous. Resolve
-                    # them here — where we are already async — and hand the handler
-                    # finished verdicts, exactly as the research trace is handed over.
-                    adjudications = await collect_roster_adjudications(
-                        tool_name=fn.name,
-                        args=args,
-                        race_id=race_id or "",
-                        contest_label=contest_label,
-                        run_budget=run_budget,
-                    )
-                    if adjudications:
-                        args["_adjudications"] = adjudications
-                    abort_repeated_block = False
-                    try:
-                        if fn.name == "read_profile" and context_budget.narrow_phase and args.get("section", "full") == "full":
-                            handler_result = (
-                                "Full-profile reads are not available in this narrow phase. "
-                                "Read section='candidate' with candidate_name, or section='issues'."
-                            )
-                        else:
-                            handler_result = _extra_handlers[fn.name](args)
-                        if fn.name == required_final_tool_name and not _tool_result_is_error(handler_result):
-                            required_final_tool_succeeded = True
-                            tool_trace["required_final_tool_succeeded"] = True
-                        if _tool_result_is_error(handler_result):
-                            consecutive_tool_errors += 1
-                            blocked_detail = " ".join(str(handler_result).split())[:1200]
-                            blocked_key = (fn.name, blocked_detail.casefold())
-                            blocked_tool_error_counts[blocked_key] = blocked_tool_error_counts.get(blocked_key, 0) + 1
-                            abort_repeated_block = bool(
-                                fn.name == required_final_tool_name
-                                and tool_errors_escalated
-                                and blocked_tool_error_counts[blocked_key] >= 3
-                            )
-                            if fn.name == required_final_tool_name:
-                                required_final_recovery_pending = True
-                            log("warning", f"    🔧 {fn.name} → BLOCKED: {blocked_detail}")
-                        else:
-                            consecutive_tool_errors = 0
-                            log("info", f"    🔧 {fn.name} → OK")
-                    except Exception as exc:
-                        handler_result = f"Error: {exc}"
-                        log("warning", f"    🔧 {fn.name} → {exc}")
-                    messages.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tool_call.id,
-                            "content": context.prepare_tool_result(fn.name, handler_result),
-                        }
-                    )
-                    if abort_repeated_block:
-                        tool_trace["repeated_blocked_tool_abort"] = True
-                        raise RuntimeError(
-                            f"[{phase_name}] aborting after {blocked_tool_error_counts[blocked_key]} identical "
-                            f"blocked {fn.name} calls following model escalation: {blocked_detail}"
-                        )
                 else:
-                    log("warning", f"    ⚠️ Unknown tool: {fn.name}")
-                    messages.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tool_call.id,
-                            "content": f"Error: unknown tool '{fn.name}'",
-                        }
-                    )
-            if consecutive_tool_errors >= 2 and tool_error_escalation_model and not tool_errors_escalated:
-                tool_errors_escalated = True
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": (
-                            "Multiple editing calls were blocked by evidence guards. Do not repeat those calls "
-                            "with the same sources. Review the blocked results and all research already collected, "
-                            "then pivot to higher-priority official evidence. Only retry an edit when the new "
-                            "evidence directly satisfies the guard; otherwise leave the roster unchanged."
-                        ),
-                    }
+                    if name in _BUILTIN_TOOLS:
+                        content = await _BUILTIN_TOOLS[name](state, args)
+                    elif name == "finish_no_changes" and allow_no_change_after_search:
+                        content = _no_change_problem(state, args, editing_in_batch=editing_in_batch)
+                        if content is None:
+                            return {"_tool_trace": trace}
+                    elif name in state.handlers:
+                        content = await _run_phase_tool(state, name, args)
+                    else:
+                        log("warning", f"    ⚠️ Unknown tool: {name}")
+                        content = f"Error: unknown tool '{name}'"
+                messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": content})
+
+            if escalate_on_tool_errors and stronger_model and not state.escalated and state.consecutive_tool_errors >= 2:
+                state.escalated = True
+                tell_model(
+                    "Multiple editing calls were blocked by evidence guards. Do not repeat those calls "
+                    "with the same sources. Review the blocked results and all research already collected, "
+                    "then pivot to higher-priority official evidence. Only retry an edit when the new "
+                    "evidence directly satisfies the guard; otherwise leave the roster unchanged."
                 )
-                log(
-                    "warning",
-                    f"  [{phase_name}] repeated blocked edits; escalating subsequent synthesis to "
-                    f"{tool_error_escalation_model}",
-                )
-            if required_final_tool_succeeded:
-                return {"_tool_trace": tool_trace} if return_tool_trace else {}
+                log("warning", f"  [{phase_name}] repeated blocked edits; escalating subsequent synthesis to {stronger_model}")
+            if trace["required_final_tool_succeeded"]:
+                return {"_tool_trace": trace} if return_tool_trace else {}
             continue
 
-        # No tool calls — in tools_mode this means the LLM is done editing
         if tools_mode:
-            if required_final_tool_name and not required_final_tool_succeeded:
+            if required_final_tool_name:
                 messages.append(message.model_dump())
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": required_final_instruction
-                        or f"You have not completed the task. Call {required_final_tool_name} before stopping.",
-                    }
+                tell_model(
+                    required_final_instruction
+                    or f"You have not completed the task. Call {required_final_tool_name} before stopping."
                 )
-                log(
-                    "warning",
-                    f"  [{phase_name}] model stopped before {required_final_tool_name}; requiring finalization",
-                )
+                log("warning", f"  [{phase_name}] model stopped before {required_final_tool_name}; requiring finalization")
                 continue
             log("info", f"  [{phase_name}] tools-mode complete (no more tool calls)")
-            return {"_tool_trace": tool_trace} if return_tool_trace else {}
-
-        # Normal json mode — try to parse the answer
-        content = message.content or ""
+            return {"_tool_trace": trace} if return_tool_trace else {}
 
         if finish_reason == "length":
-            log("warning", f"  [{phase_name}] response truncated (finish_reason=length) — retrying with brevity prompt")
-            messages.append(message.model_dump())
-            messages.append(
-                {
-                    "role": "user",
-                    "content": (
-                        "Your previous response was cut off because it was too long. "
-                        "Please return a shorter JSON object. Use concise string values "
-                        "(under 200 characters each), omit optional or redundant fields, "
-                        "and return ONLY the JSON with no markdown fences or extra text."
-                    ),
-                }
+            problem = "response truncated (finish_reason=length)"
+            correction = (
+                "Your previous response was cut off because it was too long. "
+                "Please return a shorter JSON object. Use concise string values "
+                "(under 200 characters each), omit optional or redundant fields, "
+                "and return ONLY the JSON with no markdown fences or extra text."
             )
-            continue
-
-        try:
-            parsed = _extract_json(content)
-            log("info", f"  [{phase_name}] JSON parsed OK")
-            return parsed
-        except (json.JSONDecodeError, ValueError) as exc:
-            _json_parse_failures += 1
-            if _json_parse_failures >= _MAX_JSON_RETRIES:
-                raise RuntimeError(
-                    f"[{phase_name}] failed to produce valid JSON after " f"{_json_parse_failures} attempts. Last error: {exc}"
+        else:
+            try:
+                parsed = _extract_json(message.content or "")
+                log("info", f"  [{phase_name}] JSON parsed OK")
+                return parsed
+            except ValueError as exc:
+                json_invalid = True
+                problem = str(exc)
+                correction = (
+                    f"Your response was not valid JSON. Parse error: {exc}. "
+                    "Common causes: using None/True/False instead of null/true/false, "
+                    "unescaped quotes or backslashes inside string values, or text "
+                    "appended after the closing brace. "
+                    "Return ONLY the raw JSON object — no markdown, no explanation, "
+                    "no trailing text whatsoever."
                 )
-            log("warning", f"  [{phase_name}] bad JSON ({exc}) — retry {_json_parse_failures}/{_MAX_JSON_RETRIES}")
-            messages.append(message.model_dump())
-            messages.append(
-                {
-                    "role": "user",
-                    "content": (
-                        f"Your response was not valid JSON. Parse error: {exc}. "
-                        "Common causes: using None/True/False instead of null/true/false, "
-                        "unescaped quotes or backslashes inside string values, or text "
-                        "appended after the closing brace. "
-                        "Return ONLY the raw JSON object — no markdown, no explanation, "
-                        "no trailing text whatsoever."
-                    ),
-                }
+        failed_answers += 1
+        if failed_answers >= MAX_JSON_ATTEMPTS:
+            raise RuntimeError(
+                f"[{phase_name}] failed to produce valid JSON after {failed_answers} attempts. Last error: {problem}"
             )
-            continue
+        log("warning", f"  [{phase_name}] bad JSON answer {failed_answers}/{MAX_JSON_ATTEMPTS}: {problem}")
+        messages.append(message.model_dump())
+        tell_model(correction)
 
     if tools_mode:
         log("warning", f"  [{phase_name}] tools-mode hit max iterations — returning")
-        tool_trace["max_iterations_reached"] = True
-        return {"_tool_trace": tool_trace} if return_tool_trace else {}
+        trace["max_iterations_reached"] = True
+        return {"_tool_trace": trace} if return_tool_trace else {}
     raise RuntimeError(f"[{phase_name}] did not produce output within {max_iterations} iterations")

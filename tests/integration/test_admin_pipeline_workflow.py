@@ -68,7 +68,7 @@ def test_admin_queue_failure_retry_and_publish_is_local_only(monkeypatch):
         patch("gcs_helpers._gcs_get_race_json", return_value=draft),
         patch("gcs_helpers.publish_race_to_gcs") as publish,
         patch("gcs_helpers.update_gcs_summaries_json") as update_summaries,
-        patch("routers.races_admin._assert_publishable_race"),
+        patch("routers.races_admin.drafts._assert_publishable_race"),
     ):
         client = TestClient(app_module.app)
 

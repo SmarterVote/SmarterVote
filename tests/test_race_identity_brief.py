@@ -109,7 +109,7 @@ def test_race_identity_context_reports_not_locked_when_nothing_recorded():
 
 @pytest.mark.asyncio
 async def test_research_issue_unit_includes_locked_identity_in_prompt():
-    from pipeline_client.agent.phases import _research_issue_unit
+    from pipeline_client.agent.phases.issues import _research_issue_unit
 
     identity_text = "Locked race identity (do not drift from this exact contest):\n- Office: Governor\n- State: Alabama"
 
@@ -138,7 +138,7 @@ async def test_research_issue_unit_includes_locked_identity_in_prompt():
 @pytest.mark.asyncio
 async def test_research_issue_unit_defaults_to_not_locked_notice():
     """Callers that omit race_identity_context still get an explicit notice, not a blank gap."""
-    from pipeline_client.agent.phases import _research_issue_unit
+    from pipeline_client.agent.phases.issues import _research_issue_unit
 
     with patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock) as mock_loop:
         await _research_issue_unit(
@@ -216,7 +216,7 @@ async def test_finance_polling_forecast_prompts_include_locked_race_identity():
 
 @pytest.mark.asyncio
 async def test_iteration_pass_prompts_include_locked_race_identity():
-    from pipeline_client.agent.phases import _run_iteration_pass
+    from pipeline_client.agent.phases.iteration import _run_iteration_pass
 
     race_json = {
         "id": "al-governor-2026",
@@ -292,7 +292,7 @@ async def test_run_reviews_includes_locked_race_identity_for_roster_audit(monkey
         return {"model": provider, "verdict": "approved", "flags": [], "summary": ""}
 
     with (
-        patch("pipeline_client.agent.review._run_single_review", side_effect=capture_review),
+        patch("pipeline_client.agent.review.run_single_review", side_effect=capture_review),
         patch("pipeline_client.agent.review.check_profile_links", new_callable=AsyncMock, return_value=None),
     ):
         await run_reviews("ga-governor-2026", race_json)
@@ -306,14 +306,14 @@ async def test_run_reviews_includes_locked_race_identity_for_roster_audit(monkey
 
 @pytest.mark.asyncio
 async def test_run_single_review_formats_locked_identity_into_prompt():
-    from pipeline_client.agent.review import _run_single_review
+    from pipeline_client.agent.review import run_single_review
 
     review_response = json.dumps({"verdict": "approved", "summary": "Looks good.", "flags": []})
     identity_text = "Locked race identity (do not drift from this exact contest):\n- Office: Governor\n- State: Georgia"
 
     with patch("pipeline_client.agent.review._call_review_model", new_callable=AsyncMock) as mock_call:
-        mock_call.return_value = review_response
-        result = await _run_single_review(
+        mock_call.return_value = (review_response, {})
+        result = await run_single_review(
             "ga-governor-2026",
             '{"id": "ga-governor-2026"}',
             provider="claude",

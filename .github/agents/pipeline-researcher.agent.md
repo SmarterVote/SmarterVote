@@ -21,13 +21,16 @@ You are a specialized agent for editing the SmarterVote AI research pipeline. Yo
 | ----------------------------------------- | ------------------------------------------------ |
 | `pipeline_client/agent/agent.py`          | Entry point (`run_agent`) — dispatches to `_run_fresh` / `_run_update` |
 | `pipeline_client/agent/phases/`           | Phase package: one module per phase (`discovery.py`, `issues.py`, `finance.py`, …) plus `fresh_run.py` / `update_run.py` orchestration |
-| `pipeline_client/agent/roster_adjudicator.py` | LLM adjudication of roster evidence claims |
+| `pipeline_client/agent/roster_evidence.py` | Free structural checks on roster sources, and the verdict lookup that fails closed |
+| `pipeline_client/agent/roster_adjudicator.py` | Paid LLM verdicts on roster claims, asked for only after the free checks pass |
 | `pipeline_client/agent/llm.py`            | LLM request loop (`_agent_loop`)                 |
 | `pipeline_client/agent/prompts.py`        | All LLM prompt templates                         |
 | `pipeline_client/agent/tools.py`          | Tool definitions fed to the LLM                  |
-| `pipeline_client/agent/handlers.py`       | LLM response parsing and extraction              |
+| `pipeline_client/agent/handlers/`         | Editing-tool handlers, one module per area (`roster.py`, `candidate.py`, `polls.py`, …) |
 | `pipeline_client/agent/web_tools.py`      | Serper search, page fetch, image search          |
-| `pipeline_client/agent/review.py`         | Multi-LLM review (Claude/Gemini/Grok)            |
+| `pipeline_client/agent/review.py`         | The four model reviewers (Claude/Gemini/Grok/MiniMax) |
+| `pipeline_client/agent/review_cycle.py`   | Review step and iteration rounds                 |
+| `pipeline_client/agent/review_grading.py` | Validation grade and stale reviews               |
 | `pipeline_client/agent/images.py`         | Candidate image resolution                       |
 | `pipeline_client/agent/ballotpedia.py`    | Ballotpedia scraping                             |
 | `pipeline_client/agent/search_cache.py`   | SQLite search cache (7-day TTL)                  |

@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 from shared.pipeline_config import FreshnessConfig
 from shared.race_titles import apply_canonical_race_title
 
+from ..errors import is_control_flow_exception
 from ..handlers import _make_editing_handlers
 from ..prompts import (
     ROSTER_SYNC_SYSTEM,
@@ -20,7 +21,7 @@ from ..prompts import (
 )
 from ..roster import backfill_source_timestamps
 from ..roster_adjudicator import format_contest_label
-from ..run_budget import RunBudget, RunBudgetExceeded
+from ..run_budget import RunBudget
 from ..selection import _scale_iterations, _select_target_candidates
 from ..tools import (
     CANDIDATE_TOOLS,
@@ -43,7 +44,7 @@ from ._common import (
 )
 from .context import PhaseContext
 from .discovery import _record_provisional_roster, _sanitize_roster
-from .forecast import forecast_evidence_key
+from .forecast_guard import forecast_evidence_key
 from .fresh_run import _run_fresh
 from .shared_runner import _run_shared_phases
 
@@ -298,9 +299,9 @@ async def _run_update(
                 roster_trace = roster_result.get("_tool_trace") or {}
                 roster_no_change_confirmed = bool(roster_trace.get("no_change_confirmed"))
                 roster_sync_succeeded = bool(roster_trace.get("required_final_tool_succeeded") or roster_no_change_confirmed)
-            except RunBudgetExceeded:
-                raise
             except Exception as exc:
+                if is_control_flow_exception(exc):
+                    raise
                 log("warning", f"  Roster sync failed: {exc} — keeping existing roster")
                 _record_step_failure(race_json, "discovery", RunFailureReason.ROSTER_VERIFICATION_FAILED, str(exc))
 
@@ -390,9 +391,9 @@ async def _run_update(
                         race_json["pipeline_state"].pop("roster_finalization_pending", None)
                         _clear_recovered_roster_verification_failure(race_json)
                 _sanitize_roster(race_json, log)
-            except RunBudgetExceeded:
-                raise
             except Exception as exc:
+                if is_control_flow_exception(exc):
+                    raise
                 log("warning", f"  Roster verify failed: {exc} — keeping post-sync roster")
                 _record_step_failure(race_json, "discovery", RunFailureReason.ROSTER_VERIFICATION_FAILED, str(exc))
             _mark_pipeline_unit_complete(race_json, "discovery.roster_verify")
@@ -476,9 +477,9 @@ async def _run_update(
                     skipped_units = set(race_json["pipeline_state"].get("skipped_units") or [])
                     skipped_units.add("discovery.metadata")
                     race_json["pipeline_state"]["skipped_units"] = sorted(skipped_units)
-            except RunBudgetExceeded:
-                raise
             except Exception as exc:
+                if is_control_flow_exception(exc):
+                    raise
                 log("warning", f"  Update meta phase failed: {exc} — keeping existing meta")
             _mark_pipeline_unit_complete(race_json, "discovery.metadata")
         else:

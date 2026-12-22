@@ -11,7 +11,8 @@ from datetime import datetime, timezone
 import pytest
 
 from pipeline_client.agent.phases.forecast import deterministic_forecast_text, replace_unverified_forecast_text
-from pipeline_client.agent.review import NEUTRALITY_SCORE_CAP, check_profile_quality, compute_validation_grade
+from pipeline_client.agent.review_grading import NEUTRALITY_SCORE_CAP, compute_validation_grade
+from pipeline_client.agent.review_quality import check_profile_quality
 from shared.models import ValidationGrade
 from shared.neutrality import find_loaded_language, is_neutrality_flag, neutrality_flags
 from shared.party_labels import normalize_party

@@ -27,7 +27,6 @@ async def _no_links(*_a, **_kw):
 def _patch_packet(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     monkeypatch.setattr(review_module, "check_profile_links", _no_links)
-    monkeypatch.setattr(review_module, "validate_semantic_review_packet", lambda *a, **k: None)
     monkeypatch.setattr(review_module, "build_semantic_review_packet", lambda race: {"race": "x"})
     monkeypatch.setattr(review_module, "serialize_semantic_review_packet", lambda packet: "{}")
 
@@ -52,6 +51,16 @@ def test_anthropic_reviewer_call_gets_raised_cap_within_catalog_limit():
     assert raw == VALID
 
 
+@pytest.mark.parametrize("cheap_mode", [True, False], ids=["default", "premium"])
+def test_every_review_seat_asks_for_low_reasoning_effort(monkeypatch, cheap_mode):
+    _patch_packet(monkeypatch)
+    mock = AsyncMock(return_value=_fake_response(VALID))
+    with patch("pipeline_client.agent.review._call_openrouter", mock):
+        asyncio.run(review_module.run_reviews("x-2026", {"candidates": []}, cheap_mode=cheap_mode))
+
+    assert [call.kwargs["reasoning_effort"] for call in mock.await_args_list] == ["low"] * len(REVIEW_PROVIDERS)
+
+
 def test_review_cap_is_clamped_to_model_maximum(monkeypatch):
     small = SimpleNamespace(max_completion_tokens=4096)
     monkeypatch.setitem(review_module.MODEL_CATALOG, "test/small-model", small)
@@ -66,7 +75,7 @@ def test_review_prompt_bounds_flag_count():
         return VALID, _usage()
 
     with patch.object(review_module, "_call_review_model", fake_call):
-        result = asyncio.run(review_module._run_single_review("x-2026", "{}", provider="claude"))
+        result = asyncio.run(review_module.run_single_review("x-2026", "{}", provider="claude"))
 
     assert result is not None
     assert f"at most {review_module.REVIEW_MAX_FLAGS} flags" in captured[0]
@@ -84,7 +93,7 @@ def test_truncated_reply_is_retried_once_with_tighter_bound():
 
     metrics: dict = {}
     with patch.object(review_module, "_call_review_model", fake_call):
-        result = asyncio.run(review_module._run_single_review("x-2026", "{}", provider="claude", metrics_sink=metrics))
+        result = asyncio.run(review_module.run_single_review("x-2026", "{}", provider="claude", metrics_sink=metrics))
 
     assert result is not None and result["score"] == 92
     assert len(calls) == 2
@@ -203,7 +212,7 @@ def test_truncated_object_with_inner_list_triggers_retry():
         return VALID, _usage()
 
     with patch.object(review_module, "_call_review_model", fake_call):
-        result = asyncio.run(review_module._run_single_review("x-2026", "{}", provider="claude"))
+        result = asyncio.run(review_module.run_single_review("x-2026", "{}", provider="claude"))
 
     assert result is not None and result["score"] == 92
     assert len(calls) == 2
@@ -219,7 +228,7 @@ def test_list_reply_is_treated_as_parse_failure_and_retried():
         return VALID, _usage()
 
     with patch.object(review_module, "_call_review_model", fake_call):
-        result = asyncio.run(review_module._run_single_review("x-2026", "{}", provider="claude"))
+        result = asyncio.run(review_module.run_single_review("x-2026", "{}", provider="claude"))
 
     assert result is not None and result["score"] == 92
     assert len(calls) == 2

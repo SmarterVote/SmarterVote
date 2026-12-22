@@ -4,6 +4,7 @@ All HTTP-level infrastructure for the research agent lives here.
 """
 
 import asyncio
+import io
 import ipaddress
 import logging
 import os
@@ -11,10 +12,12 @@ import random
 import re
 import socket
 import weakref
+import zipfile
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional
 from urllib.parse import urljoin, urlparse
+from xml.etree import ElementTree
 
 import httpx
 
@@ -40,7 +43,6 @@ _SEARCH_MAX_QUERY_CHARS = 500
 
 #: Set by the results phase: a count cached an hour ago is a wrong count.
 _fresh_reads_only: ContextVar[bool] = ContextVar("fresh_reads_only", default=False)
-
 
 #: Every page and search result text read inside fresh_web_reads, so a reported
 #: count can be checked against what was actually read.
@@ -88,15 +90,11 @@ def _get_search_cache():
 
 def _strip_html(html: str) -> str:
     """Strip HTML tags and collapse whitespace to get readable page text."""
-    # Remove script/style blocks entirely
     text = re.sub(r"<(script|style|noscript)[^>]*>.*?</\1>", "", html, flags=re.DOTALL | re.IGNORECASE)
-    # Remove HTML comments
     text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
     # Replace block-level tags with newlines so paragraphs stay readable
     text = re.sub(r"</(p|div|li|h[1-6]|tr|br)[^>]*>", "\n", text, flags=re.IGNORECASE)
-    # Remove all remaining tags
     text = re.sub(r"<[^>]+>", " ", text)
-    # Decode common HTML entities
     for entity, char in [
         ("&amp;", "&"),
         ("&lt;", "<"),
@@ -106,11 +104,9 @@ def _strip_html(html: str) -> str:
         ("&#39;", "'"),
     ]:
         text = text.replace(entity, char)
-    # Collapse whitespace
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
-    # Strip ASCII control characters that are invalid in JSON strings
-    # (keep \x09 tab, \x0a newline, \x0d carriage-return)
+    # Control characters are invalid in JSON strings; keep tab, newline and carriage return.
     text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
     return text.strip()
 
@@ -122,7 +118,13 @@ def _strip_html(html: str) -> str:
 _PAGE_MAX_CHARS = 16000
 _PAGE_MIN_USEFUL_CHARS = 300
 _PAGE_PROXY_RETRY_CHARS = 900
-_BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+_BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+_BROWSER_HTML_HEADERS = {
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Cache-Control": "no-cache",
+    "Pragma": "no-cache",
+}
 
 # ---------------------------------------------------------------------------
 # URL validation (SSRF protection)
@@ -134,16 +136,13 @@ class UnsafeURLError(ValueError):
 
 
 class UnresolvableHostError(httpx.ConnectError):
-    """The URL's host did not resolve. Raised instead of letting the fetch proceed.
+    """The URL's host did not resolve, so the fetch must not proceed.
 
-    A ``ConnectError`` (not a ``ValueError``) so callers keep treating it like the
-    connection failure it is: the message carries the resolver's own text, which
-    the link checker uses to tell a dead host from a transient DNS blip.
+    The message carries the resolver's own text, which the link checker uses to tell a dead host from a DNS blip.
     """
 
 
-# Address ranges that ``ipaddress``'s is_* properties do not all cover on every
-# supported Python version (e.g. carrier-grade NAT is not ``is_private``).
+# ``ipaddress``'s is_* properties miss some of these (carrier-grade NAT is not ``is_private``).
 _BLOCKED_NETWORKS = [
     ipaddress.ip_network("0.0.0.0/8"),  # "this network"
     ipaddress.ip_network("10.0.0.0/8"),  # RFC 1918
@@ -159,8 +158,6 @@ _BLOCKED_NETWORKS = [
     ipaddress.ip_network("fc00::/7"),  # IPv6 ULA
     ipaddress.ip_network("fe80::/10"),  # IPv6 link-local
 ]
-# Backward-compatible name.
-_PRIVATE_NETWORKS = _BLOCKED_NETWORKS
 
 
 def _is_blocked_address(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -229,9 +226,7 @@ def _check_host_addresses(hostname: str) -> None:
 def _validate_url(url: str) -> None:
     """Raise if the URL uses a disallowed scheme or targets a non-public address.
 
-    ``UnsafeURLError`` (a ``ValueError``) for a blocked target, and
-    ``UnresolvableHostError`` when the host does not resolve — resolution
-    failures fail closed rather than letting the fetch resolve it again itself.
+    A host that does not resolve fails closed too, because the fetch would resolve it again itself.
     Blocking: use ``_validate_url_async`` from coroutines.
     """
     _check_host_addresses(_url_hostname(url))
@@ -251,9 +246,7 @@ async def ssrf_request_hook(request: httpx.Request) -> None:
     await _validate_url_async(str(request.url))
 
 
-# Raw response bodies larger than this are never buffered in full. Pages are cut
-# to _PAGE_MAX_CHARS of text anyway; the cap bounds memory for hostile or huge
-# responses (and decompression bombs, since the cap applies after decoding).
+# Bounds memory for hostile or huge responses, decompression bombs included: the cap applies after decoding.
 MAX_PAGE_BYTES = 5 * 1024 * 1024
 
 
@@ -360,11 +353,8 @@ _UNUSABLE_PAGE_MARKERS = [
     "our systems have detected unusual traffic",
 ]
 
-# Block/interstitial pages (Cloudflare challenges, 403 bodies, "enable JavaScript"
-# shells) are small, and their marker sits in the title or opening lines. Real
-# content pages routinely use the same words in prose ("cut your Social Security
-# check", "should be forbidden", "access denied to voters"), so the markers only
-# count when the whole page is short or the marker appears near the top.
+# Real pages use these words in prose ("access denied to voters"), so a marker counts only when the page is short
+# or the marker is near the top, as on block pages.
 _UNUSABLE_MARKER_MAX_PAGE_CHARS = 1500
 _UNUSABLE_MARKER_HEAD_CHARS = 300
 
@@ -462,9 +452,7 @@ _POLICY_URL_PATH_TOKENS = [
 # Per-event-loop HTTP client singletons
 # ---------------------------------------------------------------------------
 
-# Keyed weakly by the loop object itself (not ``id(loop)``, which is reused after
-# a loop is collected): entries vanish with their loop, and clients of loops that
-# are closed but still referenced are pruned on the next lookup.
+# Keyed weakly by the loop object, not ``id(loop)``, which is reused after a loop is collected.
 _fetch_clients_by_loop: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = weakref.WeakKeyDictionary()
 _search_clients_by_loop: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = (
     weakref.WeakKeyDictionary()
@@ -492,9 +480,8 @@ def _get_fetch_client() -> httpx.AsyncClient:
 
 TEXT_PROXY_BASE = "https://r.jina.ai/"
 
-# Anonymous r.jina.ai is aggressively rate limited and answers 403/429 once the
-# shared quota is spent — which looks identical to "the site blocked us" at every
-# call site. Configure JINA_API_KEY to get the authenticated quota.
+# Without JINA_API_KEY, r.jina.ai answers 403/429 once the shared quota is spent, which looks like the site
+# blocking us.
 _proxy_attempts = 0
 _proxy_failures = 0
 _proxy_outage_logged = False
@@ -513,12 +500,7 @@ def text_proxy_headers() -> Dict[str, str]:
 
 
 def record_proxy_result(*, ok: bool) -> None:
-    """Track proxy health so a systemic outage is visible instead of silent.
-
-    Every roster/evidence path degrades to unsourced guesses when the proxy is
-    down, so a run that never lands a single proxy fetch should say so loudly
-    rather than emit one indistinguishable per-URL failure at a time.
-    """
+    """Track proxy health, and warn once when every attempt of a run has failed."""
     global _proxy_attempts, _proxy_failures, _proxy_outage_logged
     _proxy_attempts += 1
     if not ok:
@@ -539,38 +521,19 @@ def record_proxy_result(*, ok: bool) -> None:
         )
 
 
-def proxy_health_snapshot() -> Dict[str, int]:
-    return {"attempts": _proxy_attempts, "failures": _proxy_failures}
-
-
 _TABULAR_EXTENSIONS = (".xlsx", ".xlsm", ".csv", ".tsv")
 
 
 def is_tabular_document(url: str) -> bool:
-    """True for spreadsheet/CSV URLs the text proxy cannot render.
-
-    Several states publish their certified candidate list as a spreadsheet.
-    r.jina.ai answers 422 for those even though the file downloads fine, so the
-    authoritative roster source was simply unreadable and roster finalization
-    deadlocked with no way forward.
-    """
+    """True for spreadsheet/CSV URLs, which states use for certified candidate lists and the text proxy answers 422 for."""
     path = urlparse(url or "").path.lower()
     return path.endswith(_TABULAR_EXTENSIONS)
 
 
 def _xlsx_to_text(payload: bytes) -> str:
-    """Extract readable rows from an .xlsx without a spreadsheet dependency.
-
-    An .xlsx is a zip of XML. Shared strings plus the first worksheet is enough
-    to make a candidate filing list legible to the agent, and avoids adding a
-    parser to the worker image for one file format.
-    """
-    import io as _io
-    import zipfile
-    from xml.etree import ElementTree
-
+    """Extract the first worksheet's rows from an .xlsx (a zip of XML) without a spreadsheet dependency."""
     ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
-    with zipfile.ZipFile(_io.BytesIO(payload)) as archive:
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
         shared: List[str] = []
         if "xl/sharedStrings.xml" in archive.namelist():
             root = ElementTree.fromstring(archive.read("xl/sharedStrings.xml"))
@@ -605,7 +568,6 @@ async def _fetch_tabular_document(client: httpx.AsyncClient, url: str) -> Option
     path = urlparse(url).path.lower()
     if path.endswith((".xlsx", ".xlsm")):
         return _xlsx_to_text(resp.content)
-    # CSV/TSV are already text; httpx decodes using the response charset.
     return resp.text
 
 
@@ -630,8 +592,7 @@ async def _fetch_page_text(url: str) -> str:
     try:
         await _validate_url_async(url)
     except UnresolvableHostError:
-        # Fail closed for our own fetches (every direct hop re-validates), but
-        # still let the remote text proxy try: it resolves on its own network.
+        # Direct hops re-validate and fail closed; the text proxy resolves on its own network and may still work.
         pass
     except ValueError as exc:
         logger.warning("Blocked fetch of disallowed URL %s: %s", url, exc)
@@ -646,112 +607,96 @@ async def _fetch_page_text(url: str) -> str:
     if not reserve_page_fetch():
         return "[Page fetch budget reached; use the evidence already collected.]"
 
-    client = _get_fetch_client()
     failure_reasons: List[str] = []
+    text = await _read_page(_get_fetch_client(), url, failure_reasons)
+    if not text:
+        return f"[Failed to fetch {url}: {' | '.join(failure_reasons[:3])}]"
+    if cache:
+        cache.set_page(url, text)
+    return text
 
-    # Spreadsheets download fine but the text proxy rejects them, so fetch and
-    # flatten them here rather than letting an authoritative candidate list come
-    # back as an unusable error.
+
+async def _read_page(client: httpx.AsyncClient, url: str, failure_reasons: List[str]) -> Optional[str]:
+    """Try each way of reading *url* in turn: spreadsheet, direct, text proxy, then the site's other policy pages."""
     if is_tabular_document(url):
         try:
-            tabular_text = await _fetch_tabular_document(client, url)
-            if tabular_text and tabular_text.strip():
-                if len(tabular_text) > _PAGE_MAX_CHARS:
-                    tabular_text = tabular_text[:_PAGE_MAX_CHARS] + f"\n\n[...truncated at {_PAGE_MAX_CHARS} chars]"
-                record_fetched_chars(len(tabular_text))
-                if cache:
-                    cache.set_page(url, tabular_text)
-                return tabular_text
+            text = await _fetch_tabular_document(client, url)
+            if text and text.strip():
+                text = _truncate_page(text)
+                record_fetched_chars(len(text))
+                return text
             failure_reasons.append("tabular document contained no readable rows")
         except Exception as exc:
             failure_reasons.append(f"tabular fetch: {exc}")
 
-    # Some campaign sites block one header/profile but allow another.
-    header_profiles = [
-        {},
-        {
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.9",
-            "Cache-Control": "no-cache",
-            "Pragma": "no-cache",
-        },
-    ]
-
-    for headers in header_profiles:
+    # Some campaign sites block one header profile but allow the other.
+    for headers in (None, _BROWSER_HTML_HEADERS):
         try:
-            resp = await _get_validated(client, url, headers=headers or None, max_bytes=MAX_PAGE_BYTES)
-            resp.raise_for_status()
-            content_type = resp.headers.get("content-type", "")
-            if "html" in content_type or "text" in content_type:
-                text = _strip_html(resp.text)
-            else:
-                text = f"[Non-text content: {content_type}]"
-
-            if _is_unusable_page_text(text):
-                failure_reasons.append("primary_fetch_unusable_content")
-                continue
-            record_fetched_chars(len(text))
-
-            # Some anti-bot pages return HTTP 200 with short generic text. For very
-            # short pages, opportunistically try the proxy and prefer richer content.
-            if len(text.strip()) < _PAGE_PROXY_RETRY_CHARS:
-                try:
-                    proxy_url = text_proxy_url(url)
-                    proxy_resp = await _get_validated(
-                        client, proxy_url, headers=text_proxy_headers(), max_bytes=MAX_PAGE_BYTES
-                    )
-                    proxy_resp.raise_for_status()
-                    proxy_text = proxy_resp.text.strip()
-                    record_proxy_result(ok=not _is_unusable_page_text(proxy_text))
-                    if (not _is_unusable_page_text(proxy_text)) and (len(proxy_text) > len(text) + 200):
-                        if len(proxy_text) > _PAGE_MAX_CHARS:
-                            proxy_text = proxy_text[:_PAGE_MAX_CHARS] + f"\n\n[...truncated at {_PAGE_MAX_CHARS} chars]"
-                        record_fetched_chars(max(0, len(proxy_text) - len(text)))
-                        if cache:
-                            cache.set_page(url, proxy_text)
-                        return proxy_text
-                except Exception as exc:
-                    record_proxy_result(ok=False)
-                    failure_reasons.append(f"short-page proxy probe: {exc}")
-
-            if len(text) > _PAGE_MAX_CHARS:
-                text = text[:_PAGE_MAX_CHARS] + f"\n\n[...truncated at {_PAGE_MAX_CHARS} chars]"
-
-            if cache:
-                cache.set_page(url, text)
-            return text
+            text = _readable_text(await _get_page(client, url, headers))
         except Exception as exc:
             failure_reasons.append(str(exc))
+            continue
+        if _is_unusable_page_text(text):
+            failure_reasons.append("primary_fetch_unusable_content")
+            continue
+        record_fetched_chars(len(text))
+        # Some anti-bot pages return HTTP 200 with short generic text, so a short page is checked against the proxy.
+        if len(text) < _PAGE_PROXY_RETRY_CHARS:
+            try:
+                proxy_text = await _fetch_via_proxy(client, url)
+                if not _is_unusable_page_text(proxy_text) and len(proxy_text) > len(text) + 200:
+                    proxy_text = _truncate_page(proxy_text)
+                    record_fetched_chars(len(proxy_text) - len(text))
+                    return proxy_text
+            except Exception as exc:
+                failure_reasons.append(f"short-page proxy probe: {exc}")
+        return _truncate_page(text)
 
-    # Fallback: jina text proxy often succeeds when direct fetches hit bot checks.
-    proxy_url = text_proxy_url(url)
     try:
-        proxy_resp = await _get_validated(client, proxy_url, headers=text_proxy_headers(), max_bytes=MAX_PAGE_BYTES)
-        proxy_resp.raise_for_status()
-        proxy_text = proxy_resp.text.strip()
-        record_proxy_result(ok=not _is_unusable_page_text(proxy_text))
-        if not _is_unusable_page_text(proxy_text):
-            if len(proxy_text) > _PAGE_MAX_CHARS:
-                proxy_text = proxy_text[:_PAGE_MAX_CHARS] + f"\n\n[...truncated at {_PAGE_MAX_CHARS} chars]"
-            if cache:
-                cache.set_page(url, proxy_text)
-            record_fetched_chars(len(proxy_text))
-            return proxy_text
+        text = await _fetch_via_proxy(client, url)
+        if not _is_unusable_page_text(text):
+            text = _truncate_page(text)
+            record_fetched_chars(len(text))
+            return text
         failure_reasons.append("proxy_unusable_content")
     except Exception as exc:
-        record_proxy_result(ok=False)
         failure_reasons.append(f"proxy: {exc}")
 
-    # Campaign issue pages are often blocked while other site pages remain accessible.
-    # If the requested URL looks like policy/issues content, attempt sitemap-driven recovery.
-    fallback_text = await _try_sitemap_policy_fallback(url, client, failure_reasons)
-    if fallback_text:
-        if cache:
-            cache.set_page(url, fallback_text)
-        record_fetched_chars(len(fallback_text))
-        return fallback_text
+    text = await _try_sitemap_policy_fallback(url, client, failure_reasons)
+    if text:
+        record_fetched_chars(len(text))
+    return text
 
-    return f"[Failed to fetch {url}: {' | '.join(failure_reasons[:3])}]"
+
+async def _get_page(client: httpx.AsyncClient, url: str, headers: Dict[str, str] | None = None) -> httpx.Response:
+    resp = await _get_validated(client, url, headers=headers, max_bytes=MAX_PAGE_BYTES)
+    resp.raise_for_status()
+    return resp
+
+
+async def _fetch_via_proxy(client: httpx.AsyncClient, url: str) -> str:
+    """Fetch *url* through the text proxy, recording whether the proxy delivered a usable page."""
+    try:
+        resp = await _get_page(client, text_proxy_url(url), text_proxy_headers())
+    except Exception:
+        record_proxy_result(ok=False)
+        raise
+    text = resp.text.strip()
+    record_proxy_result(ok=not _is_unusable_page_text(text))
+    return text
+
+
+def _readable_text(resp: httpx.Response) -> str:
+    content_type = resp.headers.get("content-type", "")
+    if "html" in content_type or "text" in content_type:
+        return _strip_html(resp.text)
+    return f"[Non-text content: {content_type}]"
+
+
+def _truncate_page(text: str) -> str:
+    if len(text) <= _PAGE_MAX_CHARS:
+        return text
+    return text[:_PAGE_MAX_CHARS] + f"\n\n[...truncated at {_PAGE_MAX_CHARS} chars]"
 
 
 # ---------------------------------------------------------------------------
@@ -781,58 +726,25 @@ def _extract_policy_segments(text: str) -> List[str]:
     if not cleaned:
         return []
 
-    segments = re.split(r"\n+|(?<=[.!?])\s+", cleaned)
-    selected: List[str] = []
-    seen: set[str] = set()
+    segments = [re.sub(r"\s+", " ", segment).strip() for segment in re.split(r"\n+|(?<=[.!?])\s+", cleaned)]
 
-    for segment in segments:
-        s = re.sub(r"\s+", " ", segment).strip()
-        if len(s) < 30:
-            continue
-        low = s.lower()
-        if any(token in low for token in _LOW_SIGNAL_PAGE_MARKERS):
-            continue
-        if any(marker in low for marker in _BOILERPLATE_SEGMENT_MARKERS):
-            continue
-        if s.count(",") > 20:
-            continue
-        if not any(token in low for token in _POLICY_TEXT_TOKENS):
-            continue
-        key = low[:180]
-        if key in seen:
-            continue
-        seen.add(key)
-        selected.append(s)
-        if len(selected) >= 16:
-            break
+    def select(minimum_chars: int, limit: int, wanted: Callable[[str], bool]) -> List[str]:
+        chosen: Dict[str, str] = {}
+        for segment in segments:
+            low = segment.lower()
+            if len(segment) < minimum_chars or segment.count(",") > 20 or not wanted(low):
+                continue
+            if any(marker in low for marker in _LOW_SIGNAL_PAGE_MARKERS + _BOILERPLATE_SEGMENT_MARKERS):
+                continue
+            chosen.setdefault(low[:180], segment)
+            if len(chosen) >= limit:
+                break
+        return list(chosen.values())
 
-    if selected:
-        return selected
-
-    # Fallback to general substantive prose for campaign pages with sparse issue keywords.
-    for segment in segments:
-        s = re.sub(r"\s+", " ", segment).strip()
-        if len(s) < 60:
-            continue
-        low = s.lower()
-        if any(marker in low for marker in _LOW_SIGNAL_PAGE_MARKERS):
-            continue
-        if any(marker in low for marker in _BOILERPLATE_SEGMENT_MARKERS):
-            continue
-        if s.count(",") > 20:
-            continue
-        if "skip to main content" in low:
-            continue
-        if low.startswith("login") or low.startswith("volunteer"):
-            continue
-        key = low[:180]
-        if key in seen:
-            continue
-        seen.add(key)
-        selected.append(s)
-        if len(selected) >= 8:
-            break
-
+    # Campaign pages with no issue keywords fall back to any substantive prose.
+    selected = select(30, 16, lambda low: any(token in low for token in _POLICY_TEXT_TOKENS)) or select(
+        60, 8, lambda low: "skip to main content" not in low and not low.startswith(("login", "volunteer"))
+    )
     if selected:
         return selected
 
@@ -846,9 +758,8 @@ def _extract_policy_segments(text: str) -> List[str]:
     compact = re.sub(r"\s+", " ", compact).strip()
     compact_low = compact.lower()
     if len(compact) >= 120 and not any(marker in compact_low for marker in _BOILERPLATE_SEGMENT_MARKERS):
-        selected.append(compact[:1200])
-
-    return selected
+        return [compact[:1200]]
+    return []
 
 
 async def _try_sitemap_policy_fallback(url: str, client: httpx.AsyncClient, failure_reasons: List[str]) -> Optional[str]:
@@ -859,48 +770,23 @@ async def _try_sitemap_policy_fallback(url: str, client: httpx.AsyncClient, fail
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         return None
 
-    base = f"{parsed.scheme}://{parsed.netloc}"
-    headers = {
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "en-US,en;q=0.9",
-        "Cache-Control": "no-cache",
-        "Pragma": "no-cache",
-    }
-
-    sitemap_urls = [
-        urljoin(base, "/sitemap.xml"),
-        urljoin(base, "/sitemap_index.xml"),
-    ]
-
-    discovered_pages: List[str] = []
-    homepage_url = urljoin(base, "/")
-    discovered_pages.append(homepage_url)
-    for sitemap_url in sitemap_urls:
+    homepage_url = f"{parsed.scheme}://{parsed.netloc}/"
+    discovered_pages = [homepage_url]
+    for sitemap_url in (urljoin(homepage_url, "/sitemap.xml"), urljoin(homepage_url, "/sitemap_index.xml")):
         try:
-            resp = await _get_validated(client, sitemap_url, headers=headers, max_bytes=MAX_PAGE_BYTES)
-            resp.raise_for_status()
-            discovered = _extract_sitemap_urls(resp.text, parsed.netloc)
-            for page_url in discovered:
-                if page_url not in discovered_pages:
-                    discovered_pages.append(page_url)
+            resp = await _get_page(client, sitemap_url, _BROWSER_HTML_HEADERS)
+            discovered_pages.extend(_extract_sitemap_urls(resp.text, parsed.netloc))
         except Exception as exc:
             failure_reasons.append(f"sitemap({sitemap_url}): {exc}")
 
-    # If sitemap parsing yielded no links, crawl the homepage directly for links
-    if len(discovered_pages) == 1:
+    if len(set(discovered_pages)) == 1:
         try:
-            resp = await _get_validated(client, homepage_url, headers=headers, max_bytes=MAX_PAGE_BYTES)
-            resp.raise_for_status()
+            resp = await _get_page(client, homepage_url, _BROWSER_HTML_HEADERS)
             homepage_links = _extract_links_from_html(resp.text, homepage_url)
-            for page_url in homepage_links:
-                if page_url not in discovered_pages:
-                    discovered_pages.append(page_url)
+            discovered_pages.extend(homepage_links)
             failure_reasons.append(f"sitemap empty/failed; crawled homepage and found {len(homepage_links)} links")
         except Exception as exc:
             failure_reasons.append(f"homepage-crawl fallback: {exc}")
-
-    if not discovered_pages:
-        return None
 
     def _priority(page_url: str) -> tuple[int, int]:
         parsed_url = urlparse(page_url)
@@ -910,7 +796,7 @@ async def _try_sitemap_policy_fallback(url: str, client: httpx.AsyncClient, fail
         token_score = sum(1 for token in _POLICY_PATH_TOKENS if token in path)
         return (-token_score, len(page_url))
 
-    ranked_candidates = sorted(discovered_pages, key=_priority)
+    ranked_candidates = sorted(dict.fromkeys(discovered_pages), key=_priority)
     candidates = [u for u in ranked_candidates if _priority(u)[0] < 1000][:8]
     if not candidates:
         candidates = [homepage_url]
@@ -919,14 +805,7 @@ async def _try_sitemap_policy_fallback(url: str, client: httpx.AsyncClient, fail
 
     for candidate_url in candidates:
         try:
-            resp = await _get_validated(client, candidate_url, headers=headers, max_bytes=MAX_PAGE_BYTES)
-            resp.raise_for_status()
-            content_type = resp.headers.get("content-type", "")
-            if "html" in content_type or "text" in content_type:
-                text = _strip_html(resp.text)
-            else:
-                text = resp.text or ""
-
+            text = _readable_text(await _get_page(client, candidate_url, _BROWSER_HTML_HEADERS))
             if _is_unusable_page_text(text):
                 continue
 
@@ -948,11 +827,7 @@ async def _try_sitemap_policy_fallback(url: str, client: httpx.AsyncClient, fail
     header = "Recovered issue-related content from campaign sitemap pages after direct/proxy issue URL fetch failed."
     source_block = "\n".join(f"- {u}" for u in unique_sources)
     content_block = "\n".join(f"- {s}" for s in recovered_segments[:12])
-    combined = f"{header}\nSources:\n{source_block}\n\nExtracted points:\n{content_block}"
-
-    if len(combined) > _PAGE_MAX_CHARS:
-        combined = combined[:_PAGE_MAX_CHARS] + f"\n\n[...truncated at {_PAGE_MAX_CHARS} chars]"
-    return combined
+    return _truncate_page(f"{header}\nSources:\n{source_block}\n\nExtracted points:\n{content_block}")
 
 
 # ---------------------------------------------------------------------------
@@ -961,11 +836,7 @@ async def _try_sitemap_policy_fallback(url: str, client: httpx.AsyncClient, fail
 
 
 def _matched_block_marker(text: str) -> Optional[str]:
-    """Return the first block-page marker that signals a blocked page, else None.
-
-    The whole text is searched only when it is short enough to be an
-    interstitial; for longer pages only the title/opening region is searched.
-    """
+    """Return the first marker that signals a block page, else None."""
     stripped = (text or "").strip()
     if len(stripped) < _UNUSABLE_MARKER_MAX_PAGE_CHARS:
         region = stripped.lower()
@@ -1029,18 +900,13 @@ class SearchProviderUnavailable(RuntimeError):
     """
 
 
-#: Server-side statuses that say "try again", not "stop". 520-524 are the
-#: Cloudflare origin errors Searlo returns when its backend is down or slow;
-#: the 2026-10-18 outage surfaced as 521s.
+#: 520-524 are the Cloudflare origin errors Searlo returns when its backend is down or slow.
 _TRANSIENT_SEARCH_STATUSES = frozenset({429, 500, 502, 503, 504, 520, 521, 522, 523, 524})
 
-#: Outer ceiling the agent loop (``llm.py``) puts on one search tool call.
+#: Outer ceiling the agent loop puts on one search tool call. Searlo's whole retry schedule below must finish
+#: inside it, or an outage reads as a tool timeout instead of SearchProviderUnavailable.
 SEARCH_TOOL_TIMEOUT_SECONDS = 30.0
 
-# Searlo's whole retry schedule must finish inside SEARCH_TOOL_TIMEOUT_SECONDS.
-# When it did not (3 x 10s requests plus backoff, ~33s), the outer timeout won
-# every race during an outage and the agent saw a silent ``[]`` per query
-# instead of SearchProviderUnavailable.
 _SEARLO_MAX_ATTEMPTS = 3
 _SEARLO_ATTEMPT_TIMEOUT_SECONDS = 7.0
 _SEARLO_BACKOFF_BASE_SECONDS = 1.0
@@ -1064,9 +930,7 @@ def searlo_worst_case_seconds(max_attempts: int = _SEARLO_MAX_ATTEMPTS) -> float
 
 
 def _mark_searlo_unavailable(exc: SearchProviderUnavailable) -> None:
-    # Sticky for the rest of the run: Searlo has already been retried with
-    # backoff, so asking again on the next query only rediscovers the outage
-    # one timeout at a time.
+    # Sticky for the rest of the run: asking again would rediscover the outage one timeout at a time.
     mark_search_provider_exhausted("searlo")
     logger.error("Searlo search unavailable (%s); failing every remaining search in this run", exc)
 
@@ -1100,9 +964,7 @@ async def _searlo_search(
     operation = "Searlo image search" if images else "Searlo search"
     if run_budget:
         run_budget.require_call_time(2.0, operation=operation)
-    # Reserved once for the logical search rather than per attempt: a retry is
-    # the same question asked again, and charging the run budget for each one
-    # would trade a transient blip for permanently shallower research.
+    # Counted once per logical search, not per attempt, so a transient blip does not shrink the research budget.
     if not reserve_search_call("searlo"):
         return [{"error": "Run search budget reached; finish from cached evidence."}]
 
@@ -1130,7 +992,6 @@ async def _searlo_search(
         except httpx.HTTPStatusError as exc:
             last_exc = exc
             status = exc.response.status_code if exc.response is not None else 0
-            # A rejected key or an exhausted quota will not heal by waiting.
             if status not in _TRANSIENT_SEARCH_STATUSES:
                 raise SearchProviderUnavailable(f"Searlo search unavailable (HTTP {status or 'unknown'})") from exc
             if attempt >= max_attempts - 1:
@@ -1165,10 +1026,7 @@ async def _searlo_search(
         raise SearchProviderUnavailable(f"Searlo search unavailable: {last_exc or 'retry limit reached'}")
 
     data = resp.json()
-    # Searlo currently serves the Google-style response shape (``organic`` /
-    # ``images``), while its API reference documents the newer ``items``
-    # envelope. Accept both so a provider-side rollout cannot silently turn a
-    # successful request into zero evidence.
+    # Searlo serves ``organic``/``images`` but documents ``items``; accept both.
     result_key = "images" if images else "organic"
     items = data.get(result_key)
     if items is None:
@@ -1193,11 +1051,15 @@ async def _searlo_search(
 
     cache = _get_search_cache()
     if cache:
-        cache.set(query, results, race_id=race_id, provider="searlo-images" if images else "searlo")
-    # A successful call is the ordinary case. Logging these at warning produced
-    # thousands of lines per session and buried the warnings that need attention.
+        provider = "searlo-images" if images else "searlo"
+        cache.set(_cache_query(query, images), results, race_id=race_id, provider=provider)
     logger.info("Completed %s with Searlo", operation.lower())
     return results
+
+
+def _cache_query(query: str, images: bool) -> str:
+    """The cache keys on query and race only, so image searches need a prefix to stay apart from web searches."""
+    return f"images:{query}" if images else query
 
 
 async def _cached_searlo_search(
@@ -1228,8 +1090,6 @@ async def _uncollected_searlo_search(
     if not normalized_query:
         logger.warning("Empty %s query — skipping", label)
         return []
-    # Checked before the cache and the network: once Searlo is down for this
-    # run, every later search fails at once instead of waiting out a timeout.
     if search_provider_exhausted("searlo"):
         raise SearchProviderUnavailable("Searlo search was marked unavailable earlier in this run")
     if len(normalized_query) > _SEARCH_MAX_QUERY_CHARS:
@@ -1246,7 +1106,7 @@ async def _uncollected_searlo_search(
 
     cache = None if _fresh_reads_only.get() else _get_search_cache()
     if cache:
-        cached = cache.get(normalized_query, race_id)
+        cached = cache.get(_cache_query(normalized_query, images), race_id)
         if cached:
             logger.debug("Search cache HIT (%s): %s", label, normalized_query[:60])
             return cached["results"]
@@ -1271,11 +1131,7 @@ async def _serper_search(
     race_id: Optional[str] = None,
     run_budget: RunBudget | None = None,
 ) -> List[Dict[str, Any]]:
-    """Execute a web search via Searlo, with caching.
-
-    The name predates the move to Searlo as the sole provider; it is kept so
-    call sites and test patches stay stable.
-    """
+    """Execute a web search via Searlo, with caching. Serper is no longer used; the name is legacy."""
     return await _cached_searlo_search(query, num_results=num_results, race_id=race_id, run_budget=run_budget, images=False)
 
 
@@ -1285,98 +1141,49 @@ async def _serper_image_search(
     race_id: Optional[str] = None,
     run_budget: RunBudget | None = None,
 ) -> List[Dict[str, Any]]:
-    """Execute an image search via Searlo, with caching (legacy name, see ``_serper_search``)."""
+    """Execute an image search via Searlo, with caching."""
     return await _cached_searlo_search(query, num_results=num_results, race_id=race_id, run_budget=run_budget, images=True)
 
 
-def _extract_links_from_html(html: str, base_url: str) -> List[str]:
-    """Find all links on a page, resolve relative URLs, and filter to the same domain."""
-    parsed_base = urlparse(base_url)
-    base_host = parsed_base.netloc.lower()
-
-    # Simple regex to extract href attributes from anchor tags
-    raw_hrefs = re.findall(r'<a\s+(?:[^>]*?\s+)?href=["\'](.*?)["\']', html, re.IGNORECASE)
-
-    resolved: List[str] = []
-    seen = set()
-    for href in raw_hrefs:
-        href = href.strip()
-        if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
-            continue
+def _same_host_links(urls: Iterable[str], base_url: str) -> List[str]:
+    """Resolve *urls* against *base_url*, keeping each http(s) page on the same host once."""
+    base_host = urlparse(base_url).netloc.lower()
+    links: List[str] = []
+    for url in urls:
         try:
-            absolute_url = urljoin(base_url, href)
-            parsed = urlparse(absolute_url)
-            # Only keep http/https links on the same host
-            if parsed.scheme in ("http", "https") and parsed.netloc.lower() == base_host:
-                # Remove fragment and trailing slash
-                clean_url = absolute_url.split("#")[0].rstrip("/")
-                if clean_url not in seen:
-                    resolved.append(clean_url)
-                    seen.add(clean_url)
-        except Exception:
+            absolute = urljoin(base_url, url.strip())
+            parsed = urlparse(absolute)
+        except ValueError:
             continue
-    return resolved
+        if parsed.scheme in ("http", "https") and parsed.netloc.lower() == base_host:
+            links.append(absolute.split("#")[0].rstrip("/"))
+    return list(dict.fromkeys(links))
+
+
+def _extract_links_from_html(html: str, base_url: str) -> List[str]:
+    """Return the page's links to the same host, as absolute URLs."""
+    hrefs = re.findall(r'<a\s+(?:[^>]*?\s+)?href=["\'](.*?)["\']', html, re.IGNORECASE)
+    return _same_host_links((href for href in hrefs if href.strip() and not href.strip().startswith("#")), base_url)
 
 
 async def get_homepage_policy_links(homepage_url: str) -> List[str]:
-    """Fetch homepage, extract links, and filter to policy-relevant ones.
-
-    Used to discover real platform/issue paths instead of blindly guessing them.
-    """
+    """Return the issue and platform pages a campaign homepage links to."""
     try:
         await _validate_url_async(homepage_url)
     except UnresolvableHostError:
-        pass  # direct hops re-validate and fail closed; the remote proxy may still recover
+        pass  # As in _fetch_page_text: the proxy may still work.
     except ValueError as exc:
         logger.warning("Blocked homepage links fetch of disallowed URL %s: %s", homepage_url, exc)
         return []
 
     client = _get_fetch_client()
-    headers = {
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "en-US,en;q=0.9",
-    }
-
-    html_content = ""
     try:
-        # Try direct fetch first
-        resp = await _get_validated(client, homepage_url, headers=headers, max_bytes=MAX_PAGE_BYTES)
-        resp.raise_for_status()
-        html_content = resp.text
+        links = _extract_links_from_html((await _get_page(client, homepage_url, _BROWSER_HTML_HEADERS)).text, homepage_url)
     except Exception:
-        # Fallback to Jina Reader proxy
-        proxy_url = text_proxy_url(homepage_url)
         try:
-            proxy_resp = await _get_validated(client, proxy_url, headers=text_proxy_headers(), max_bytes=MAX_PAGE_BYTES)
-            proxy_resp.raise_for_status()
-            # If jina returns markdown, extract links using markdown regex [text](url)
-            markdown = proxy_resp.text or ""
-            raw_links = re.findall(r"\[.*?\]\((https?://[^\s\)]+)\)", markdown)
-            parsed_base = urlparse(homepage_url)
-            base_host = parsed_base.netloc.lower()
-            seen = set()
-            resolved = []
-            for u in raw_links:
-                u = u.strip()
-                try:
-                    parsed = urlparse(u)
-                    if parsed.netloc.lower() == base_host:
-                        clean_url = u.split("#")[0].rstrip("/")
-                        if clean_url not in seen:
-                            resolved.append(clean_url)
-                            seen.add(clean_url)
-                except Exception:
-                    continue
-            # Filter to policy links
-            policy_links = [u for u in resolved if any(tok in u.lower() for tok in _POLICY_URL_PATH_TOKENS)]
-            return policy_links
-        except Exception as proxy_exc:
-            logger.debug("Homepage links Jina recovery failed: %s", proxy_exc)
+            markdown = await _fetch_via_proxy(client, homepage_url)
+        except Exception as exc:
+            logger.debug("Homepage links proxy recovery failed: %s", exc)
             return []
-
-    if not html_content:
-        return []
-
-    all_links = _extract_links_from_html(html_content, homepage_url)
-    policy_links = [u for u in all_links if any(tok in u.lower() for tok in _POLICY_URL_PATH_TOKENS)]
-    return policy_links
+        links = _same_host_links(re.findall(r"\[.*?\]\((https?://[^\s\)]+)\)", markdown), homepage_url)
+    return [url for url in links if _is_likely_policy_url(url)]

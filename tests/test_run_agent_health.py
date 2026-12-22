@@ -117,7 +117,7 @@ async def test_run_agent_reports_failed_when_review_ran_but_did_not_pass():
     with (
         patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock) as mock_loop,
         patch("pipeline_client.agent.agent._load_existing", return_value=None),
-        patch("pipeline_client.agent.agent.run_reviews", new_callable=AsyncMock) as mock_reviews,
+        patch("pipeline_client.agent.review_cycle.run_reviews", new_callable=AsyncMock) as mock_reviews,
     ):
         mock_loop.return_value = discovery_result
         mock_reviews.return_value = failing_reviews

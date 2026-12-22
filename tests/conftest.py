@@ -79,9 +79,9 @@ def stub_roster_adjudication(request):
         yield
         return
 
-    from pipeline_client.agent import handlers
+    from pipeline_client.agent import roster_evidence
 
-    real_verdict_for = handlers._verdict_for
+    real_verdict_for = roster_evidence._verdict_for
 
     def _permissive(args, claim, url=""):
         supplied = real_verdict_for(args, claim, url)
@@ -89,5 +89,5 @@ def stub_roster_adjudication(request):
             return supplied
         return {"supports": True, "reason": "stubbed by test fixture", "model": "test-stub"}
 
-    with patch.object(handlers, "_verdict_for", _permissive):
+    with patch.object(roster_evidence, "_verdict_for", _permissive):
         yield

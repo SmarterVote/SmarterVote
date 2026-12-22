@@ -17,14 +17,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from pipeline_client.agent.agent import (
-    _clear_stale_iteration_checkpoints,
-    _load_existing,
-    _normalize_schema_fields,
-    _sanitize_polling,
-    run_agent,
-)
-from pipeline_client.agent.phases import _run_iteration_pass, _sanitize_roster
+from pipeline_client.agent.agent import _clear_stale_iteration_checkpoints, _load_existing, run_agent
+from pipeline_client.agent.normalize import _sanitize_polling, normalize_schema_fields
+from pipeline_client.agent.phases.discovery import _remove_known_ineligible_candidates, _sanitize_roster
+from pipeline_client.agent.phases.iteration import _run_iteration_pass
 from pipeline_client.agent.phases.update_run import _fast_probe_baseline_reason, _metadata_fast_probe_allowed
 from pipeline_client.agent.prompts import CANONICAL_ISSUES
 from pipeline_client.agent.review_flags import format_candidate_flags
@@ -215,7 +211,7 @@ def test_sanitize_candidate_issues_normalizes_placeholder_variant():
     determined after review', not just the bare exact marker — this is the
     safety net that should have caught the literal placeholder that shipped
     in a published race before this fix."""
-    from pipeline_client.agent.agent import _sanitize_candidate_issues
+    from pipeline_client.agent.normalize import _sanitize_candidate_issues
 
     race_json = {
         "candidates": [
@@ -233,14 +229,14 @@ def test_sanitize_candidate_issues_normalizes_placeholder_variant():
         ]
     }
 
-    _sanitize_candidate_issues(race_json, log=None)
+    _sanitize_candidate_issues(race_json)
 
     stance = race_json["candidates"][0]["issues"]["Civil Rights & Equality"]
     assert stance["stance"] == ""
 
 
 def test_sanitize_candidate_issues_removes_noncanonical_and_malformed_duplicates():
-    from pipeline_client.agent.agent import _sanitize_candidate_issues
+    from pipeline_client.agent.normalize import _sanitize_candidate_issues
 
     race_json = {
         "candidates": [
@@ -260,7 +256,7 @@ def test_sanitize_candidate_issues_removes_noncanonical_and_malformed_duplicates
         ]
     }
 
-    _sanitize_candidate_issues(race_json, log=None)
+    _sanitize_candidate_issues(race_json)
 
     assert list(race_json["candidates"][0]["issues"]) == ["Economy"]
 
@@ -345,7 +341,7 @@ def test_normalize_schema_fields_coerces_candidate_link_strings():
         ],
     }
 
-    _normalize_schema_fields(race_json, lambda *_: None)
+    normalize_schema_fields(race_json, lambda *_: None)
 
     assert race_json["candidates"][0]["links"] == [
         {"url": "https://example.com/alice", "title": "https://example.com/alice", "type": "other"},
@@ -376,7 +372,7 @@ def test_normalize_schema_fields_clamps_invalid_roster_source_type():
         ],
     }
 
-    _normalize_schema_fields(race_json, lambda *_: None)
+    normalize_schema_fields(race_json, lambda *_: None)
 
     types = [s["type"] for s in race_json["candidates"][0]["roster_sources"]]
     assert types == ["other", "official"]
@@ -406,7 +402,7 @@ def test_normalize_schema_fields_converts_blank_optional_source_dates_to_none():
     }
     messages = []
 
-    _normalize_schema_fields(race_json, lambda level, message: messages.append((level, message)))
+    normalize_schema_fields(race_json, lambda level, message: messages.append((level, message)))
 
     assert race_json["candidates"][0]["voting_sources"][0]["published_at"] is None
     assert messages == [("warning", "Normalized 1 blank optional source published_at value(s)")]
@@ -476,7 +472,7 @@ async def test_run_agent_rejects_empty_discovery_before_review():
     with (
         patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock) as mock_loop,
         patch("pipeline_client.agent.agent._load_existing", return_value=None),
-        patch("pipeline_client.agent.agent.run_reviews", new_callable=AsyncMock) as mock_reviews,
+        patch("pipeline_client.agent.review_cycle.run_reviews", new_callable=AsyncMock) as mock_reviews,
     ):
         mock_loop.return_value = {"id": "empty-reviewed-2026", "candidates": []}
 
@@ -970,7 +966,7 @@ async def test_run_agent_defaults_existing_profile_to_low_cost_update_steps():
 
     with (
         patch("pipeline_client.agent.agent._run_update", side_effect=fake_update),
-        patch("pipeline_client.agent.agent.run_reviews", new_callable=AsyncMock) as mock_reviews,
+        patch("pipeline_client.agent.review_cycle.run_reviews", new_callable=AsyncMock) as mock_reviews,
     ):
         await run_agent("maintenance-2026", cheap_mode=True, existing_data=existing)
 
@@ -1169,7 +1165,7 @@ async def test_run_agent_respects_review_provider_selection():
     with (
         patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock) as mock_loop,
         patch("pipeline_client.agent.agent._load_existing", return_value=None),
-        patch("pipeline_client.agent.agent.run_reviews", new_callable=AsyncMock) as mock_reviews,
+        patch("pipeline_client.agent.review_cycle.run_reviews", new_callable=AsyncMock) as mock_reviews,
     ):
         mock_loop.return_value = discovery_result
         mock_reviews.return_value = reviews
@@ -1200,7 +1196,7 @@ async def test_run_agent_cleans_legacy_optional_values_before_review():
     with (
         patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock, return_value=discovery_result),
         patch("pipeline_client.agent.agent._load_existing", return_value=None),
-        patch("pipeline_client.agent.agent.run_reviews", new_callable=AsyncMock, return_value=reviews) as mock_reviews,
+        patch("pipeline_client.agent.review_cycle.run_reviews", new_callable=AsyncMock, return_value=reviews) as mock_reviews,
     ):
         result = await run_agent(
             "cleanup-before-review-2026",
@@ -1244,9 +1240,9 @@ async def test_run_agent_default_iteration_rereviews_full_profile_once():
         patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock, return_value=discovery_result),
         patch("pipeline_client.agent.agent._load_existing", return_value=None),
         patch(
-            "pipeline_client.agent.agent._run_iteration_pass", new_callable=AsyncMock, return_value=improved
+            "pipeline_client.agent.review_cycle._run_iteration_pass", new_callable=AsyncMock, return_value=improved
         ) as mock_iteration,
-        patch("pipeline_client.agent.agent.run_reviews", new_callable=AsyncMock) as mock_reviews,
+        patch("pipeline_client.agent.review_cycle.run_reviews", new_callable=AsyncMock) as mock_reviews,
     ):
 
         async def tracked_reviews(*args, **kwargs):
@@ -1315,9 +1311,11 @@ async def test_run_agent_iteration_continuation_preserves_reviews_and_computes_g
 
     with (
         patch(
-            "pipeline_client.agent.agent._run_iteration_pass", new_callable=AsyncMock, return_value=improved
+            "pipeline_client.agent.review_cycle._run_iteration_pass", new_callable=AsyncMock, return_value=improved
         ) as mock_iteration,
-        patch("pipeline_client.agent.agent.run_reviews", new_callable=AsyncMock, return_value=final_reviews) as mock_reviews,
+        patch(
+            "pipeline_client.agent.review_cycle.run_reviews", new_callable=AsyncMock, return_value=final_reviews
+        ) as mock_reviews,
     ):
         result = await run_agent(
             "review-continuation-2026",
@@ -1401,11 +1399,13 @@ async def test_extra_review_cycles_require_error_flags(monkeypatch):
         patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock, return_value=discovery_result),
         patch("pipeline_client.agent.agent._load_existing", return_value=None),
         patch(
-            "pipeline_client.agent.agent._run_iteration_pass",
+            "pipeline_client.agent.review_cycle._run_iteration_pass",
             new_callable=AsyncMock,
             return_value={**discovery_result, "candidates": [{"name": "Alice", "summary": "After", "issues": {}}]},
         ) as mock_iteration,
-        patch("pipeline_client.agent.agent.run_reviews", new_callable=AsyncMock, return_value=warning_reviews) as mock_reviews,
+        patch(
+            "pipeline_client.agent.review_cycle.run_reviews", new_callable=AsyncMock, return_value=warning_reviews
+        ) as mock_reviews,
     ):
         result = await run_agent(
             "review-errors-2026",
@@ -1700,8 +1700,6 @@ def test_sanitize_roster_caps_crowded_roster_to_eight_balanced():
 
 
 def test_sanitize_roster_removes_known_ineligible_from_race_identity():
-    from pipeline_client.agent.phases import _remove_known_ineligible_candidates
-
     race_json = {
         "candidates": [
             {"name": "Jon Ossoff", "party": "Democratic", "incumbent": True},
