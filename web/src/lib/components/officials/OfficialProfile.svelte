@@ -76,6 +76,16 @@
     official.term_start ||
     official.term_end
   );
+  /** How much of the term has passed, in percent. */
+  $: served = termServed(official.term_start, official.term_end, today);
+  function termServed(start: string | null, end: string | null, now: string) {
+    if (!start || !end) return null;
+    const share =
+      (Date.parse(now) - Date.parse(start)) /
+      (Date.parse(end) - Date.parse(start));
+    return share >= 0 && share <= 1 ? Math.round(share * 100) : null;
+  }
+
   $: facts = [
     {
       label: "Held this office from",
@@ -119,10 +129,9 @@
   ];
 </script>
 
-<div class="page-container official-profile py-4 sm:py-6">
-  <Breadcrumbs parents={official.parents} />
-
-  <header class="card mt-2 p-5 sm:p-8">
+<header class="dark band bg-primary-950 text-content">
+  <div class="page-container py-6 sm:py-10">
+    <Breadcrumbs parents={official.parents} />
     <div class="profile-head">
       <span class="official-avatar">
         <CandidateAvatar
@@ -167,6 +176,11 @@
       <div class="profile-more">
         {#if hasTermDates && !old}
           <p class="text-base text-content">{status}</p>
+          {#if served !== null}
+            <div class="term" aria-hidden="true">
+              <span style="width: {served}%"></span>
+            </div>
+          {/if}
         {/if}
         {#if official.description}
           <p class="text-sm leading-6 text-content-muted">
@@ -243,8 +257,11 @@
         </dl>
       {/if}
     </div>
-  </header>
+  </div>
+</header>
+{#if found}<SectionNav links={sectionLinks} />{/if}
 
+<div class="page-container official-profile pb-6 pt-2">
   {#if ended}
     <div class="alert-warn mt-4" role="note" data-testid="term-ended">
       Term ended {formatOfficialDate(official.term_end)}; this page may be out
@@ -255,10 +272,6 @@
       We last checked who holds this office on {asOf}, and our source gives no
       end date for this term. This page may be out of date.
     </div>
-  {/if}
-
-  {#if found}
-    <div class="mt-5"><SectionNav links={sectionLinks} /></div>
   {/if}
 
   <div class="official-layout" class:has-aside={found}>
@@ -276,7 +289,7 @@
           <h2 id="colleagues-heading" class="h-section mb-3">
             {data.colleagues.heading}
           </h2>
-          <PeopleList people={data.colleagues.people} {today} layout="table" />
+          <PeopleList people={data.colleagues.people} {today} />
           <a
             {...documentLink(data.colleagues.href)}
             class="mt-2 inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-primary"
@@ -417,8 +430,16 @@
     @apply min-h-11;
   }
 
+  .term {
+    @apply mb-4 mt-2 h-1.5 max-w-sm overflow-hidden rounded-full bg-primary-900;
+  }
+
+  .term span {
+    @apply block h-full rounded-full bg-primary-400;
+  }
+
   .profile-head {
-    @apply grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-4 gap-y-4 sm:gap-x-8;
+    @apply mt-3 grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-4 gap-y-4 sm:gap-x-8;
   }
 
   .profile-more {

@@ -99,11 +99,6 @@ describe("ElectionLookup", () => {
       .find((url) => url.searchParams.get("state") === "Maryland");
     expect(shareableUrl?.searchParams.get("state")).toBe("Maryland");
     expect(shareableUrl?.searchParams.get("district")).toBe("04");
-    expect(
-      screen
-        .getByRole("link", { name: /full ballot at VOTE411/i })
-        .getAttribute("href"),
-    ).toBe("https://www.vote411.org/ballot");
     expect(screen.queryByLabelText("Home address")).toBeNull();
     expect(
       screen.getByRole("button", { name: "Search another address" }),
@@ -178,12 +173,11 @@ describe("ElectionLookup", () => {
     ).toBeTruthy();
   });
 
-  it("suggests a covered example address and has no stray space after VOTE411", async () => {
-    const { container } = render(ElectionLookup, { races: [] });
+  it("suggests a covered example address", async () => {
+    render(ElectionLookup, { races: [] });
     expect(
       screen.getByLabelText("Home address").getAttribute("placeholder"),
     ).toBe("301 W 2nd St, Austin, TX 78701");
-    expect(container.textContent).not.toMatch(/VOTE411\s+\./);
   });
 
   it("supports keyboard navigation and selection in the address combobox", async () => {

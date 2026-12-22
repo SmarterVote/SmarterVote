@@ -5,7 +5,7 @@
    * the officials finder. The address stays in this component: it goes to
    * those two services only, never into the URL, storage or an event.
    */
-  import { createEventDispatcher } from "svelte";
+  import { createEventDispatcher, onMount } from "svelte";
   import {
     lookupElectionGeography,
     type ElectionGeography,
@@ -30,6 +30,9 @@
 
   let address = "";
   let loading = false;
+  // Before the scripts run, a click would only reload the page.
+  let ready = false;
+  onMount(() => (ready = true));
   let suggestions: AddressSuggestion[] = [];
   let suggestionsOpen = false;
   let activeSuggestionIndex = -1;
@@ -210,7 +213,7 @@
   </div>
   <button
     type="submit"
-    disabled={loading || !address.trim()}
+    disabled={loading || !ready}
     class="btn-primary mt-4 min-h-[56px] w-full rounded-xl text-base"
   >
     {loading ? "Finding your district…" : submitLabel}

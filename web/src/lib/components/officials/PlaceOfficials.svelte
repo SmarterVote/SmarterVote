@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import AsOfNotice from "./AsOfNotice.svelte";
   import Breadcrumbs from "./Breadcrumbs.svelte";
+  import OfficialsHero from "./OfficialsHero.svelte";
   import PeopleGroups from "./PeopleGroups.svelte";
   import PeopleSections from "./PeopleSections.svelte";
   import SectionNav from "./SectionNav.svelte";
@@ -57,116 +58,101 @@
   ].filter((group) => group.places.length > 0);
 </script>
 
-<div class="page-container py-4 sm:py-6">
+<OfficialsHero
+  title="{data.name}, {data.stateName}"
+  eyebrow={KINDS[data.kind] ?? "Officials"}
+>
   <Breadcrumbs
+    slot="before"
     parents={[
       { name: data.stateName, href: statePath(data.code) },
       ...data.counties.slice(0, 1),
     ]}
   />
-
-  <header class="mt-3">
-    <p class="eyebrow">{KINDS[data.kind] ?? "Officials"}</p>
-    <h1 class="h-page mt-1 wrap-break-word">
-      {data.name}, {data.stateName}
-    </h1>
-    <div
-      class="mt-2 flex flex-wrap items-center gap-x-5 text-sm text-content-muted"
-    >
-      {#if data.population}
-        <span>Population {data.population.toLocaleString("en-US")}</span>
-      {/if}
-      {#if data.counties.length > 1}
-        <span>
-          Also in {data.counties
-            .slice(1)
-            .map((county) => county.name)
-            .join(", ")}
-        </span>
-      {/if}
-      <span>Checked {formatOfficialDate(data.asOf)}</span>
+  <p class="mt-3 flex flex-wrap gap-x-5 text-content-muted">
+    {#if data.population}
+      <span>Population {data.population.toLocaleString("en-US")}</span>
+    {/if}
+    {#if data.counties.length > 1}
+      <span>
+        Also in {data.counties
+          .slice(1)
+          .map((county) => county.name)
+          .join(", ")}
+      </span>
+    {/if}
+  </p>
+  {#if phone || website}
+    <div class="mt-5 flex flex-wrap gap-2">
       {#if phone}
-        <a
-          href={phone}
-          class="inline-flex min-h-11 items-center font-semibold text-primary underline"
-        >
-          Call {data.phone}
-        </a>
+        <a href={phone} class="btn-primary">Call {data.phone}</a>
       {/if}
       {#if website}
         <a
           href={website}
           target="_blank"
           rel="noopener noreferrer"
-          class="inline-flex min-h-11 items-center gap-1.5 font-semibold text-primary underline"
+          class="btn-secondary"
         >
           Official website <UiIcon name="external" size="sm" />
         </a>
       {/if}
     </div>
-  </header>
+  {/if}
+  <SectionNav slot="nav" {links} />
+</OfficialsHero>
 
-  <div class="mt-4"><SectionNav {links} /></div>
-  <div class="mt-4"><AsOfNotice {people} asOf={data.asOf} {today} /></div>
+<div class="page-container space-y-12 py-10">
+  <AsOfNotice {people} asOf={data.asOf} {today} />
+  <PeopleSections sections={data.sections} {today} />
 
-  <div class="place-layout">
-    <div class="min-w-0 space-y-10">
-      <PeopleSections sections={data.sections} {today} />
-
-      {#if data.covering.length > 0}
-        <section id="courts" class="anchor" aria-labelledby="covering-heading">
-          <h2 id="covering-heading" class="h-section">
-            Legislature and courts
-          </h2>
-          <p class="mt-2 max-w-3xl text-sm leading-6 text-content-muted">
-            Their districts include some or all of {data.name}.
-          </p>
-          <div class="mt-3">
-            <PeopleGroups groups={data.covering} {today} openUpTo={8} />
-          </div>
-        </section>
-      {/if}
-    </div>
-
-    <aside
-      id="related"
-      class="anchor min-w-0 space-y-6"
-      aria-label="Related places"
-    >
-      {#each related as group (group.heading)}
-        <div class="card p-4">
-          <h2 class="text-base font-semibold text-content">{group.heading}</h2>
-          <ul class="mt-1">
-            {#each group.places as place (place.href)}
-              <li>
-                <a {...documentLink(place.href)} class="place-link">
-                  {place.name}
-                </a>
-              </li>
-            {/each}
-          </ul>
-        </div>
-      {/each}
-      <div class="card p-4 text-sm leading-6 text-content-muted">
-        <h2 class="text-base font-semibold text-content">
-          State and national officials
-        </h2>
-        <a
-          {...documentLink(statePath(data.code))}
-          class="inline-flex min-h-11 items-center gap-2 font-semibold text-primary"
-        >
-          All {data.stateName} officials
-          <UiIcon name="arrow-right" size="sm" />
-        </a>
-        <p>
-          Something wrong here?
-          <a href="/corrections/" class="text-primary underline">
-            Report a correction
-          </a>.
-        </p>
+  {#if data.covering.length > 0}
+    <section id="courts" class="anchor" aria-labelledby="covering-heading">
+      <h2 id="covering-heading" class="h-section">Legislature and courts</h2>
+      <p class="mt-2 max-w-3xl text-sm leading-6 text-content-muted">
+        Their districts include some or all of {data.name}.
+      </p>
+      <div class="mt-3">
+        <PeopleGroups groups={data.covering} {today} openUpTo={8} />
       </div>
-    </aside>
-  </div>
+    </section>
+  {/if}
+
+  <section
+    id="related"
+    class="anchor space-y-8 border-t border-stroke pt-8"
+    aria-label="Related places"
+  >
+    {#each related as group (group.heading)}
+      <div>
+        <h2 class="h-card">{group.heading}</h2>
+        <ul class="mt-3 flex flex-wrap gap-2">
+          {#each group.places as place (place.href)}
+            <li>
+              <a {...documentLink(place.href)} class="place-link">
+                {place.name}
+              </a>
+            </li>
+          {/each}
+        </ul>
+      </div>
+    {/each}
+    <div class="text-sm text-content-muted">
+      <a
+        {...documentLink(statePath(data.code))}
+        class="inline-flex min-h-11 items-center gap-2 font-semibold text-primary"
+      >
+        All {data.stateName} officials
+        <UiIcon name="arrow-right" size="sm" />
+      </a>
+      <p>
+        Checked {formatOfficialDate(data.asOf)}. Something wrong?
+        <a href="/corrections/" class="text-primary underline">
+          Report a correction
+        </a>.
+      </p>
+    </div>
+  </section>
 </div>
 
 <style lang="postcss">
@@ -176,11 +162,7 @@
     scroll-margin-top: calc(var(--site-header-height, 0px) + 1rem);
   }
 
-  .place-layout {
-    @apply mt-6 grid items-start gap-10 lg:grid-cols-[minmax(0,1fr)_19rem];
-  }
-
   .place-link {
-    @apply flex min-h-11 items-center rounded-lg px-2 -mx-2 text-sm text-content no-underline wrap-break-word hover:bg-surface-alt hover:text-primary;
+    @apply inline-flex min-h-11 items-center rounded-full border border-stroke bg-surface px-4 text-sm text-content no-underline wrap-break-word hover:border-primary-400 hover:text-primary;
   }
 </style>

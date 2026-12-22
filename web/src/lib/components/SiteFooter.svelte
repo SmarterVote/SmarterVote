@@ -28,7 +28,7 @@
       <div class="max-w-xl">
         <a href="/" class="font-bold text-primary">Smarter.Vote</a>
         <p class="mt-2 text-sm text-content-muted">
-          Independent, sourced election research for informational purposes.
+          Independent, sourced research on elected officials and elections.
           Always confirm voting information with official election authorities.
         </p>
         <p class="mt-2 text-sm text-content-muted">
@@ -63,10 +63,10 @@
       role="note"
       aria-label="AI-generated content notice"
     >
-      <strong>AI-generated content notice:</strong> Candidate summaries,
-      comparisons, classifications, and forecasts may be generated with AI and
-      can be incomplete, incorrect, or outdated. Check the linked evidence and
-      official election sources before relying on them.
+      <strong>AI-generated content notice:</strong> Summaries, comparisons,
+      classifications, and forecasts may be generated with AI and can be
+      incomplete, incorrect, or outdated. Check the linked evidence and official
+      election sources before relying on them.
       <a
         href="/about/#ai-generated-content"
         class="ml-1 font-semibold underline underline-offset-2 hover:no-underline"

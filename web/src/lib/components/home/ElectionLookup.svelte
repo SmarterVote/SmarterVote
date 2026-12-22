@@ -173,14 +173,14 @@
       <h2
         class="text-xl font-bold tracking-tight text-content sm:mt-2 sm:text-3xl"
       >
-        Where are you registered to vote?
+        Where were you registered to vote?
       </h2>
       <p class="mt-2 text-sm leading-6 text-content-muted sm:hidden">
         Enter your full home address to see your House, Senate, and governor
         races.
       </p>
       <p class="mt-4 hidden max-w-xl leading-7 text-content-muted sm:block">
-        Enter the full residential address where you are registered. We’ll
+        Enter the full residential address where you were registered. We’ll
         identify your district and show the U.S. House, Senate, and governor
         research available for it.
       </p>
@@ -261,22 +261,11 @@
           <p
             class="mt-2 max-w-3xl text-sm leading-6 text-content-muted sm:text-base"
           >
-            Explore every published race we matched to your district. This is
-            not a complete official ballot; confirm voting information with your
-            election authority.
+            The 2026 U.S. House, Senate and governor races we covered for your
+            district. Your ballot had other contests too.
           </p>
           <p class="mt-3 text-sm leading-6 text-content-muted">
             Save or share this page's URL to return to this district.
-            <a
-              href="https://www.vote411.org/ballot"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="ml-1 font-semibold text-primary-700 hover:underline dark:text-primary-300"
-            >
-              See what's on your full ballot at VOTE411<span class="sr-only">
-                (opens in a new tab)
-              </span>
-            </a>.
           </p>
         </div>
         <button

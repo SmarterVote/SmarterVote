@@ -3,9 +3,11 @@
   import { navigating, page } from "$app/stores";
   import { beforeNavigate } from "$app/navigation";
   import { onMount } from "svelte";
+  import ElectionNav from "$lib/components/ElectionNav.svelte";
   import SiteHeader from "$lib/components/SiteHeader.svelte";
   import SiteFooter from "$lib/components/SiteFooter.svelte";
 
+  import { isElectionPath } from "$lib/electionPages";
   import { isDocumentOnlyPath } from "$lib/officials/paths";
 
   // Officials pages ship as one HTML file each (see isDocumentOnlyPath). Their
@@ -118,6 +120,9 @@
   {/if}
 
   <SiteHeader {isAuthenticated} {darkMode} onToggleDark={toggleDark} />
+  {#if isElectionPath($page.url.pathname)}
+    <ElectionNav pathname={$page.url.pathname} />
+  {/if}
 
   <main id="main-content" tabindex="-1" class="flex-1">
     <slot />

@@ -64,9 +64,9 @@
   >
     {#if !exploring}
       <header class="max-w-xl">
-        <p class="eyebrow lg:mt-6">Your election guide</p>
+        <p class="eyebrow lg:mt-6">2026 election</p>
         <h1 class="h-page mt-2 sm:mt-4 lg:text-5xl">
-          Find the races that apply to you.
+          Look back at your 2026 ballot.
         </h1>
         <!-- Phones skip this paragraph: the search card below says the same,
              and dropping it keeps the address field above the fold. -->

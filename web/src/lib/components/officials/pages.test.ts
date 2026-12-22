@@ -80,7 +80,7 @@ describe("OfficialsHome", () => {
       screen.getByRole("link", { name: /^Texas$/ }).getAttribute("href"),
     ).toBe("/officials/state/tx/");
     expect(screen.getByRole("link", { name: /Arkansas.*local/ })).toBeTruthy();
-    expect(text()).toContain("2 members, 1 vacant seats");
+    expect(text()).toContain("2 members and 1 vacant seat.");
   });
 
   it("searches people and places of every level from the URL", async () => {
@@ -120,15 +120,14 @@ describe("OfficialsHome", () => {
     expect(link.getAttribute("href")).toBe("/officials/state/ar/?district=03");
   });
 
-  it("opens the section an old filter link asked for", async () => {
+  it("opens the roster an old filter link asked for", async () => {
     Element.prototype.scrollIntoView = vi.fn();
     renderHome();
-    navigate("/officials/?office=senate");
+    navigate("/officials/?office=governor");
     await waitFor(() =>
-      expect(
-        (document.getElementById("senate") as HTMLDetailsElement).open,
-      ).toBe(true),
+      expect(document.getElementById("governor")?.hidden).toBe(false),
     );
+    expect(document.getElementById("senate")?.hidden).toBe(true);
   });
 
   it("warns once terms are over", async () => {
@@ -253,8 +252,9 @@ describe("StateOfficials", () => {
     });
     const filter = await screen.findByLabelText(/Find your county/);
     await fireEvent.input(filter, { target: { value: "elm s" } });
-    expect(screen.getByRole("link", { name: "Elm Springs" })).toBeTruthy();
-    expect(screen.queryByRole("link", { name: "Elm County" })).toBeNull();
+    const found = within(screen.getByTestId("places-found"));
+    expect(found.getByRole("link", { name: "Elm Springs" })).toBeTruthy();
+    expect(found.queryByRole("link", { name: "Elm County" })).toBeNull();
     await fireEvent.input(filter, { target: { value: "quiet" } });
     expect(text()).toContain("have not found its officials yet");
     await fireEvent.input(filter, { target: { value: "zzz" } });
