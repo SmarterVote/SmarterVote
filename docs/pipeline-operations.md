@@ -761,6 +761,24 @@ After deployment:
 - metrics endpoints return current runs and costs
 - one bounded run succeeds through the intended runner
 
+### Council minutes
+
+Web search does not find votes recorded in council minutes, so download them once
+before researching a council. It costs nothing, and every member's research reads
+the same file:
+
+```bash
+python -m officials_discovery.minutes ar/fayetteville --since 2021   # writes data/officials/minutes/
+```
+
+Members' split votes, amendments and sponsorships then go into the prompts with
+the page to cite. Two members with one surname are told apart by the titles in
+the attendance list; without titles, neither gets excerpts. To add a city that
+uses Laserfiche WebLink, add it to `ARCHIVES` in `officials_discovery/minutes.py`
+and check a few extracted votes by eye: the reader in
+`pipeline_client/agent/officials/minutes.py` expects the wording Fayetteville's
+clerk uses. Without a file, research runs as before.
+
 ## State and Local Officials (discovery)
 
 `officials_discovery/` lists the people in state, county, city and school offices.

@@ -3,14 +3,16 @@
 import copy
 import json
 import re
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from pipeline_client.agent import llm
-from pipeline_client.agent.officials import engine
+from pipeline_client.agent.officials import engine, minutes
 from pipeline_client.agent.officials.engine import find_baseline_candidate, research_official, review_document
 from pipeline_client.agent.officials.identity import check_page
+from pipeline_client.agent.officials.minutes import Meeting, save_meetings
 from pipeline_client.agent.spend_guard import SpendGuard
 from pipeline_client.officials_store import LocalResearchStore
 from shared.models import CanonicalIssue
@@ -364,3 +366,73 @@ def test_a_race_without_this_person_is_no_baseline(records, change):
 def test_page_identity(records, page, ok):
     verdict = check_page(records["terry-star"], "https://news.example.com/x", page)
     assert verdict.ok is ok, verdict.reason
+
+
+MINUTES_URL = "https://council.example.com/minutes/2025-06-17"
+MINUTES = (
+    "Elmville School Board Minutes, Elmville, Arkansas. PRESENT: Council Members Ann Stone, Doctor Dee Jones, Sam Moore and "
+    "Minister Mia Jones. "
+    "Police Grant: A resolution to approve an application for a police hiring grant in the amount of $250,000.00. "
+    "Council Member Moore moved to amend the resolution to delay it. Council Member Stone seconded. "
+    "Upon roll call the motion failed 1-3. Council Member Moore voted yes. Council Member Stone, Dr. Jones and "
+    "Min. Jones voted no. "
+    "Upon roll call the resolution passed 3-1. Council Member Stone, Dr. Jones and Min. Jones voted yes. "
+    "Council Member Moore voted no. "
+    "Oak Street: An ordinance to rezone the property at 10 Oak Street for more homes per acre. "
+    "Upon roll call the ordinance passed 3-1. Council Member Moore, Stone and Dr. Jones voted yes. "
+    "Council Member Min. Jones voted no. "
+)
+
+
+@pytest.fixture
+def council(monkeypatch, tmp_path, records):
+    """Four invented colleagues, two of them named Jones, and their minutes on disk."""
+    base = records["kim-board"]
+    names = ("Ann Stone", "Dee Jones", "Sam Moore", "Mia Jones", "Lee Away")
+    members = {
+        name: base.model_copy(
+            update=dict(slug=name.lower().replace(" ", "-"), name=name, first_name=name[:3], last_name=name[4:], aliases=[])
+        )
+        for name in names
+    }
+    directory = SimpleNamespace(records={member.slug: member for member in members.values()})
+    monkeypatch.setattr(minutes.OfficialsDirectory, "load", lambda: directory)
+    monkeypatch.setattr(minutes, "_path", lambda place: tmp_path / "minutes.json")
+
+    def publish(text):
+        save_meetings(base.place_id, [Meeting("2025-06-17", MINUTES_URL, text)])
+        return members
+
+    yield publish
+    minutes.load_meetings.cache_clear()
+
+
+def acts(member):
+    return {("rezone" if "rezone" in act.item else "grant"): act.what for act in minutes.member_acts(member)}
+
+
+def test_minutes_give_each_member_their_own_votes(council):
+    members = council(MINUTES)
+    moore = acts(members["Sam Moore"])
+    assert moore["grant"].startswith("voted no: the resolution passed 3-1") and "moved to amend" in moore["grant"]
+    assert moore["rezone"] == "voted yes: the ordinance passed 3-1"
+    assert acts(members["Mia Jones"])["rezone"] == "voted no: the ordinance passed 3-1"
+    assert acts(members["Dee Jones"])["rezone"] == "voted yes: the ordinance passed 3-1"
+    assert acts(members["Lee Away"]) == {}, "not listed as present"
+
+
+def test_minutes_that_cannot_tell_two_members_apart_are_not_used(council):
+    members = council(MINUTES.replace("Doctor ", "").replace("Minister ", ""))
+    assert acts(members["Mia Jones"]) == {} and acts(members["Sam Moore"])
+
+
+@pytest.mark.asyncio
+async def test_minutes_reach_the_prompts_and_can_be_cited(monkeypatch, tmp_path, council):
+    w = World(monkeypatch, tmp_path, council(MINUTES)["Sam Moore"])
+    source = {"url": MINUTES_URL, "type": "government", "title": "Minutes"}
+    action = {"title": "Voted against a police grant", "description": "Voted no.", "date": None, "issue": None}
+    w.actions = [{**action, "sources": [source]}]
+    await w.run(steps=["summary", "actions"])
+    assert w.store.load_draft("sam-moore")["actions"][0]["sources"][0]["url"] == MINUTES_URL
+    asked = [json.dumps(request["messages"]) for request in w.model.requests]
+    assert any("voted no: the resolution passed 3-1" in text for text in asked)

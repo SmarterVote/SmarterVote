@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, Iterable, List, Mapping
 
 from shared.models import CanonicalIssue
@@ -40,6 +41,9 @@ EVERY FACT NEEDS ITS PAGE:
 - Keep each fact exactly as the page has it: who sponsored what, in which
   chamber, for or against, passed or failed. Check the outcome of anything the
   page calls pending.
+- For a law that people have challenged, search whether a court blocked, struck
+  down or upheld it, and say so with the date. Do not present a blocked law as
+  being in force.
 - Do not state a reason or motive unless they gave it."""
 
 JUDGE_RULES = """\
@@ -105,6 +109,12 @@ def _record_leads(record: OfficialRecord) -> str:
     return f"\nFor this office, look for: {leads}." if leads else ""
 
 
+def issue_keywords(issue: str) -> List[str]:
+    """Words to look for in minutes: the local names of the issue, without plural endings."""
+    leads = _LOCAL_ISSUE_LEADS.get(CanonicalIssue(issue), issue)
+    return [word.removesuffix("s") for word in re.split(r", | or ", leads)]
+
+
 def _issue_leads(record: OfficialRecord, issue: str) -> str:
     if record.kind in _LEGISLATORS or record.level in ("federal", "state"):
         return ""
@@ -155,7 +165,7 @@ Write a short profile of this official with save_summary:
 - sources: every page the text rests on.{_feedback(notes)}"""
 
 
-def actions_prompt(record: OfficialRecord, subject_text: str, notes: Iterable[str]) -> str:
+def actions_prompt(record: OfficialRecord, subject_text: str, notes: Iterable[str], minutes: str = "") -> str:
     kinds = (
         "notable rulings or opinions, court programs, administrative orders"
         if record.is_judge
@@ -166,7 +176,7 @@ def actions_prompt(record: OfficialRecord, subject_text: str, notes: Iterable[st
         if record.is_judge
         else f"- issue: one of {', '.join(issue.value for issue in issues_in_scope(record.office, record.branch))}, or null."
     )
-    return f"""{subject_text}
+    return f"""{subject_text}{_minutes(minutes)}
 
 Find what this official has actually done in this office: {kinds}.
 Look at official records first (minutes, agendas, orders, vote records), then news.{_record_leads(record)}
@@ -180,6 +190,15 @@ Record them with save_actions, most important first, at most 8:
 {issue_rule}
 - sources: pages that describe this act.
 If the record shows nothing after a few searches, call save_actions with an empty list.{_feedback(notes)}"""
+
+
+def _minutes(excerpts: str) -> str:
+    if not excerpts:
+        return ""
+    return (
+        "\n\nFrom the official minutes (item -> what this member did). These are reliable: cite the minutes page in "
+        "brackets, and put the item in plain words. Prefer matters of public interest over routine business:\n" + excerpts
+    )
 
 
 def _established(actions: Iterable[Mapping[str, Any]]) -> str:
@@ -204,9 +223,10 @@ def issue_prompt(
     notes: Iterable[str],
     prior: str = "",
     actions: Iterable[Mapping[str, Any]] = (),
+    minutes: str = "",
 ) -> str:
     prior_text = f"\n\n2026 race research recorded this, but its sources could not be confirmed: {prior}" if prior else ""
-    return f"""{subject_text}{prior_text}{_established(actions)}
+    return f"""{subject_text}{prior_text}{_established(actions)}{_minutes(minutes)}
 
 Research what this official has done or said on ONE issue: {issue}.
 Stay within the powers of their office. In order of weight:

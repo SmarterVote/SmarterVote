@@ -48,7 +48,8 @@ from ..tools import ISSUE_TOOLS
 from ..utils import make_logger
 from ..web_tools import _fetch_page
 from .identity import IdentityVerdict, check_page, same_person_name
-from .prompts import actions_prompt, issue_prompt, review_prompts, subject, summary_prompt, system_prompt
+from .minutes import excerpts, load_meetings, member_acts
+from .prompts import actions_prompt, issue_keywords, issue_prompt, review_prompts, subject, summary_prompt, system_prompt
 from .tools import SAVE_ACTIONS_TOOL, SAVE_SUMMARY_TOOL
 
 LITTLE_ON_RECORD = "Little has been published about their record in this office."
@@ -158,6 +159,8 @@ class _Run:
         self.issues = issues_in_scope(record.office, record.branch)
         self.system = system_prompt(record)
         self._verdicts: Dict[str, IdentityVerdict] = {}
+        self.minutes = member_acts(record)
+        self.minutes_text = {meeting.url: meeting.text for meeting in load_meetings(record.place_id)} if self.minutes else {}
         # Lets the shared search cache and Ballotpedia lookup see the state.
         self.lookup_id = f"{record.state.lower()}-{record.slug}" if record.state else record.slug
 
@@ -185,10 +188,12 @@ class _Run:
         """Whether the page at *url* is about this official, reading each page once."""
         known = self._verdicts.get(url)
         if known is None:
-            try:
-                page = await asyncio.wait_for(_fetch_page(url), timeout=60)
-            except asyncio.TimeoutError:
-                page = ""
+            page = self.minutes_text.get(url)
+            if page is None:
+                try:
+                    page = await asyncio.wait_for(_fetch_page(url), timeout=60)
+                except asyncio.TimeoutError:
+                    page = ""
             known = self._verdicts[url] = check_page(self.record, url, page)
             stored = self.state["verified_sources"] if known.ok else self.state["rejected_sources"]
             entry = {"url": url, "reason": known.reason}
@@ -197,6 +202,12 @@ class _Run:
             if not known.ok:
                 self.log("warning", f"  Source rejected, {known.reason}: {url}")
         return known
+
+    def observed(self, trace: Any) -> Any:
+        """*trace* with the minutes shown in the prompt counted as pages the model has read."""
+        if not self.minutes or not isinstance(trace, dict):
+            return trace
+        return {**trace, "fetched_urls": [*(trace.get("fetched_urls") or []), *{act.url for act in self.minutes}]}
 
     async def keep_verified(self, sources: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[str]]:
         """(sources about this person, one note per rejected source)."""
@@ -352,7 +363,7 @@ class _Run:
             actions = []
             for index, action in enumerate(raw):
                 problem = self._action_problem(action)
-                sources = _normalize_observed_sources(action.get("sources"), args.get("_research_trace"))
+                sources = _normalize_observed_sources(action.get("sources"), self.observed(args.get("_research_trace")))
                 if problem is None and not sources:
                     problem = "cite at least one page you searched up or fetched"
                 if problem:
@@ -368,7 +379,7 @@ class _Run:
             saved.clear()
             trace = await self._loop(
                 name="official-actions",
-                prompt=actions_prompt(self.record, self.subject(), feedback),
+                prompt=actions_prompt(self.record, self.subject(), feedback, excerpts(self.minutes)),
                 tool=SAVE_ACTIONS_TOOL,
                 handler=save_actions,
                 model=self.models["primary"],
@@ -408,9 +419,11 @@ class _Run:
         set_stance = _make_editing_handlers(shell, self.log)["set_issue_stance"]
 
         def save(args: Dict[str, Any]) -> str:
-            return set_stance({**args, "candidate_name": self.record.name, "issue": issue})
+            trace = self.observed(args.get("_research_trace"))
+            return set_stance({**args, "candidate_name": self.record.name, "issue": issue, "_research_trace": trace})
 
         prior = str((self.state.get("baseline") or {}).get("stances", {}).get(issue) or "")
+        minutes = excerpts(self.minutes, issue_keywords(issue))
         feedback = list(notes)
         totals = {"search_calls": 0, "page_fetches": 0}
         result: Optional[Dict[str, Any]] = None
@@ -422,7 +435,9 @@ class _Run:
             try:
                 trace = await self._loop(
                     name=f"issue-{self.record.slug}-{issue}",
-                    prompt=issue_prompt(self.record, self.subject(), issue, feedback, prior, self.draft.get("actions") or ()),
+                    prompt=issue_prompt(
+                        self.record, self.subject(), issue, feedback, prior, self.draft.get("actions") or (), minutes
+                    ),
                     tool=ISSUE_TOOLS[0],
                     handler=save,
                     model=self.models["small"],
