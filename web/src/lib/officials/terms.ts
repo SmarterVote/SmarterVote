@@ -121,3 +121,46 @@ export function entryNote(
     return "Appointed to the current term, not elected to it";
   return "Took office by succession or appointment, not by election";
 }
+
+/** tel: link for a U.S. number, keeping an extension; null without a number. */
+export function phoneHref(phone: string | null | undefined): string | null {
+  const [main, extension] = (phone ?? "").split(/\s*(?:ext\.?|x)\s*/i);
+  const digits = main.replace(/\D/g, "").replace(/^1(?=\d{10}$)/, "");
+  if (digits.length !== 10) return null;
+  const ext = extension?.replace(/\D/g, "");
+  return `tel:+1${digits}${ext ? `,${ext}` : ""}`;
+}
+
+/**
+ * One line on where the term stands: "In office since January 3, 2021. Term
+ * ends January 3, 2027." Says so when our sources give no end date.
+ */
+export function termStatus(
+  official: {
+    in_office_since: string | null;
+    term_start: string | null;
+    term_end: string | null;
+    term_end_basis: "source" | "law" | null;
+  },
+  asOf: string,
+  today: string,
+): string {
+  const { term_end: end } = official;
+  const since = official.in_office_since ?? official.term_start;
+  if (hasTermEnded(end, today))
+    return `Listed term ended ${formatOfficialDate(end)}.`;
+  const uncertain = isUndatedTermStale(end, asOf, today);
+  const parts = [
+    since
+      ? `${uncertain ? "Took office" : "In office since"} ${formatOfficialDate(since)}.`
+      : "",
+    end
+      ? official.term_end_basis === "law"
+        ? `By law, the term ends ${formatOfficialDate(end)}.`
+        : `Term ends ${formatOfficialDate(end)}.`
+      : since
+        ? "Our sources do not say when the term ends."
+        : "Our sources do not publish term dates for this office.",
+  ];
+  return parts.filter(Boolean).join(" ");
+}

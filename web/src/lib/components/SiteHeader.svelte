@@ -4,18 +4,22 @@
   import { page } from "$app/stores";
   import { onMount, tick } from "svelte";
   import type { RaceSummary } from "$lib/types";
-  import { getSearchIndex } from "$lib/api";
+  import { getLocalSearchIndex, getSearchIndex } from "$lib/api";
   import { candidateSlug } from "$lib/utils/format";
-  import { OFFICIALS_PATH, officialPath } from "$lib/officials/paths";
+  import {
+    mergePeople,
+    prepareLocalIndex,
+    searchLocal,
+    type LocalSearchIndex,
+  } from "$lib/officials/localSearch";
+  import { OFFICIALS_PATH } from "$lib/officials/paths";
   import { debounce } from "$lib/utils/debounce";
   import {
     buildSearchIndex,
-    officialSearchLabel,
-    officialSlug,
     prepareSearchIndex,
+    searchFederalOfficials,
     searchIndex as runSearch,
     type SearchIndex,
-    type SearchIndexOfficial,
   } from "$lib/utils/searchIndex";
 
   export let races: RaceSummary[] = [];
@@ -32,6 +36,8 @@
   // Supplied races (tests, pages that already hold the catalog) are indexed
   // locally; otherwise the compact build-time index is fetched on first use.
   let index: SearchIndex = buildSearchIndex(races);
+  /** State and local officials: a second file, fetched after the main one. */
+  let localIndex: LocalSearchIndex | null = null;
   let searchLoading = false;
   let searchLoaded = races.length > 0;
   $: if (races.length > 0) {
@@ -70,6 +76,11 @@
       .then((loadedIndex) => {
         index = loadedIndex;
         searchLoaded = true;
+        // Results so far stay on screen; these people are added on arrival.
+        if (loadedIndex.local)
+          getLocalSearchIndex()
+            .then((local) => (localIndex = local))
+            .catch(() => undefined);
       })
       .catch(() => {
         searchLoadError = true;
@@ -82,6 +93,7 @@
   }
 
   const MAX_MATCHES = 5;
+  const MAX_PLACES = 3;
 
   // Normalize every searchable field once per index load; doing it per
   // keystroke across hundreds of races is what made typing stutter.
@@ -89,17 +101,28 @@
   $: results = runSearch(prepared, query, MAX_MATCHES);
   $: raceMatches = results.races;
   $: candidateMatches = results.candidates;
-  $: officialMatches = results.officials;
+  $: preparedLocal = prepareLocalIndex(localIndex);
+  $: local = searchLocal(preparedLocal, query, MAX_MATCHES);
+  $: officialMatches = mergePeople(
+    searchFederalOfficials(prepared, query, MAX_MATCHES),
+    local.people,
+    MAX_MATCHES,
+  );
+  // States can be listed before anything has loaded; wait for the rest.
+  $: placeMatches = searchLoaded ? local.places.slice(0, MAX_PLACES) : [];
   $: officialsStart = raceMatches.length + candidateMatches.length;
-  $: resultCount = officialsStart + officialMatches.length;
-  // Options: races, candidates, officials, then the "See all" link last.
+  $: placesStart = officialsStart + officialMatches.length;
+  $: resultCount = placesStart + placeMatches.length;
+  // Options: races, candidates, officials, places, then the "See all" link last.
   $: totalMatches = resultCount > 0 ? resultCount + 1 : 0;
   $: seeAllIndex = resultCount;
   // The election directory has nothing to show for a query that only matches
   // sitting officials, so those lead to the officials directory.
-  $: officialsOnly = results.totalRaces === 0 && officialMatches.length > 0;
+  $: officialsOnly =
+    results.totalRaces === 0 &&
+    officialMatches.length + placeMatches.length > 0;
   $: seeAllHref = officialsOnly
-    ? OFFICIALS_PATH
+    ? `${OFFICIALS_PATH}?q=${encodeURIComponent(query.trim())}`
     : `/elections/?q=${encodeURIComponent(query.trim())}`;
 
   // Adopt the homepage `?q=` only on real navigations (load, back/forward,
@@ -161,11 +184,11 @@
     goto(`/races/${raceId}/${candidateSlug(name)}/`);
   }
 
-  function selectOfficial(official: SearchIndexOfficial) {
+  function selectOfficialPage(href: string) {
     open = false;
     mobileSearchOpen = false;
     query = "";
-    goto(officialPath(officialSlug(official)));
+    goto(href);
   }
 
   function clearSearch() {
@@ -209,8 +232,10 @@
       ) {
         const candidate = candidateMatches[activeIndex - raceMatches.length];
         selectCandidate(candidate.raceId, candidate.name);
-      } else if (activeIndex >= officialsStart && activeIndex < resultCount) {
-        selectOfficial(officialMatches[activeIndex - officialsStart]);
+      } else if (activeIndex >= officialsStart && activeIndex < placesStart) {
+        selectOfficialPage(officialMatches[activeIndex - officialsStart].href);
+      } else if (activeIndex >= placesStart && activeIndex < resultCount) {
+        selectOfficialPage(placeMatches[activeIndex - placesStart].href);
       } else if (query.trim()) {
         // The "See all" option, or Enter with nothing highlighted.
         seeAllResults();
@@ -543,19 +568,48 @@
                     id={`site-search-option-${itemIndex}`}
                     type="button"
                     tabindex="-1"
-                    on:click={() => selectOfficial(official)}
+                    on:click={() => selectOfficialPage(official.href)}
                     class:bg-surface-alt={itemIndex === activeIndex}
                     class="block min-h-11 w-full px-3 py-2 text-left text-xs text-content hover:bg-surface-alt"
                     role="option"
                     aria-selected={itemIndex === activeIndex}
                   >
                     <span class="block truncate font-medium">
-                      {official.n}
+                      {official.name}
                     </span>
                     <span class="block truncate text-content-subtle">
-                      {[officialSearchLabel(official), official.p]
+                      {[official.label, official.party]
                         .filter(Boolean)
                         .join(" · ")}
+                    </span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
+            {#if placeMatches.length}
+              <div role="group" aria-labelledby="site-search-group-places">
+                <div
+                  id="site-search-group-places"
+                  role="presentation"
+                  class="border-t border-stroke px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wider text-content-subtle"
+                >
+                  Officials by place
+                </div>
+                {#each placeMatches as place, index}
+                  {@const itemIndex = placesStart + index}
+                  <button
+                    id={`site-search-option-${itemIndex}`}
+                    type="button"
+                    tabindex="-1"
+                    on:click={() => selectOfficialPage(place.href)}
+                    class:bg-surface-alt={itemIndex === activeIndex}
+                    class="block min-h-11 w-full px-3 py-2 text-left text-xs text-content hover:bg-surface-alt"
+                    role="option"
+                    aria-selected={itemIndex === activeIndex}
+                  >
+                    <span class="block truncate font-medium">{place.name}</span>
+                    <span class="block truncate text-content-subtle">
+                      {place.detail}
                     </span>
                   </button>
                 {/each}
@@ -572,7 +626,7 @@
               aria-selected={seeAllIndex === activeIndex}
             >
               {#if officialsOnly}
-                Browse all officials &rarr;
+                See all matching officials &rarr;
               {:else}
                 See all {results.totalRaces}
                 {results.totalRaces === 1 ? "election" : "elections"} &rarr;

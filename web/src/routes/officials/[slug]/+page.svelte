@@ -24,6 +24,9 @@
   <title>{title}</title>
   <meta name="description" content={description} />
   <link rel="canonical" href={url} />
+  {#if !data.indexable}
+    <meta name="robots" content="noindex" />
+  {/if}
   <meta property="og:type" content="profile" />
   <meta property="og:url" content={url} />
   <meta property="og:title" content={title} />

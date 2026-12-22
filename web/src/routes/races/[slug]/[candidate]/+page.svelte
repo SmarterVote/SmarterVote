@@ -9,6 +9,7 @@
     isUndatedTermStale,
     todayIso,
   } from "$lib/officials/terms";
+  import { documentLink } from "$lib/officials/paths";
   import Card from "$lib/components/Card.svelte";
   import CandidateAvatar from "$lib/components/CandidateAvatar.svelte";
   import EmptyState from "$lib/components/EmptyState.svelte";
@@ -511,7 +512,10 @@
               {#if data.currentOffice && officeStillCurrent}
                 <p class="mt-1 text-sm text-content-subtle">
                   Current office: {data.currentOffice.label}.
-                  <a href={data.currentOffice.href} class="inline-link">
+                  <a
+                    {...documentLink(data.currentOffice.href)}
+                    class="inline-link"
+                  >
                     View official profile
                   </a>
                 </p>

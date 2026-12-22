@@ -2,6 +2,9 @@ import { cleanup, fireEvent, render, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RaceSummary } from "$lib/types";
 import type { SearchIndex } from "$lib/utils/searchIndex";
+import { STATE_FIXTURE } from "$lib/officials/__fixtures__/state";
+import { indexStateFile } from "$lib/officials/data.server";
+import { buildLocalIndex } from "$lib/officials/localIndex";
 import SiteHeader from "./SiteHeader.svelte";
 
 const {
@@ -10,6 +13,7 @@ const {
   afterNavigateCallbacks,
   getRaceSummaries,
   indexOfficials,
+  localIndex,
   pageControl,
 } = vi.hoisted(() => ({
   goto: vi.fn(),
@@ -18,6 +22,8 @@ const {
   getRaceSummaries: vi.fn(),
   // Officials in the prebuilt index; undefined is an older index file.
   indexOfficials: { value: undefined as unknown },
+  // The separate state and local file; undefined when the build has none.
+  localIndex: { value: undefined as unknown },
   // Filled in by the $app/stores factory below so tests can drive the route.
   pageControl: { setUrl: (_: string) => {} },
 }));
@@ -43,7 +49,12 @@ vi.mock("$lib/api", async () => {
     getSearchIndex: async () => ({
       ...buildSearchIndex(await getRaceSummaries()),
       officials: indexOfficials.value,
+      local: localIndex.value ? 1 : undefined,
     }),
+    getLocalSearchIndex: async () => {
+      if (localIndex.value instanceof Error) throw localIndex.value;
+      return localIndex.value;
+    },
   };
 });
 
@@ -108,6 +119,7 @@ beforeEach(() => {
   getRaceSummaries.mockReset();
   getRaceSummaries.mockResolvedValue([race()]);
   indexOfficials.value = undefined;
+  localIndex.value = undefined;
 });
 
 afterEach(() => {
@@ -240,7 +252,7 @@ describe("SiteHeader keyboard navigation", () => {
   it("wraps around the end of the result list", async () => {
     const { container } = renderHeader();
     const input = searchBox(container);
-    await type(input, "Missouri");
+    await type(input, "Missouri Senate");
 
     // One race + one candidate = two results; three downs wraps to the first.
     await fireEvent.keyDown(input, { key: "ArrowDown" });
@@ -259,7 +271,7 @@ describe("SiteHeader keyboard navigation", () => {
   it("selects the first result when ArrowUp is pressed with nothing highlighted", async () => {
     const { container } = renderHeader();
     const input = searchBox(container);
-    await type(input, "Missouri");
+    await type(input, "Missouri Senate");
 
     await fireEvent.keyDown(input, { key: "ArrowUp" });
     await fireEvent.keyDown(input, { key: "Enter" });
@@ -683,9 +695,9 @@ describe("SiteHeader officials", () => {
     indexOfficials.value = officials;
     const { container, input } = await search("Missouri");
     const options = [...container.querySelectorAll('[role="option"]')];
-    // Race, senator, representative, "See all".
+    // Race, senator, representative, the state's page, "See all".
     expect(options.map((option) => option.id)).toEqual(
-      [0, 1, 2, 3].map((n) => `site-search-option-${n}`),
+      [0, 1, 2, 3, 4].map((n) => `site-search-option-${n}`),
     );
 
     for (let i = 0; i < 3; i += 1)
@@ -704,11 +716,42 @@ describe("SiteHeader officials", () => {
     const { container, input } = await search("Sam Poe");
     expect(
       container.querySelector("#site-search-option-1")?.textContent,
-    ).toContain("Browse all officials");
+    ).toContain("See all matching officials");
 
     await fireEvent.keyDown(input, { key: "Enter" });
 
-    expect(goto).toHaveBeenCalledWith("/officials/");
+    expect(goto).toHaveBeenCalledWith("/officials/?q=Sam%20Poe");
+  });
+
+  it("adds state and local people and places once their file arrives", async () => {
+    indexOfficials.value = officials;
+    localIndex.value = buildLocalIndex([indexStateFile(STATE_FIXTURE)]);
+    const { container, input } = await search("Elm Springs");
+    await waitFor(() =>
+      expect(
+        container.querySelector('[aria-labelledby="site-search-group-places"]')
+          ?.textContent,
+      ).toContain("Elm Springs School District"),
+    );
+    expect(
+      container.querySelector('[aria-labelledby="site-search-group-officials"]')
+        ?.textContent,
+    ).toContain("Mayor, Elm Springs, Arkansas");
+
+    const place = [...container.querySelectorAll('[role="option"]')].findIndex(
+      (option) => option.textContent?.trim().startsWith("Elm Springs "),
+    );
+    for (let i = 0; i <= place; i += 1)
+      await fireEvent.keyDown(input, { key: "ArrowDown" });
+    await fireEvent.keyDown(input, { key: "Enter" });
+    expect(goto).toHaveBeenCalledWith("/officials/state/ar/elm-springs/");
+  });
+
+  it("still searches when the state and local file cannot load", async () => {
+    indexOfficials.value = officials;
+    localIndex.value = new Error("offline");
+    const { container } = await search("Sam Poe");
+    expect(container.textContent).toContain("U.S. Representative");
   });
 
   it("still searches with an index that predates officials", async () => {

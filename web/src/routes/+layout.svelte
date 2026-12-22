@@ -1,9 +1,27 @@
 <script lang="ts">
   import "../app.css";
   import { navigating, page } from "$app/stores";
+  import { beforeNavigate } from "$app/navigation";
   import { onMount } from "svelte";
   import SiteHeader from "$lib/components/SiteHeader.svelte";
   import SiteFooter from "$lib/components/SiteFooter.svelte";
+
+  import { isDocumentOnlyPath } from "$lib/officials/paths";
+
+  // Officials pages ship as one HTML file each (see isDocumentOnlyPath). Their
+  // links already ask for a document; this covers goto() and any other link.
+  beforeNavigate(({ to, willUnload, cancel }) => {
+    if (
+      willUnload ||
+      !to ||
+      to.url.origin !== location.origin ||
+      to.url.pathname === location.pathname ||
+      !isDocumentOnlyPath(to.url.pathname)
+    )
+      return;
+    cancel();
+    location.href = to.url.href;
+  });
 
   let isAuthenticated = false;
   let darkMode = false;

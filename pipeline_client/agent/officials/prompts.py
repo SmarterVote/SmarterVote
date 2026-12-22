@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Iterable, List
+from typing import Dict, Iterable, List
 
+from shared.models import CanonicalIssue
 from shared.official_directory import OfficialRecord
+from shared.official_research import OfficeKind, issues_in_scope
+from shared.officials import OfficialOffice
+from shared.state_officials import StateOfficeKind
 
 from ..prompts import _SHARED_RULES
 
@@ -46,6 +50,53 @@ are given.
 {HONESTY_RULES}
 
 {_SHARED_RULES}"""
+
+
+_S = StateOfficeKind
+_LEGISLATORS = (OfficialOffice.US_SENATE, OfficialOffice.US_HOUSE, _S.STATE_SENATE, _S.STATE_HOUSE)
+_GOVERNING_BODIES = (_S.CITY_COUNCIL, _S.SCHOOL_BOARD, _S.COUNTY_LEGISLATOR)
+
+#: Where the record of each office is usually found. Without these, cheap models
+#: settle for biographies and miss the acts that matter most.
+_RECORD_LEADS: Dict[OfficeKind, str] = {
+    **dict.fromkeys(
+        _LEGISLATORS,
+        "roll-call votes and bills they sponsored, on the legislature's own site; name the bill number",
+    ),
+    **dict.fromkeys(
+        _GOVERNING_BODIES,
+        "meeting minutes with roll calls, above all split votes and measures they sponsored; also budgets and taxes",
+    ),
+    _S.SHERIFF: "jail crowding, expansion and deaths; ICE 287(g) agreements and detainers; deputy shootings; audits; budget requests",
+    _S.MAYOR: "budget proposals, vetoes, executive orders, bond issues, housing and growth plans, disputes with the state",
+    _S.COUNTY_EXECUTIVE: "budget proposals, vetoes, jail and road projects, federal relief money, planning and zoning, lawsuits",
+    _S.PROSECUTOR: "charging decisions in major cases, reviews of police shootings, diversion programs, office policies",
+    _S.CITY_ATTORNEY: "lawsuits the city brought or defended, and formal opinions to the council",
+    _S.COUNTY_CLERK: "voting equipment, vote centers, election lawsuits, registration rules",
+}
+
+#: Search leads for issues that local offices act on under another name.
+_LOCAL_ISSUE_LEADS: Dict[CanonicalIssue, str] = {
+    CanonicalIssue.IMMIGRATION: "287(g), ICE detainer, sanctuary or welcoming-city policy, SCAAP",
+    CanonicalIssue.CIVIL_RIGHTS_EQUALITY: "nondiscrimination ordinance, bias or use-of-force policy, diversity programs, lawsuits",
+    CanonicalIssue.FIREARMS_SECOND_AMENDMENT: "Second Amendment sanctuary resolution, concealed carry, guns in public buildings",
+    CanonicalIssue.ECONOMY: "budget, sales or property tax, bonds, employee pay, incentives for companies",
+    CanonicalIssue.CLIMATE_ENERGY: "energy plan, solar, landfill, water, trees, data centers",
+    CanonicalIssue.LOCAL_ISSUES: "housing, zoning, roads, police or jail, water and sewer",
+    CanonicalIssue.EDUCATION: "millage, school closings and boundaries, teacher pay, vouchers, library books, phones",
+}
+
+
+def _record_leads(record: OfficialRecord) -> str:
+    leads = "" if record.is_judge else _RECORD_LEADS.get(record.kind, "")
+    return f"\nFor this office, look for: {leads}." if leads else ""
+
+
+def _issue_leads(record: OfficialRecord, issue: str) -> str:
+    if record.kind in _LEGISLATORS or record.level in ("federal", "state"):
+        return ""
+    leads = _LOCAL_ISSUE_LEADS.get(CanonicalIssue(issue), "")
+    return f"\nIn local government this issue often goes by other names. Try the place name with: {leads}." if leads else ""
 
 
 def system_prompt(record: OfficialRecord) -> str:
@@ -100,15 +151,16 @@ def actions_prompt(record: OfficialRecord, subject_text: str, notes: Iterable[st
     issue_rule = (
         "- issue: always null, because a ruling is not a position."
         if record.is_judge
-        else "- issue: the canonical issue it belongs to, or null."
+        else f"- issue: one of {', '.join(issue.value for issue in issues_in_scope(record.office, record.branch))}, or null."
     )
     return f"""{subject_text}
 
 Find what this official has actually done in this office: {kinds}.
-Look at official records first (minutes, agendas, orders, vote records), then news.
+Look at official records first (minutes, agendas, orders, vote records), then news.{_record_leads(record)}
 
 Record them with save_actions, most important first, at most 8:
-- title: what was done, in under 12 words.
+- title: what they themselves did, in under 12 words. Do not credit them with a
+  body's decision or with something done before they took office.
 - description: 1-2 plain sentences on what happened and what came of it. For a
   vote by a body, say how this official voted, and leave it out if you cannot tell.
 - date: YYYY-MM-DD if a source gives the full date, otherwise null.
@@ -125,7 +177,7 @@ Research what this official has done or said on ONE issue: {issue}.
 Stay within the powers of their office. In order of weight:
 1. What they did in this office: votes, orders, budgets, policies, lawsuits.
 2. Their own words in an interview, meeting, statement or official page.
-3. Positions from their campaign for this office.
+3. Positions from their campaign for this office.{_issue_leads(record, issue)}
 
 Make at least two searches. Then call set_issue_stance once with
 candidate_name "{record.name}", issue "{issue}" and:

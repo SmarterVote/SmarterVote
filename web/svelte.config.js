@@ -46,6 +46,8 @@ const fixedPrerenderEntries = [
   "/",
   // Header search loads this prebuilt index instead of the 2 MB summaries.json.
   "/search-index.json",
+  // State and local officials, which header search fetches second.
+  "/search-index-local.json",
   "/about/",
   "/admin/",
   "/admin/pipeline/",
