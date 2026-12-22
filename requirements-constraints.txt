@@ -1,20 +1,20 @@
 # Shared Python dependency resolution for local development and CI.
 # Service requirements declare ownership; this file keeps overlapping packages reproducible.
-fastapi==0.165.0
-starlette==1.10.0
-uvicorn==0.54.0
+fastapi==0.168.3
+starlette==1.11.2
+uvicorn==0.58.0
 pydantic==2.14.4
-pydantic-settings==2.16.3
+pydantic-settings==2.16.4
 httpx==0.29.0
 PyJWT==2.15.1
-google-cloud-storage==3.17.2
-google-cloud-firestore==2.34.1
-google-cloud-bigquery==3.47.0
-google-cloud-logging==3.17.1
-google-auth==2.63.1
-openai==3.60.0
+google-cloud-storage==3.18.2
+google-cloud-firestore==2.34.3
+google-cloud-bigquery==3.47.2
+google-cloud-logging==3.17.3
+google-auth==2.63.7
+openai==3.74.1
 stripe==12.5.1
-mcp==2.3.0
+mcp==2.4.0
 requests==2.34.2
 # Transitive (httpx, requests). Floor for GHSA-6q48-6c7w-9gw2 (emSign roots with compromised intermediate keys).
 certifi>=2026.10.19
