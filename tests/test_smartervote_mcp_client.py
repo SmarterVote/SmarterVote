@@ -5,8 +5,16 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 
+from smartervote_mcp import app
 from smartervote_mcp.client import RacesApiClient, compact_options
 from smartervote_mcp.gcp_launcher import _cloud_run_audience, configure_cloud_run_identity_token_from_gcp
+from smartervote_mcp.tools import analytics, catalog, officials, planning, publish, queue, readiness, runs
+
+
+def _tool(name):
+    return next(
+        getattr(module, name) for module in (catalog, officials, planning, publish, queue, runs) if hasattr(module, name)
+    )
 
 
 def _require_mcp_sdk() -> None:
@@ -174,8 +182,6 @@ class _StubRacesClient:
 async def test_audit_draft_vs_published_reports_roster_and_grade_diffs(monkeypatch):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     responses = {
         "/api/races/al-governor-2026/data": {
             "candidates": [{"name": "Doug Jones"}, {"name": "Tommy Tuberville"}],
@@ -186,9 +192,9 @@ async def test_audit_draft_vs_published_reports_roster_and_grade_diffs(monkeypat
         "/api/races/missing-race/data": RuntimeError("races-api 404 for GET /api/races/missing-race/data: not found"),
         "/races/missing-race": RuntimeError("races-api 404 for GET /races/missing-race: not found"),
     }
-    monkeypatch.setattr(server, "_client", lambda: _StubRacesClient(responses))
+    monkeypatch.setattr(app, "races_api", lambda: _StubRacesClient(responses))
 
-    result = await server.audit_draft_vs_published(["al-governor-2026", "missing-race"])
+    result = await readiness.audit_draft_vs_published(["al-governor-2026", "missing-race"])
 
     assert result["race_count"] == 2
     assert result["mismatched_race_ids"] == ["al-governor-2026"]
@@ -217,10 +223,8 @@ async def test_audit_draft_vs_published_reports_roster_and_grade_diffs(monkeypat
 async def test_scan_catalog_returns_compact_ranked_health_rows(monkeypatch):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     monkeypatch.setattr(
-        server,
+        catalog,
         "list_admin_races",
         AsyncMock(
             return_value={
@@ -250,8 +254,8 @@ async def test_scan_catalog_returns_compact_ranked_health_rows(monkeypatch):
         ),
     )
     monkeypatch.setattr(
-        server,
-        "_client",
+        app,
+        "races_api",
         lambda: _StubRacesClient(
             {
                 "/analytics/traffic": {
@@ -268,7 +272,7 @@ async def test_scan_catalog_returns_compact_ranked_health_rows(monkeypatch):
         ),
     )
 
-    result = await server.scan_catalog(
+    result = await catalog.scan_catalog(
         state="California",
         office="House",
         publication="published",
@@ -297,8 +301,6 @@ async def test_scan_catalog_returns_compact_ranked_health_rows(monkeypatch):
 def test_race_pageviews_sums_all_race_subpaths_by_exact_segment():
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     traffic = {
         "top_pages": [
             {"name": "/races/co-senate-2026/compare/", "pageviews": 209, "visits": 80},
@@ -319,31 +321,29 @@ def test_race_pageviews_sums_all_race_subpaths_by_exact_segment():
         ]
     }
 
-    assert server._race_pageviews(traffic) == {
+    assert analytics._race_pageviews(traffic) == {
         "co-senate-2026": 332,
         "fl-senate-2026-special": 58,
         "fl-senate-2026": 9,
         "ga-senate-2026": 4,
         "bad-count": 0,
     }
-    assert server._race_pageviews({}) == {}
-    assert server._race_pageviews({"top_pages": None}) == {}
+    assert analytics._race_pageviews({}) == {}
+    assert analytics._race_pageviews({"top_pages": None}) == {}
 
 
 @pytest.mark.asyncio
 async def test_scan_catalog_surfaces_failed_traffic_fetch_instead_of_silent_zero(monkeypatch):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     monkeypatch.setattr(
-        server,
+        catalog,
         "list_admin_races",
         AsyncMock(return_value={"races": [{"race_id": "co-senate-2026", "published_exists": True}]}),
     )
     monkeypatch.setattr(
-        server,
-        "_client",
+        app,
+        "races_api",
         lambda: _StubRacesClient(
             {
                 "/analytics/traffic": RuntimeError("races-api 429 for GET /analytics/traffic: rate limited"),
@@ -352,7 +352,7 @@ async def test_scan_catalog_surfaces_failed_traffic_fetch_instead_of_silent_zero
         ),
     )
 
-    result = await server.scan_catalog()
+    result = await catalog.scan_catalog()
 
     assert result["rows"][0]["pageviews"] == 0
     assert result["summary"]["traffic_configured"] is False
@@ -364,12 +364,10 @@ async def test_scan_catalog_surfaces_failed_traffic_fetch_instead_of_silent_zero
 async def test_plan_repairs_forwards_bounded_read_only_request(monkeypatch):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     client = type("Client", (), {"post": AsyncMock(return_value={"plans": []})})()
-    monkeypatch.setattr(server, "_client", lambda: client)
+    monkeypatch.setattr(app, "races_api", lambda: client)
 
-    result = await server.plan_repairs(["ca-house-05-2026"])
+    result = await planning.plan_repairs(["ca-house-05-2026"])
 
     assert result == {"plans": []}
     client.post.assert_awaited_once_with(
@@ -381,8 +379,6 @@ async def test_plan_repairs_forwards_bounded_read_only_request(monkeypatch):
 @pytest.mark.asyncio
 async def test_audit_issue_research_readiness_compacts_repair_plans(monkeypatch):
     _require_mcp_sdk()
-
-    from smartervote_mcp import server
 
     response = {
         "plans": [
@@ -430,9 +426,9 @@ async def test_audit_issue_research_readiness_compacts_repair_plans(monkeypatch)
         "missing_race_ids": ["missing-race"],
     }
     client = type("Client", (), {"post": AsyncMock(return_value=response)})()
-    monkeypatch.setattr(server, "_client", lambda: client)
+    monkeypatch.setattr(app, "races_api", lambda: client)
     monkeypatch.setattr(
-        server,
+        planning,
         "list_admin_races",
         AsyncMock(
             return_value={
@@ -455,7 +451,7 @@ async def test_audit_issue_research_readiness_compacts_repair_plans(monkeypatch)
         ),
     )
 
-    result = await server.audit_issue_research_readiness(
+    result = await planning.audit_issue_research_readiness(
         ["fl-house-01-2026", "fl-senate-2026-special", "fl-house-01-2026", "missing-race"],
         include_schedule=True,
     )
@@ -510,10 +506,8 @@ async def test_audit_issue_research_readiness_compacts_repair_plans(monkeypatch)
 async def test_audit_issue_research_readiness_can_scan_entire_catalog_in_batches(monkeypatch):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     monkeypatch.setattr(
-        server,
+        planning,
         "list_admin_races",
         AsyncMock(
             return_value={
@@ -538,9 +532,9 @@ async def test_audit_issue_research_readiness_can_scan_entire_catalog_in_batches
             )
         },
     )()
-    monkeypatch.setattr(server, "_client", lambda: client)
+    monkeypatch.setattr(app, "races_api", lambda: client)
 
-    result = await server.audit_issue_research_readiness(include_rows=False, batch_size=2)
+    result = await planning.audit_issue_research_readiness(include_rows=False, batch_size=2)
 
     assert [call.kwargs["json"]["race_ids"] for call in client.post.await_args_list] == [
         ["race-a", "race-b"],
@@ -555,8 +549,6 @@ async def test_audit_issue_research_readiness_can_scan_entire_catalog_in_batches
 @pytest.mark.asyncio
 async def test_audit_issue_research_readiness_orders_equal_ratings_by_observed_demand(monkeypatch):
     _require_mcp_sdk()
-
-    from smartervote_mcp import server
 
     plans = []
     for race_id in ("low-demand", "high-demand"):
@@ -592,9 +584,9 @@ async def test_audit_issue_research_readiness_orders_equal_ratings_by_observed_d
             "post": AsyncMock(return_value={"plans": plans}),
         },
     )()
-    monkeypatch.setattr(server, "_client", lambda: client)
+    monkeypatch.setattr(app, "races_api", lambda: client)
     monkeypatch.setattr(
-        server,
+        planning,
         "list_admin_races",
         AsyncMock(
             return_value={
@@ -606,7 +598,7 @@ async def test_audit_issue_research_readiness_orders_equal_ratings_by_observed_d
         ),
     )
 
-    result = await server.audit_issue_research_readiness(include_schedule=True, traffic_hours=48)
+    result = await planning.audit_issue_research_readiness(include_schedule=True, traffic_hours=48)
 
     assert [row["race_id"] for row in result["issue_queue"]] == ["high-demand", "low-demand"]
     assert result["issue_queue"][0]["pageviews"] == 40
@@ -618,8 +610,6 @@ async def test_audit_issue_research_readiness_orders_equal_ratings_by_observed_d
 @pytest.mark.asyncio
 async def test_audit_issue_research_readiness_uses_selected_window_request_field(monkeypatch):
     _require_mcp_sdk()
-
-    from smartervote_mcp import server
 
     client = type(
         "Client",
@@ -646,10 +636,10 @@ async def test_audit_issue_research_readiness_uses_selected_window_request_field
             ),
         },
     )()
-    monkeypatch.setattr(server, "_client", lambda: client)
-    monkeypatch.setattr(server, "list_admin_races", AsyncMock(return_value={"races": [{"race_id": "race-a"}]}))
+    monkeypatch.setattr(app, "races_api", lambda: client)
+    monkeypatch.setattr(planning, "list_admin_races", AsyncMock(return_value={"races": [{"race_id": "race-a"}]}))
 
-    result = await server.audit_issue_research_readiness(["race-a"], traffic_hours=48)
+    result = await planning.audit_issue_research_readiness(["race-a"], traffic_hours=48)
 
     assert result["rows"][0]["api_requests"] == 9
 
@@ -658,12 +648,10 @@ async def test_audit_issue_research_readiness_uses_selected_window_request_field
 async def test_audit_race_assets_forwards_persistence_controls(monkeypatch):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     client = type("Client", (), {"post": AsyncMock(return_value={"results": []})})()
-    monkeypatch.setattr(server, "_client", lambda: client)
+    monkeypatch.setattr(app, "races_api", lambda: client)
 
-    await server.audit_race_assets(["ca-house-05-2026"], persist=True, max_urls_per_race=25)
+    await planning.audit_race_assets(["ca-house-05-2026"], persist=True, max_urls_per_race=25)
 
     client.post.assert_awaited_once_with(
         "/api/races/asset-audit",
@@ -675,12 +663,10 @@ async def test_audit_race_assets_forwards_persistence_controls(monkeypatch):
 async def test_refresh_race_core_queues_auditable_standard_step_set(monkeypatch):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     queued = AsyncMock(return_value={"added": [{"race_id": "al-house-02-2026"}], "errors": []})
-    monkeypatch.setattr(server, "queue_races", queued)
+    monkeypatch.setattr(queue, "queue_races", queued)
 
-    result = await server.refresh_race_core(["al-house-02-2026"])
+    result = await queue.refresh_race_core(["al-house-02-2026"])
 
     assert result["mode"] == "core_refresh"
     assert result["enabled_steps"] == ["discovery", "images", "polling", "forecast", "voter_resources"]
@@ -707,12 +693,10 @@ async def test_refresh_race_core_queues_auditable_standard_step_set(monkeypatch)
 async def test_refresh_race_core_passes_force_fresh_escape_hatch(monkeypatch):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     queued = AsyncMock(return_value={"added": [], "errors": []})
-    monkeypatch.setattr(server, "queue_races", queued)
+    monkeypatch.setattr(queue, "queue_races", queued)
 
-    await server.refresh_race_core(["al-house-02-2026"], force_fresh=True)
+    await queue.refresh_race_core(["al-house-02-2026"], force_fresh=True)
 
     assert queued.await_args.kwargs["force_fresh"] is True
     assert queued.await_args.kwargs["allow_fast_no_change"] is False
@@ -722,13 +706,11 @@ async def test_refresh_race_core_passes_force_fresh_escape_hatch(monkeypatch):
 async def test_get_research_program_status_uses_canonical_endpoint(monkeypatch):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     client = MagicMock()
     client.get = AsyncMock(return_value={"summary": {"coverage_count": 506}})
-    monkeypatch.setattr(server, "_client", lambda: client)
+    monkeypatch.setattr(app, "races_api", lambda: client)
 
-    result = await server.get_research_program_status(include_rows=False)
+    result = await planning.get_research_program_status(include_rows=False)
 
     assert result["summary"]["coverage_count"] == 506
     client.get.assert_awaited_once_with("/api/research/status", params={"include_rows": False})
@@ -738,13 +720,11 @@ async def test_get_research_program_status_uses_canonical_endpoint(monkeypatch):
 async def test_record_research_checkpoint_never_queues(monkeypatch):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     client = MagicMock()
     client.put = AsyncMock(return_value={"race_id": "fl-house-13-2026", "result_state": "stable"})
-    monkeypatch.setattr(server, "_client", lambda: client)
+    monkeypatch.setattr(app, "races_api", lambda: client)
 
-    await server.record_research_result_checkpoint(
+    await planning.record_research_result_checkpoint(
         "fl-house-13-2026",
         "stable",
         "operator@example.com",
@@ -765,8 +745,6 @@ async def test_record_research_checkpoint_never_queues(monkeypatch):
 async def test_recheck_all_races_follows_bounded_cursor_pages(monkeypatch):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     client = type(
         "Client",
         (),
@@ -779,9 +757,9 @@ async def test_recheck_all_races_follows_bounded_cursor_pages(monkeypatch):
             )
         },
     )()
-    monkeypatch.setattr(server, "_client", lambda: client)
+    monkeypatch.setattr(app, "races_api", lambda: client)
 
-    result = await server.recheck_all_races()
+    result = await catalog.recheck_all_races()
 
     assert result == {
         "message": "Rechecked 58 races across 2 page(s)",
@@ -796,8 +774,6 @@ async def test_recheck_all_races_follows_bounded_cursor_pages(monkeypatch):
 @pytest.mark.asyncio
 async def test_assess_publish_readiness_blocks_failed_or_placeholder_drafts(monkeypatch):
     _require_mcp_sdk()
-
-    from smartervote_mcp import server
 
     responses = {
         "/api/races/ca-house-01-2026/data": {
@@ -820,9 +796,9 @@ async def test_assess_publish_readiness_blocks_failed_or_placeholder_drafts(monk
         },
         "/races/ca-house-02-2026": RuntimeError("races-api 404 for GET /races/ca-house-02-2026: not found"),
     }
-    monkeypatch.setattr(server, "_client", lambda: _StubRacesClient(responses))
+    monkeypatch.setattr(app, "races_api", lambda: _StubRacesClient(responses))
 
-    result = await server.assess_publish_readiness(["ca-house-01-2026", "ca-house-02-2026"])
+    result = await readiness.assess_publish_readiness(["ca-house-01-2026", "ca-house-02-2026"])
 
     assert result["ready_race_ids"] == []
     assert result["blocked_race_ids"] == ["ca-house-01-2026", "ca-house-02-2026"]
@@ -847,8 +823,6 @@ async def test_assess_publish_readiness_warns_on_roster_removal_without_blocking
     when the seat really is uncontested.
     """
     _require_mcp_sdk()
-
-    from smartervote_mcp import server
 
     unproven_health = {"status": "degraded", "reasons": ["roster_completeness_unproven"]}
     responses = {
@@ -877,9 +851,9 @@ async def test_assess_publish_readiness_warns_on_roster_removal_without_blocking
         },
         "/races/il-house-04-2026": {"candidates": [{"name": "Patty Garcia"}, {"name": "Byron Sigcho-Lopez"}]},
     }
-    monkeypatch.setattr(server, "_client", lambda: _StubRacesClient(responses))
+    monkeypatch.setattr(app, "races_api", lambda: _StubRacesClient(responses))
 
-    result = await server.assess_publish_readiness(["fl-house-11-2026", "fl-house-12-2026", "il-house-04-2026"])
+    result = await readiness.assess_publish_readiness(["fl-house-11-2026", "fl-house-12-2026", "il-house-04-2026"])
 
     assert result["blocked_race_ids"] == []
     assert result["rows"][0]["blockers"] == []
@@ -899,8 +873,6 @@ async def test_assess_publish_readiness_blocks_a_roster_emptied_to_nothing(monke
     """
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     responses = {
         "/api/races/fl-house-11-2026/data": {
             "candidates": [],
@@ -910,9 +882,9 @@ async def test_assess_publish_readiness_blocks_a_roster_emptied_to_nothing(monke
         },
         "/races/fl-house-11-2026": {"candidates": [{"name": "Carey Baker"}, {"name": "Shawn Bettis"}]},
     }
-    monkeypatch.setattr(server, "_client", lambda: _StubRacesClient(responses))
+    monkeypatch.setattr(app, "races_api", lambda: _StubRacesClient(responses))
 
-    result = await server.assess_publish_readiness(["fl-house-11-2026"])
+    result = await readiness.assess_publish_readiness(["fl-house-11-2026"])
 
     assert result["blocked_race_ids"] == ["fl-house-11-2026"]
     assert "candidate_roster_empty" in result["rows"][0]["blockers"]
@@ -928,8 +900,6 @@ async def test_assess_publish_readiness_warns_but_allows_unproven_field_removal(
     repeat discovery run per race and caught nothing in a 12-race audit.
     """
     _require_mcp_sdk()
-
-    from smartervote_mcp import server
 
     responses = {
         "/api/races/va-house-10-2026/data": {
@@ -948,9 +918,9 @@ async def test_assess_publish_readiness_warns_but_allows_unproven_field_removal(
             ]
         },
     }
-    monkeypatch.setattr(server, "_client", lambda: _StubRacesClient(responses))
+    monkeypatch.setattr(app, "races_api", lambda: _StubRacesClient(responses))
 
-    result = await server.assess_publish_readiness(["va-house-10-2026"])
+    result = await readiness.assess_publish_readiness(["va-house-10-2026"])
 
     assert result["ready_race_ids"] == ["va-house-10-2026"]
     assert result["rows"][0]["blockers"] == []
@@ -961,8 +931,6 @@ async def test_assess_publish_readiness_warns_but_allows_unproven_field_removal(
 async def test_assess_publish_readiness_reads_unproven_field_from_roster_research(monkeypatch):
     """The flag also lives in ``pipeline_state.roster_research`` on older drafts."""
     _require_mcp_sdk()
-
-    from smartervote_mcp import server
 
     responses = {
         "/api/races/fl-house-11-2026/data": {
@@ -976,9 +944,9 @@ async def test_assess_publish_readiness_reads_unproven_field_from_roster_researc
         },
         "/races/fl-house-11-2026": {"candidates": [{"name": "Carey Baker"}, {"name": "Shawn Bettis"}]},
     }
-    monkeypatch.setattr(server, "_client", lambda: _StubRacesClient(responses))
+    monkeypatch.setattr(app, "races_api", lambda: _StubRacesClient(responses))
 
-    result = await server.assess_publish_readiness(["fl-house-11-2026"])
+    result = await readiness.assess_publish_readiness(["fl-house-11-2026"])
 
     assert result["rows"][0]["blockers"] == []
     assert "roster_removal_on_unproven_field" in result["rows"][0]["warnings"]
@@ -993,8 +961,6 @@ async def test_assess_publish_readiness_allows_unreviewed_maintenance_draft(monk
     blocker made this tool contradict the endpoint it is supposed to predict.
     """
     _require_mcp_sdk()
-
-    from smartervote_mcp import server
 
     responses = {
         "/api/races/ne-house-02-2026/data": {
@@ -1011,9 +977,9 @@ async def test_assess_publish_readiness_allows_unreviewed_maintenance_draft(monk
         },
         "/races/ne-house-03-2026": {"candidates": [{"name": "Adrian Smith"}]},
     }
-    monkeypatch.setattr(server, "_client", lambda: _StubRacesClient(responses))
+    monkeypatch.setattr(app, "races_api", lambda: _StubRacesClient(responses))
 
-    result = await server.assess_publish_readiness(["ne-house-02-2026", "ne-house-03-2026"])
+    result = await readiness.assess_publish_readiness(["ne-house-02-2026", "ne-house-03-2026"])
 
     assert result["ready_race_ids"] == ["ne-house-02-2026"]
     assert set(result["rows"][0]["warnings"]) == {
@@ -1031,8 +997,6 @@ async def test_assess_publish_readiness_blocks_unresolved_error_flags(monkeypatc
     """The API rejects error-severity review flags even with a passing grade."""
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     responses = {
         "/api/races/nh-senate-2026/data": {
             "candidates": [{"name": "Alice Example"}],
@@ -1042,9 +1006,9 @@ async def test_assess_publish_readiness_blocks_unresolved_error_flags(monkeypatc
         },
         "/races/nh-senate-2026": {"candidates": [{"name": "Alice Example"}]},
     }
-    monkeypatch.setattr(server, "_client", lambda: _StubRacesClient(responses))
+    monkeypatch.setattr(app, "races_api", lambda: _StubRacesClient(responses))
 
-    result = await server.assess_publish_readiness(["nh-senate-2026"])
+    result = await readiness.assess_publish_readiness(["nh-senate-2026"])
 
     assert result["rows"][0]["blockers"] == ["unresolved_error_flags"]
 
@@ -1053,12 +1017,10 @@ async def test_assess_publish_readiness_blocks_unresolved_error_flags(monkeypatc
 async def test_publish_races_never_posts_when_readiness_is_blocked(monkeypatch):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     client = type("Client", (), {"post": AsyncMock()})()
-    monkeypatch.setattr(server, "_client", lambda: client)
+    monkeypatch.setattr(app, "races_api", lambda: client)
     monkeypatch.setattr(
-        server,
+        publish,
         "assess_publish_readiness",
         AsyncMock(
             return_value={
@@ -1069,7 +1031,7 @@ async def test_publish_races_never_posts_when_readiness_is_blocked(monkeypatch):
         ),
     )
 
-    result = await server.publish_races(["ca-house-01-2026", "ca-house-02-2026"])
+    result = await publish.publish_races(["ca-house-01-2026", "ca-house-02-2026"])
 
     assert result["published"] == []
     client.post.assert_not_awaited()
@@ -1079,13 +1041,11 @@ async def test_publish_races_never_posts_when_readiness_is_blocked(monkeypatch):
 async def test_queue_races_and_run_race_forward_debug_mode(monkeypatch):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     client = type("Client", (), {"post": AsyncMock(return_value={"added": []})})()
-    monkeypatch.setattr(server, "_client", lambda: client)
+    monkeypatch.setattr(app, "races_api", lambda: client)
 
-    await server.queue_races(["ca-house-05-2026"], ["discovery"], debug_mode=True)
-    await server.run_race("ca-house-05-2026", ["discovery"], debug_mode=True)
+    await queue.queue_races(["ca-house-05-2026"], ["discovery"], debug_mode=True)
+    await queue.run_race("ca-house-05-2026", ["discovery"], debug_mode=True)
 
     first_call, second_call = client.post.await_args_list
     assert first_call.kwargs["json"]["options"]["debug_mode"] is True
@@ -1096,12 +1056,10 @@ async def test_queue_races_and_run_race_forward_debug_mode(monkeypatch):
 async def test_get_run_logs_forwards_opaque_cursor(monkeypatch):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     client = type("Client", (), {"get": AsyncMock(return_value={"logs": [], "next_cursor": "002"})})()
-    monkeypatch.setattr(server, "_client", lambda: client)
+    monkeypatch.setattr(app, "races_api", lambda: client)
 
-    await server.get_run_logs("run-1", cursor="001", limit=25)
+    await runs.get_run_logs("run-1", cursor="001", limit=25)
 
     client.get.assert_awaited_once_with("/runs/run-1/logs", params={"cursor": "001", "limit": 25})
 
@@ -1109,8 +1067,6 @@ async def test_get_run_logs_forwards_opaque_cursor(monkeypatch):
 @pytest.mark.asyncio
 async def test_summarize_run_costs_normalizes_nested_and_top_level_fields(monkeypatch):
     _require_mcp_sdk()
-
-    from smartervote_mcp import server
 
     responses = {
         "/runs/run-full": {
@@ -1138,9 +1094,9 @@ async def test_summarize_run_costs_normalizes_nested_and_top_level_fields(monkey
         },
         "/runs/run-missing": RuntimeError("races-api 404 for GET /runs/run-missing: Run not found"),
     }
-    monkeypatch.setattr(server, "_client", lambda: _StubRacesClient(responses))
+    monkeypatch.setattr(app, "races_api", lambda: _StubRacesClient(responses))
 
-    result = await server.summarize_run_costs(["run-full", "run-nested", "run-missing"])
+    result = await runs.summarize_run_costs(["run-full", "run-nested", "run-missing"])
 
     assert result["status_counts"] == {"completed": 1, "failed": 1, "missing": 1}
     assert result["failed_run_ids"] == ["run-nested"]
@@ -1166,8 +1122,6 @@ async def test_summarize_run_costs_normalizes_nested_and_top_level_fields(monkey
 async def test_summarize_run_costs_prefers_exact_metrics_record(monkeypatch):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     responses = {
         "/pipeline/metrics": {
             "records": [
@@ -1189,9 +1143,9 @@ async def test_summarize_run_costs_prefers_exact_metrics_record(monkeypatch):
             "status": "completed",
         },
     }
-    monkeypatch.setattr(server, "_client", lambda: _StubRacesClient(responses))
+    monkeypatch.setattr(app, "races_api", lambda: _StubRacesClient(responses))
 
-    result = await server.summarize_run_costs(["run-1"])
+    result = await runs.summarize_run_costs(["run-1"])
 
     assert result["rows"][0]["cost"] == 0.6037413091999998
     assert result["rows"][0]["cost_source"] == "provider"
@@ -1287,7 +1241,7 @@ async def test_races_api_client_error_with_non_json_body_uses_raw_text(monkeypat
 def test_mcp_pipeline_options_default_to_cheap_mode():
     _require_mcp_sdk()
 
-    from smartervote_mcp.server import _pipeline_options
+    from smartervote_mcp.tools.queue import _pipeline_options
 
     assert _pipeline_options(note="refresh") == {"cheap_mode": True, "note": "refresh"}
     assert _pipeline_options(baseline_source="published") == {
@@ -1303,7 +1257,7 @@ def test_mcp_pipeline_options_default_to_cheap_mode():
 def test_mcp_pipeline_options_require_explicit_false_for_quality_profile():
     _require_mcp_sdk()
 
-    from smartervote_mcp.server import _pipeline_options
+    from smartervote_mcp.tools.queue import _pipeline_options
 
     with pytest.raises(ValueError, match="requires explicit cheap_mode=False"):
         _pipeline_options(model_profile="quality")
@@ -1318,7 +1272,7 @@ def test_mcp_pipeline_options_require_explicit_false_for_quality_profile():
 def test_mcp_pipeline_options_premium_guard_normalizes_profile_names(profile):
     _require_mcp_sdk()
 
-    from smartervote_mcp.server import _pipeline_options
+    from smartervote_mcp.tools.queue import _pipeline_options
 
     # Case/whitespace variants and retired aliases must not slip past the spend guard.
     with pytest.raises(ValueError, match="requires explicit cheap_mode=False"):
@@ -1328,7 +1282,7 @@ def test_mcp_pipeline_options_premium_guard_normalizes_profile_names(profile):
 def test_mcp_pipeline_options_allows_default_profile_variants():
     _require_mcp_sdk()
 
-    from smartervote_mcp.server import _pipeline_options
+    from smartervote_mcp.tools.queue import _pipeline_options
 
     assert _pipeline_options(model_profile=" Default ") == {"cheap_mode": True, "model_profile": "default"}
     with pytest.raises(ValueError, match="model_profile must be one of"):
@@ -1408,7 +1362,7 @@ def test_contains_placeholder_catches_literal_junk(marker):
     slip past it. This set had drifted to four markers against run_health's."""
     _require_mcp_sdk()
 
-    from smartervote_mcp.server import _contains_placeholder
+    from smartervote_mcp.tools.readiness import _contains_placeholder
 
     assert _contains_placeholder({"candidates": [{"issues": {"Healthcare": {"stance": marker}}}]})
 
@@ -1421,7 +1375,7 @@ def test_contains_placeholder_ignores_words_that_are_real_field_values(value):
     it only ever looks at a single stance."""
     _require_mcp_sdk()
 
-    from smartervote_mcp.server import _contains_placeholder
+    from smartervote_mcp.tools.readiness import _contains_placeholder
 
     assert not _contains_placeholder({"district": value, "candidates": [{"party": value}]})
 
@@ -1430,7 +1384,7 @@ def test_contains_placeholder_only_matches_a_whole_value():
     """A real stance that merely mentions a marker word must not be flagged."""
     _require_mcp_sdk()
 
-    from smartervote_mcp.server import _contains_placeholder
+    from smartervote_mcp.tools.readiness import _contains_placeholder
 
     assert not _contains_placeholder({"stance": "Supports a draft treaty on emissions"})
     assert not _contains_placeholder({"summary": "Chaired the committee's XXXI review"})
@@ -1440,12 +1394,10 @@ def test_contains_placeholder_only_matches_a_whole_value():
 async def test_cancel_run_uses_non_destructive_cancel_endpoint(monkeypatch):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     client = type("Client", (), {"post": AsyncMock(return_value={"message": "Run cancelled"}), "delete": AsyncMock()})()
-    monkeypatch.setattr(server, "_client", lambda: client)
+    monkeypatch.setattr(app, "races_api", lambda: client)
 
-    await server.cancel_run("run-1")
+    await runs.cancel_run("run-1")
 
     client.post.assert_awaited_once_with("/runs/run-1/cancel")
     client.delete.assert_not_awaited()
@@ -1455,17 +1407,15 @@ async def test_cancel_run_uses_non_destructive_cancel_endpoint(monkeypatch):
 async def test_delete_finished_run_refuses_active_runs(monkeypatch):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     client = type("Client", (), {"get": AsyncMock(return_value={"status": "running"}), "delete": AsyncMock()})()
-    monkeypatch.setattr(server, "_client", lambda: client)
+    monkeypatch.setattr(app, "races_api", lambda: client)
 
     with pytest.raises(ValueError, match="cancel_run"):
-        await server.delete_finished_run("run-1")
+        await runs.delete_finished_run("run-1")
     client.delete.assert_not_awaited()
 
     client.get.return_value = {"status": "completed"}
-    await server.delete_finished_run("run-1")
+    await runs.delete_finished_run("run-1")
     client.delete.assert_awaited_once_with("/runs/run-1")
 
 
@@ -1490,16 +1440,14 @@ async def test_delete_finished_run_refuses_active_runs(monkeypatch):
 async def test_path_ids_reject_traversal_and_malformed_input(monkeypatch, tool_name, args):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     client = MagicMock()
     client.get = AsyncMock(return_value={"status": "completed"})
     client.post = AsyncMock(return_value={})
     client.delete = AsyncMock(return_value={})
-    monkeypatch.setattr(server, "_client", lambda: client)
+    monkeypatch.setattr(app, "races_api", lambda: client)
 
     with pytest.raises(ValueError, match="Invalid"):
-        await getattr(server, tool_name)(*args, **_confirm_kwargs(tool_name))
+        await _tool(tool_name)(*args, **_confirm_kwargs(tool_name))
 
     client.get.assert_not_awaited()
     client.post.assert_not_awaited()
@@ -1510,25 +1458,23 @@ async def test_path_ids_reject_traversal_and_malformed_input(monkeypatch, tool_n
 async def test_path_ids_accept_valid_ids_and_build_expected_paths(monkeypatch):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     client = MagicMock()
     client.get = AsyncMock(return_value={"status": "completed"})
     client.post = AsyncMock(return_value={})
     client.delete = AsyncMock(return_value={})
-    monkeypatch.setattr(server, "_client", lambda: client)
+    monkeypatch.setattr(app, "races_api", lambda: client)
 
-    await server.delete_race("ga-senate-2026", confirm=True)
+    await publish.delete_race("ga-senate-2026", confirm=True)
     client.delete.assert_awaited_with("/api/races/ga-senate-2026")
 
     run_id = "0f8fad5b-d9cb-469f-a165-70867728950e"
-    await server.delete_finished_run(run_id)
+    await runs.delete_finished_run(run_id)
     client.delete.assert_awaited_with(f"/runs/{run_id}")
 
-    await server.restore_race_version("ga-senate-2026", "20260101T000000Z-draft.json", confirm=True)
+    await publish.restore_race_version("ga-senate-2026", "20260101T000000Z-draft.json", confirm=True)
     client.post.assert_awaited_with("/api/races/ga-senate-2026/versions/20260101T000000Z-draft.json/restore")
 
-    assert server._path_id("2026-01-01T00:00:00Z", "run_id") == "2026-01-01T00%3A00%3A00Z"
+    assert app.path_id("2026-01-01T00:00:00Z", "run_id") == "2026-01-01T00%3A00%3A00Z"
 
 
 _DESTRUCTIVE_TOOLS = {"unpublish_race", "delete_race", "delete_draft", "restore_race_version"}
@@ -1551,14 +1497,12 @@ def _confirm_kwargs(tool_name):
 async def test_destructive_tools_require_explicit_confirm(monkeypatch, tool_name, args):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     client = MagicMock()
     client.post = AsyncMock(return_value={})
     client.delete = AsyncMock(return_value={})
-    monkeypatch.setattr(server, "_client", lambda: client)
+    monkeypatch.setattr(app, "races_api", lambda: client)
 
-    tool = getattr(server, tool_name)
+    tool = _tool(tool_name)
     for confirm in (None, False, "yes"):
         kwargs = {} if confirm is None else {"confirm": confirm}
         with pytest.raises(ValueError, match="confirm=True"):
@@ -1574,19 +1518,17 @@ async def test_destructive_tools_require_explicit_confirm(monkeypatch, tool_name
 async def test_queue_tools_require_explicit_enabled_steps(monkeypatch):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     client = MagicMock()
     client.post = AsyncMock(return_value={"added": []})
-    monkeypatch.setattr(server, "_client", lambda: client)
+    monkeypatch.setattr(app, "races_api", lambda: client)
 
     # Omitting steps used to fall back to the API default, which includes paid finance/refinement.
     with pytest.raises(ValueError, match="refresh_race_core"):
-        await server.queue_races(["ca-house-05-2026"], [])
+        await queue.queue_races(["ca-house-05-2026"], [])
     with pytest.raises(ValueError, match="refresh_race_core"):
-        await server.run_race("ca-house-05-2026", None)
+        await queue.run_race("ca-house-05-2026", None)
     with pytest.raises(TypeError):
-        await server.queue_races(["ca-house-05-2026"])  # pylint: disable=no-value-for-parameter
+        await queue.queue_races(["ca-house-05-2026"])  # pylint: disable=no-value-for-parameter
     client.post.assert_not_awaited()
 
 
@@ -1594,21 +1536,19 @@ async def test_queue_tools_require_explicit_enabled_steps(monkeypatch):
 async def test_queue_races_caps_batch_size_without_confirmation(monkeypatch):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     client = MagicMock()
     client.post = AsyncMock(return_value={"added": []})
-    monkeypatch.setattr(server, "_client", lambda: client)
+    monkeypatch.setattr(app, "races_api", lambda: client)
 
-    too_many = [f"xx-house-{i:02d}-2026" for i in range(server.MAX_MCP_QUEUE_BATCH + 1)]
+    too_many = [f"xx-house-{i:02d}-2026" for i in range(queue.MAX_MCP_QUEUE_BATCH + 1)]
     with pytest.raises(ValueError, match="confirm_large_batch"):
-        await server.queue_races(too_many, ["discovery"])
+        await queue.queue_races(too_many, ["discovery"])
     with pytest.raises(ValueError, match="confirm_large_batch"):
-        await server.refresh_race_core(too_many)
+        await queue.refresh_race_core(too_many)
     client.post.assert_not_awaited()
 
-    await server.queue_races(too_many[: server.MAX_MCP_QUEUE_BATCH], ["discovery"])
-    await server.queue_races(too_many, ["discovery"], confirm_large_batch=True)
+    await queue.queue_races(too_many[: queue.MAX_MCP_QUEUE_BATCH], ["discovery"])
+    await queue.queue_races(too_many, ["discovery"], confirm_large_batch=True)
     assert client.post.await_count == 2
 
 
@@ -1616,7 +1556,6 @@ async def test_queue_races_caps_batch_size_without_confirmation(monkeypatch):
 async def test_assess_publish_readiness_blocks_when_published_lookup_errors(monkeypatch):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
     from smartervote_mcp.client import RacesApiError
 
     draft = {
@@ -1633,9 +1572,9 @@ async def test_assess_publish_readiness_blocks_when_published_lookup_errors(monk
         "/api/races/ok-house-03-2026/data": RacesApiError("races-api 401 for GET: unauthorized", status_code=401),
         "/races/ok-house-03-2026": RacesApiError("races-api 401 for GET: unauthorized", status_code=401),
     }
-    monkeypatch.setattr(server, "_client", lambda: _StubRacesClient(responses))
+    monkeypatch.setattr(app, "races_api", lambda: _StubRacesClient(responses))
 
-    result = await server.assess_publish_readiness(["ok-house-01-2026", "ok-house-02-2026", "ok-house-03-2026"])
+    result = await readiness.assess_publish_readiness(["ok-house-01-2026", "ok-house-02-2026", "ok-house-03-2026"])
     errored, absent, unauthorized = result["rows"]
 
     # A 500 says nothing about whether a published page exists; it must not read as a first publication.
@@ -1649,8 +1588,6 @@ async def test_assess_publish_readiness_blocks_when_published_lookup_errors(monk
 @pytest.mark.asyncio
 async def test_assess_publish_readiness_reports_stance_and_finance_quality(monkeypatch):
     _require_mcp_sdk()
-
-    from smartervote_mcp import server
 
     base = {
         "validation_grade": {"passed": True},
@@ -1679,9 +1616,9 @@ async def test_assess_publish_readiness_reports_stance_and_finance_quality(monke
         "/api/races/qa-house-02-2026/data": {**base, "candidates": [{"name": "New Candidate"}]},
         "/races/qa-house-02-2026": RuntimeError("races-api 404 for GET /races/qa-house-02-2026: not found"),
     }
-    monkeypatch.setattr(server, "_client", lambda: _StubRacesClient(responses))
+    monkeypatch.setattr(app, "races_api", lambda: _StubRacesClient(responses))
 
-    result = await server.assess_publish_readiness(["qa-house-01-2026", "qa-house-02-2026"])
+    result = await readiness.assess_publish_readiness(["qa-house-01-2026", "qa-house-02-2026"])
     full, discovery_only = result["rows"]
 
     assert full["ready"] is True  # warnings only
@@ -1742,8 +1679,6 @@ def test_require_mcp_sdk_fails_in_ci_but_skips_locally(monkeypatch):
 async def test_assess_publish_readiness_warns_on_polling_summaries_and_forecast_churn(monkeypatch):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     base = {
         "validation_grade": {"passed": True},
         "run_health": {"status": "healthy"},
@@ -1777,9 +1712,9 @@ async def test_assess_publish_readiness_warns_on_polling_summaries_and_forecast_
             "forecast": published_forecast,
         },
     }
-    monkeypatch.setattr(server, "_client", lambda: _StubRacesClient(responses))
+    monkeypatch.setattr(app, "races_api", lambda: _StubRacesClient(responses))
 
-    result = await server.assess_publish_readiness(["ar-house-02-2026", "ar-house-03-2026"])
+    result = await readiness.assess_publish_readiness(["ar-house-02-2026", "ar-house-03-2026"])
     churned, evidence_driven = result["rows"]
 
     assert churned["ready"] is True  # both are warnings, never blockers
@@ -1795,8 +1730,6 @@ async def test_assess_publish_readiness_warns_on_polling_summaries_and_forecast_
 @pytest.mark.asyncio
 async def test_assess_publish_readiness_warns_on_loaded_wording(monkeypatch):
     _require_mcp_sdk()
-
-    from smartervote_mcp import server
 
     base = {
         "validation_grade": {"passed": True},
@@ -1817,9 +1750,9 @@ async def test_assess_publish_readiness_warns_on_loaded_wording(monkeypatch):
         },
         "/races/ca-house-07-2026": {"candidates": [{"name": "Kiley"}]},
     }
-    monkeypatch.setattr(server, "_client", lambda: _StubRacesClient(responses))
+    monkeypatch.setattr(app, "races_api", lambda: _StubRacesClient(responses))
 
-    flagged, attributed = (await server.assess_publish_readiness(["ca-house-06-2026", "ca-house-07-2026"]))["rows"]
+    flagged, attributed = (await readiness.assess_publish_readiness(["ca-house-06-2026", "ca-house-07-2026"]))["rows"]
 
     assert flagged["ready"] is True  # a warning, never a blocker
     assert "loaded_wording_in_site_voice" in flagged["warnings"]
@@ -1831,8 +1764,6 @@ async def test_assess_publish_readiness_warns_on_loaded_wording(monkeypatch):
 @pytest.mark.asyncio
 async def test_assess_publish_readiness_warns_on_large_move_from_one_new_poll(monkeypatch):
     _require_mcp_sdk()
-
-    from smartervote_mcp import server
 
     base = {
         "validation_grade": {"passed": True},
@@ -1858,9 +1789,9 @@ async def test_assess_publish_readiness_warns_on_large_move_from_one_new_poll(mo
         "/api/races/mn-house-02-2026/data": {**base, "polling": two_new, "forecast": jumped},
         "/races/mn-house-02-2026": published,
     }
-    monkeypatch.setattr(server, "_client", lambda: _StubRacesClient(responses))
+    monkeypatch.setattr(app, "races_api", lambda: _StubRacesClient(responses))
 
-    result = await server.assess_publish_readiness(["mn-senate-2026", "mn-house-02-2026"])
+    result = await readiness.assess_publish_readiness(["mn-senate-2026", "mn-house-02-2026"])
     single, multiple = result["rows"]
 
     assert single["ready"] is True  # warning, never a blocker
@@ -1874,12 +1805,10 @@ async def test_assess_publish_readiness_warns_on_large_move_from_one_new_poll(mo
 async def test_set_race_result_puts_the_draft_result_and_never_publishes(monkeypatch):
     _require_mcp_sdk()
 
-    from smartervote_mcp import server
-
     client = type("Client", (), {"put": AsyncMock(return_value={"race_id": "tx-house-09-2026"}), "post": AsyncMock()})()
-    monkeypatch.setattr(server, "_client", lambda: client)
+    monkeypatch.setattr(app, "races_api", lambda: client)
 
-    await server.set_race_result(
+    await publish.set_race_result(
         "tx-house-09-2026",
         status="counting",
         candidates=[{"name": "Leticia Gutierrez", "pct": 57.6}],
@@ -1892,3 +1821,17 @@ async def test_set_race_result_puts_the_draft_result_and_never_publishes(monkeyp
     assert kwargs["json"]["set_by"] == "command center"
     assert kwargs["json"]["candidates"] == [{"name": "Leticia Gutierrez", "pct": 57.6}]
     client.post.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_readiness_reports_what_the_api_would_refuse(monkeypatch):
+    draft = {
+        "id": "ga-house-02-2026",
+        "candidates": [{"name": "Alice"}, {"name": "alice "}],
+        "forecast": {"predicted_winner_name": "Bob"},
+        "pipeline_state": {"complete": True},
+        "run_health": {"status": "healthy"},
+    }
+    monkeypatch.setattr(app, "races_api", lambda: _StubRacesClient({"/api/races/ga-house-01-2026/data": draft}))
+    result = await readiness.assess_publish_readiness(["ga-house-01-2026"])
+    assert {"race_id_mismatch", "duplicate_candidates", "forecast_winner_not_in_roster"} <= set(result["rows"][0]["blockers"])

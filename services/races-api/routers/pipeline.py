@@ -1,18 +1,19 @@
 """Pipeline and infrastructure cost metrics endpoints."""
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
 import firestore_helpers
 import gcp_costs
 from auth import verify_token
 from fastapi import APIRouter, Depends, HTTPException
-from starlette.concurrency import run_in_threadpool
+from ttl_cache import TTLCache
 
 from shared.config import FIRESTORE_METRICS_COLLECTION, FIRESTORE_RUNS_COLLECTION
 from shared.model_catalog import normalize_profile_name
 from shared.pipeline_config import PIPELINE_STEP_ORDER
+from shared.run_status import coerce_datetime
 
 router = APIRouter()
 
@@ -53,24 +54,22 @@ def _workflow_name(options: Dict[str, Any]) -> str:
 
 
 def _merge_run_metric(run_record: Dict[str, Any], metric_record: Dict[str, Any]) -> Dict[str, Any]:
-    """Prefer metric costs while retaining workflow metadata from the run."""
+    """Prefer metric costs while retaining what only the run knows."""
     merged = {**run_record, **metric_record}
     for field in ("race_id", "enabled_steps", "workflow", "model_profile", "cheap_mode", "candidate_count"):
         value = run_record.get(field)
         if value not in (None, "", [], {}):
             merged[field] = value
+    for field in ("serper_calls", "duration_s", "continuation_count", "search_budget_blocked", "token_budget_nudges"):
+        if run_record.get(field) and not merged.get(field):
+            merged[field] = run_record[field]
     return merged
 
 
 def _resolved_model_profile(options: Dict[str, Any], agent_metrics: Dict[str, Any]) -> Optional[str]:
-    """Report the profile a run actually used, under its current name.
+    """The profile a run used, under its current name.
 
-    Two gaps used to hide this. The caller's options only carry a profile when
-    one was named explicitly, so runs that took the default recorded ``None`` --
-    95% of records, leaving most spend unattributable to a tier. And records
-    predating the profile consolidation still carry retired names like
-    "quality", which reached the dashboard unmapped even though
-    ``LEGACY_PROFILE_ALIASES`` exists precisely for replayed run records.
+    Runs that took the default name it only in ``agent_metrics``, and old records carry retired names.
     """
     raw = options.get("model_profile") or agent_metrics.get("model_profile")
     if not raw:
@@ -78,8 +77,6 @@ def _resolved_model_profile(options: Dict[str, Any], agent_metrics: Dict[str, An
     try:
         return normalize_profile_name(str(raw))
     except ValueError:
-        # An unrecognized stored value is still better reported verbatim than
-        # dropped -- it says a run happened under a profile we no longer define.
         return str(raw)
 
 
@@ -207,276 +204,100 @@ def _normalize_pipeline_run(raw: Dict[str, Any], fallback_run_id: str) -> Dict[s
     }
 
 
-def _to_epoch_seconds(value: Any) -> float:
-    if value is None:
-        return 0.0
-    if hasattr(value, "timestamp"):
-        try:
-            return float(value.timestamp())
-        except Exception:
-            return 0.0
-    if isinstance(value, str):
-        try:
-            normalized = value.replace("Z", "+00:00")
-            return datetime.fromisoformat(normalized).timestamp()
-        except ValueError:
-            return 0.0
-    return 0.0
-
-
-def _has_pipeline_cost_data(raw: Dict[str, Any]) -> bool:
-    """Return whether a heterogeneous run document carries usable cost data."""
-    payload = raw.get("payload") if isinstance(raw.get("payload"), dict) else {}
-    agent_metrics = raw.get("agent_metrics")
-    if not isinstance(agent_metrics, dict):
-        agent_metrics = payload.get("agent_metrics")
-    if not isinstance(agent_metrics, dict):
-        agent_metrics = {}
-    return any(
-        value is not None
-        for value in (
-            raw.get("cost_usd"),
-            raw.get("estimated_usd"),
-            raw.get("llm_cost_usd"),
-            agent_metrics.get("cost_usd"),
-            agent_metrics.get("estimated_usd"),
-            agent_metrics.get("llm_cost_usd"),
-        )
-    )
+def _recorded_at(record: Dict[str, Any]) -> datetime:
+    return coerce_datetime(record.get("timestamp")) or datetime.min.replace(tzinfo=timezone.utc)
 
 
 def _compute_metrics_summary(records: list[Dict[str, Any]]) -> Dict[str, Any]:
-    total_runs = len(records)
-    successful_runs = 0
-    total_usd = 0.0
-    recent_usd = 0.0
-    cheap_runs = 0
-    cheap_total_usd = 0.0
-    full_runs = 0
-    full_total_usd = 0.0
-    candidate_count_runs = 0
-    total_candidate_count = 0
+    def cost(rows: list[Dict[str, Any]]) -> float:
+        return sum(_as_float(row.get("cost_usd"), _as_float(row.get("estimated_usd"))) for row in rows)
 
-    cutoff = datetime.now(timezone.utc).timestamp() - 30 * 86400
-    for rec in records:
-        if rec.get("status") == "completed":
-            successful_runs += 1
+    def average(rows: list[Dict[str, Any]]) -> float:
+        return cost(rows) / len(rows) if rows else 0.0
 
-        cost = _as_float(rec.get("cost_usd"), _as_float(rec.get("estimated_usd"), 0.0))
-        total_usd += cost
-
-        ts = _to_epoch_seconds(rec.get("timestamp"))
-        if ts > cutoff:
-            recent_usd += cost
-
-        if rec.get("cheap_mode") is True:
-            cheap_runs += 1
-            cheap_total_usd += cost
-        elif rec.get("cheap_mode") is False:
-            full_runs += 1
-            full_total_usd += cost
-
-        candidate_count = _as_int(rec.get("candidate_count"), 0)
-        if candidate_count > 0:
-            candidate_count_runs += 1
-            total_candidate_count += candidate_count
-
-    avg_usd = total_usd / total_runs if total_runs > 0 else 0.0
-    success_rate = successful_runs / total_runs if total_runs > 0 else 0.0
-    avg_cheap_usd = cheap_total_usd / cheap_runs if cheap_runs > 0 else 0.0
-    avg_full_usd = full_total_usd / full_runs if full_runs > 0 else 0.0
-    avg_usd_per_candidate = total_usd / total_candidate_count if total_candidate_count > 0 else 0.0
-
+    cutoff = datetime.now(timezone.utc) - timedelta(days=30)
+    completed = [row for row in records if row.get("status") == "completed"]
+    recent = [row for row in records if _recorded_at(row) > cutoff]
+    cheap = [row for row in records if row.get("cheap_mode") is True]
+    full = [row for row in records if row.get("cheap_mode") is False]
+    # Runs that never recorded a candidate count must not inflate the cost per candidate.
+    counted = [row for row in records if _as_int(row.get("candidate_count")) > 0]
+    candidates = sum(_as_int(row.get("candidate_count")) for row in counted)
     return {
-        "total_runs": total_runs,
-        "total_usd": round(total_usd, 4),
-        "avg_usd": round(avg_usd, 4),
-        "recent_30d_usd": round(recent_usd, 4),
-        "success_rate": round(success_rate, 4),
-        "cheap_runs": cheap_runs,
-        "avg_cheap_usd": round(avg_cheap_usd, 4),
-        "full_runs": full_runs,
-        "avg_full_usd": round(avg_full_usd, 4),
-        "avg_usd_per_candidate": round(avg_usd_per_candidate, 6),
-        "runs_with_candidate_count": candidate_count_runs,
+        "total_runs": len(records),
+        "total_usd": round(cost(records), 4),
+        "avg_usd": round(average(records), 4),
+        "recent_30d_usd": round(cost(recent), 4),
+        "success_rate": round(len(completed) / len(records), 4) if records else 0.0,
+        "cheap_runs": len(cheap),
+        "avg_cheap_usd": round(average(cheap), 4),
+        "full_runs": len(full),
+        "avg_full_usd": round(average(full), 4),
+        "avg_usd_per_candidate": round(cost(counted) / candidates, 6) if candidates else 0.0,
+        "runs_with_candidate_count": len(counted),
     }
 
 
-def _load_recent_firestore_records(
-    db: Any, limit: int
-) -> tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]], bool, bool]:
-    """Load recent metric/run records on a worker thread."""
-    metric_records: Dict[str, Dict[str, Any]] = {}
-    run_records: Dict[str, Dict[str, Any]] = {}
-    metric_query_ok = False
-    run_query_ok = False
+_MAX_SUMMARY_RECORDS = 5000
+_cost_cache = TTLCache(60)
+
+
+def _read_records(query: Any) -> Dict[str, Dict[str, Any]] | None:
+    """Normalized records by run ID, or None when the query fails."""
     try:
-        docs = db.collection(FIRESTORE_METRICS_COLLECTION).order_by("timestamp", direction="DESCENDING").limit(limit).stream()
-        for doc in docs:
-            plain = firestore_helpers._doc_to_plain(doc)
-            if plain is not None:
-                record = _normalize_pipeline_run(plain, doc.id)
-                metric_records[str(record["run_id"])] = record
-        metric_query_ok = True
+        docs = [(firestore_helpers._doc_to_plain(doc), doc.id) for doc in query.stream()]
     except Exception as exc:
-        logging.warning("Failed to load pipeline_metrics: %s", exc)
-
-    try:
-        docs = db.collection(FIRESTORE_RUNS_COLLECTION).order_by("activity_at", direction="DESCENDING").limit(limit).stream()
-        for doc in docs:
-            plain = firestore_helpers._doc_to_plain(doc)
-            if plain is not None:
-                record = _normalize_pipeline_run(plain, doc.id)
-                run_records[str(record["run_id"])] = record
-        run_query_ok = True
-    except Exception as exc:
-        logging.warning("Failed to load pipeline_runs for metrics merge: %s", exc)
-    return metric_records, run_records, metric_query_ok, run_query_ok
+        logging.warning("Failed to load pipeline cost records: %s", exc)
+        return None
+    records = [_normalize_pipeline_run(plain, doc_id) for plain, doc_id in docs if plain is not None]
+    return {str(record["run_id"]): record for record in records}
 
 
-def _load_summary_firestore_records(
-    db: Any,
-) -> tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]], bool, bool]:
-    """Load aggregate metric/run records on a worker thread."""
-    metric_records: Dict[str, Dict[str, Any]] = {}
-    run_records: Dict[str, Dict[str, Any]] = {}
-    metric_query_ok = False
-    run_query_ok = False
-    try:
-        docs = db.collection(FIRESTORE_METRICS_COLLECTION).order_by("timestamp", direction="DESCENDING").limit(5000).stream()
-        for doc in docs:
-            plain = firestore_helpers._doc_to_plain(doc)
-            if plain is not None:
-                record = _normalize_pipeline_run(plain, doc.id)
-                metric_records[str(record["run_id"])] = record
-        metric_query_ok = True
-    except Exception as exc:
-        logging.warning("Failed to summarize pipeline_metrics: %s", exc)
-
-    try:
-        docs = db.collection(FIRESTORE_RUNS_COLLECTION).limit(5000).stream()
-        for doc in docs:
-            plain = firestore_helpers._doc_to_plain(doc)
-            if plain is not None:
-                record = _normalize_pipeline_run(plain, doc.id)
-                run_records[str(record["run_id"])] = record
-        run_query_ok = True
-    except Exception as exc:
-        logging.warning("Failed to summarize pipeline_runs: %s", exc)
-    return metric_records, run_records, metric_query_ok, run_query_ok
+def _load_cost_records(db: Any, newest: int | None = None, since: datetime | None = None) -> list[Dict[str, Any]]:
+    """Runs joined with their metric records: the ``newest`` ones, those ``since`` a time, or all."""
+    metrics = db.collection(FIRESTORE_METRICS_COLLECTION)
+    runs = db.collection(FIRESTORE_RUNS_COLLECTION)
+    if since is not None:
+        metrics = metrics.where("timestamp", ">=", since.isoformat())
+        runs = runs.where("activity_at", ">=", since)
+    if newest is not None or since is not None:
+        # Skipped for a full read: ordering would drop legacy runs that have no ``activity_at``.
+        runs = runs.order_by("activity_at", direction="DESCENDING")
+    limit = newest or _MAX_SUMMARY_RECORDS
+    metric_records = _read_records(metrics.order_by("timestamp", direction="DESCENDING").limit(limit))
+    run_records = _read_records(runs.limit(limit))
+    if metric_records is None and run_records is None:
+        raise HTTPException(status_code=503, detail="Pipeline metrics storage is temporarily unavailable")
+    metric_records, run_records = metric_records or {}, run_records or {}
+    return [
+        _merge_run_metric(run_records.get(run_id, {}), metric_records.get(run_id, {}))
+        for run_id in {**run_records, **metric_records}
+    ]
 
 
-# ---------------------------------------------------------------------------
-# Pipeline metrics (token usage / cost)
-# ---------------------------------------------------------------------------
+def recent_cost_records(db: Any, hours: int | None = None) -> list[Dict[str, Any]]:
+    """Cost records for the last ``hours``, or for all time; cached for a minute."""
+    since = datetime.now(timezone.utc) - timedelta(hours=hours) if hours else None
+    return _cost_cache.get_or_load(hours, lambda: _load_cost_records(db, since=since))
 
 
 @router.get("/pipeline/metrics", dependencies=[Depends(verify_token)])
-async def get_pipeline_metrics(limit: int = 50) -> Dict[str, Any]:
-    """Return recent pipeline run records with token usage and cost data."""
+def get_pipeline_metrics(limit: int = 50) -> Dict[str, Any]:
+    """Return recent pipeline run records with token usage and cost data, newest first."""
     limit = max(1, min(limit, 500))
-    try:
-        db = await run_in_threadpool(firestore_helpers._get_fs)
-    except Exception as exc:
-        logging.warning("Firestore unavailable for pipeline metrics: %s", exc)
-        from pipeline_client.backend.pipeline_metrics import get_pipeline_metrics_store
-
-        store = get_pipeline_metrics_store()
-        if store._client is None:
-            records = await store.get_recent(limit=limit)
-            return {"records": records, "count": len(records)}
-        raise HTTPException(status_code=503, detail="Pipeline metrics storage is temporarily unavailable") from exc
-    metric_records, run_records, metric_query_ok, run_query_ok = await run_in_threadpool(
-        _load_recent_firestore_records, db, limit
-    )
-
-    if not metric_query_ok and not run_query_ok:
-        from pipeline_client.backend.pipeline_metrics import get_pipeline_metrics_store
-
-        store = get_pipeline_metrics_store()
-        if store._client is None:
-            records = await store.get_recent(limit=limit)
-            return {"records": records, "count": len(records)}
-        raise HTTPException(status_code=503, detail="Pipeline metrics storage is temporarily unavailable")
-
-    records: list[Dict[str, Any]] = []
-    seen: set[str] = set()
-    for run_id, run_record in sorted(
-        run_records.items(),
-        key=lambda item: _to_epoch_seconds(item[1].get("timestamp")),
-        reverse=True,
-    ):
-        merged = _merge_run_metric(run_record, metric_records.get(run_id, {}))
-        if run_record.get("serper_calls") and not merged.get("serper_calls"):
-            merged["serper_calls"] = run_record["serper_calls"]
-        if run_record.get("duration_s") and not merged.get("duration_s"):
-            merged["duration_s"] = run_record["duration_s"]
-        for field in ("continuation_count", "search_budget_blocked", "token_budget_nudges"):
-            if run_record.get(field) and not merged.get(field):
-                merged[field] = run_record[field]
-        records.append(merged)
-        seen.add(run_id)
-
-    for run_id, metric_record in sorted(
-        metric_records.items(),
-        key=lambda item: _to_epoch_seconds(item[1].get("timestamp")),
-        reverse=True,
-    ):
-        if run_id in seen:
-            continue
-        records.append(metric_record)
-        if len(records) >= limit:
-            break
-
-    return {"records": records[:limit], "count": min(len(records), limit)}
+    records = _load_cost_records(firestore_helpers._get_fs(), newest=limit)
+    records.sort(key=_recorded_at, reverse=True)
+    return {"records": records[:limit], "count": len(records[:limit])}
 
 
 @router.get("/pipeline/metrics/summary", dependencies=[Depends(verify_token)])
-async def get_pipeline_metrics_summary(hours: Optional[int] = None) -> Dict[str, Any]:
+def get_pipeline_metrics_summary(hours: Optional[int] = None) -> Dict[str, Any]:
     """Return aggregate pipeline cost stats."""
-    try:
-        db = await run_in_threadpool(firestore_helpers._get_fs)
-    except Exception as exc:
-        logging.warning("Firestore unavailable for pipeline metrics summary: %s", exc)
-        from pipeline_client.backend.pipeline_metrics import get_pipeline_metrics_store
-
-        store = get_pipeline_metrics_store()
-        if store._client is None:
-            return await store.get_summary()
-        raise HTTPException(status_code=503, detail="Pipeline metrics storage is temporarily unavailable") from exc
-    metric_records, run_records, metric_query_ok, run_query_ok = await run_in_threadpool(_load_summary_firestore_records, db)
-
-    if not metric_query_ok and not run_query_ok:
-        from pipeline_client.backend.pipeline_metrics import get_pipeline_metrics_store
-
-        store = get_pipeline_metrics_store()
-        if store._client is not None:
-            raise HTTPException(status_code=503, detail="Pipeline metrics storage is temporarily unavailable")
-        if hours is None or hours <= 0:
-            return await store.get_summary()
-        records = await store.get_recent(limit=5000)
-    else:
-        records = []
-        for run_id in set(run_records) | set(metric_records):
-            records.append(_merge_run_metric(run_records.get(run_id, {}), metric_records.get(run_id, {})))
-
-    if hours is not None and hours > 0:
-        cutoff = datetime.now(timezone.utc).timestamp() - hours * 3600
-        records = [record for record in records if _to_epoch_seconds(record.get("timestamp")) >= cutoff]
-
-    return _compute_metrics_summary(records)
-
-
-# ---------------------------------------------------------------------------
-# GCP infrastructure costs (Cloud Billing BigQuery export)
-# ---------------------------------------------------------------------------
+    window = hours if hours and hours > 0 else None
+    return _compute_metrics_summary(recent_cost_records(firestore_helpers._get_fs(), window))
 
 
 @router.get("/pipeline/gcp-costs", dependencies=[Depends(verify_token)])
-async def get_gcp_costs(days: int = 30) -> Dict[str, Any]:
-    """Return GCP spend by service from the Cloud Billing export.
-
-    Degrades gracefully to ``{"configured": false, ...}`` when the billing
-    export is not yet set up or has produced no data.
-    """
-    return await run_in_threadpool(gcp_costs.get_gcp_costs, days)
+def get_gcp_costs(days: int = 30) -> Dict[str, Any]:
+    """Return GCP spend by service, or ``{"configured": false, ...}`` before the billing export has data."""
+    return gcp_costs.get_gcp_costs(days)

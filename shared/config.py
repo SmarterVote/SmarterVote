@@ -58,7 +58,6 @@ class LocalPaths:
     retired_dir: Path
     artifacts_dir: Path
     cache_dir: Path
-    metrics_db_path: Path
 
     @classmethod
     def resolve(cls, repo_root: str | Path | None = None) -> "LocalPaths":
@@ -73,7 +72,6 @@ class LocalPaths:
             retired_dir=data / GCS_RETIRED_PREFIX,
             artifacts_dir=root / "pipeline_client" / "artifacts",
             cache_dir=data / "cache",
-            metrics_db_path=data / "pipeline_metrics.db",
         )
 
 

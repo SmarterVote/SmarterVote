@@ -11,6 +11,17 @@ if str(RACES_API_DIR) not in sys.path:
     sys.path.insert(0, str(RACES_API_DIR))
 
 import gcs_helpers  # noqa: E402
+from fakes import FakeBucket  # noqa: E402
+
+
+def _published(race):
+    bucket = FakeBucket()
+    with (
+        patch.object(gcs_helpers, "_GCS_BUCKET", "bucket"),
+        patch.object(gcs_helpers, "_get_gcs_admin", return_value=bucket.client),
+    ):
+        gcs_helpers.publish_race_to_gcs(race["id"], race)
+    return bucket.get(f"races/{race['id']}.json")
 
 
 def test_publish_allows_review_only_remaining_without_validation_grade():
@@ -24,15 +35,7 @@ def test_publish_allows_review_only_remaining_without_validation_grade():
         },
     }
 
-    with (
-        patch("gcs_helpers._gcs_archive_active_if_present"),
-        patch("gcs_helpers._gcs_put_race_json", return_value=True) as mock_put,
-        patch("gcs_helpers._gcs_delete_race_json", return_value=True),
-        patch("firestore_helpers._fs_update_race"),
-    ):
-        gcs_helpers.publish_race_to_gcs("nh-senate-2026", polling_only_race)
-
-    mock_put.assert_called_once()
+    assert _published(polling_only_race) == polling_only_race
 
 
 def test_publish_rejects_review_only_remaining_with_failed_grade():
@@ -71,15 +74,7 @@ def test_publish_allows_review_warnings_with_passing_grade():
         ],
     }
 
-    with (
-        patch("gcs_helpers._gcs_archive_active_if_present"),
-        patch("gcs_helpers._gcs_put_race_json", return_value=True) as mock_put,
-        patch("gcs_helpers._gcs_delete_race_json", return_value=True),
-        patch("firestore_helpers._fs_update_race"),
-    ):
-        gcs_helpers.publish_race_to_gcs("nh-senate-2026", race)
-
-    mock_put.assert_called_once()
+    assert _published(race) == race
 
 
 def test_publish_rejects_unresolved_error_review_flag():

@@ -9,7 +9,7 @@ from fastapi import HTTPException, Request
 from run_service import claim_is_live, run_is_terminal_or_missing, stop_queue_items, stop_run
 
 from shared.config import FIRESTORE_RUNS_COLLECTION
-from shared.race_catalog import build_race_summary_fields
+from shared.race_catalog import build_draft_catalog_fields, build_race_summary_fields
 from shared.run_status import ACTIVE_RACE_STATUSES, STALE_ACTIVE_RUN_SECONDS, coerce_datetime
 
 # What the catalog holds for a race with no published copy, or no draft.
@@ -21,6 +21,7 @@ NO_PUBLISHED_FIELDS: Dict[str, Any] = {
     "published_quality_grade": None,
     "published_catalog_health": None,
 }
+CATALOG_ERROR = "Race catalog was not updated; recheck the race"
 NO_DRAFT_FIELDS: Dict[str, Any] = {
     "draft_updated_at": None,
     "draft_updated_utc": None,
@@ -51,7 +52,7 @@ def _catalog_update_from_storage(race_id: str, race_data: Dict[str, Any] | None 
         update.update(NO_PUBLISHED_FIELDS)
 
     if isinstance(draft_data, dict):
-        update.update(firestore_helpers._fs_build_draft_catalog_fields(race_id, draft_data))
+        update.update(build_draft_catalog_fields(race_id, draft_data))
         update["draft_updated_at"] = update["draft_updated_at"] or (race_data or {}).get("draft_updated_at")
     else:
         update.update(NO_DRAFT_FIELDS)
@@ -182,6 +183,24 @@ def _update_summaries_index(updates: Dict[str, Any]) -> str | None:
         logging.exception("races/summaries.json update failed for %s", sorted(updates))
         return "summaries.json update failed; see server logs"
     return None
+
+
+def _change_response(
+    race_id: str, action: str, summaries_error: str | None, catalog_updated: bool, retry: str, note: str = ""
+) -> Dict[str, Any]:
+    """The reply once a race was published, unpublished or deleted; 502 when the public index is stale."""
+    catalog_error = {} if catalog_updated else {"catalog_error": CATALOG_ERROR}
+    if summaries_error:
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "message": f"Race {race_id} was {action} but races/summaries.json was not updated; {retry}",
+                action: [race_id],
+                "summaries_error": summaries_error,
+                **catalog_error,
+            },
+        )
+    return {"message": f"Race {race_id} {action}{note}", "id": race_id, **catalog_error}
 
 
 def _clear_public_race_cache(request: Request) -> None:

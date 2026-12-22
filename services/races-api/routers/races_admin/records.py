@@ -25,6 +25,7 @@ from shared.run_status import ACTIVE_RACE_STATUSES
 from .helpers import (
     _apply_catalog_view,
     _backfill_catalog_from_storage,
+    _change_response,
     _clear_public_race_cache,
     _race_summary,
     _recheck_race_status,
@@ -328,21 +329,14 @@ def delete_race_record(request: Request, race_id: str) -> Dict[str, Any]:
     gcs_helpers._gcs_delete_race_json(race_id, "drafts")
     # The blobs are gone, so an index failure must not skip the catalog delete; a retry repairs the index.
     summaries_error = _update_summaries_index({race_id: None})
+    catalog_updated = True
     try:
         firestore_helpers._get_fs().collection(FIRESTORE_RACES_COLLECTION).document(race_id).delete()
     except Exception as exc:
         logging.warning("Firestore delete race %s failed: %s", race_id, exc)
+        catalog_updated = False
     _clear_public_race_cache(request)
-    if summaries_error:
-        raise HTTPException(
-            status_code=502,
-            detail={
-                "message": f"Race {race_id} was deleted but races/summaries.json was not updated; retry the delete",
-                "deleted": [race_id],
-                "summaries_error": summaries_error,
-            },
-        )
-    return {"message": f"Race {race_id} deleted", "id": race_id}
+    return _change_response(race_id, "deleted", summaries_error, catalog_updated, retry="retry the delete")
 
 
 @router.post("/api/races/{race_id}/cancel", dependencies=[Depends(verify_token)])

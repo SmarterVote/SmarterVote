@@ -9,6 +9,12 @@ from google.api_core import exceptions as gexc
 from google.api_core.exceptions import NotFound, PreconditionFailed, ServiceUnavailable
 from google.cloud.firestore_v1 import SERVER_TIMESTAMP
 
+OPERATORS = {
+    "==": lambda stored, value: stored == value,
+    "in": lambda stored, value: stored in value,
+    ">=": lambda stored, value: type(stored) is type(value) and stored >= value,
+}
+
 
 class FakeSnapshot:
     def __init__(self, reference, entry):
@@ -67,6 +73,9 @@ class FakeQuery:
     def where(self, field, op, value):
         return self._with(filters=(*self.state["filters"], (field, op, value)))
 
+    def select(self, _fields):
+        return self
+
     def order_by(self, field, direction="ASCENDING"):
         return self._with(order=field, descending=direction == "DESCENDING")
 
@@ -80,9 +89,7 @@ class FakeQuery:
         paths = sorted(p for p in self.db.docs if p[:-1] == self.path)
         snapshots = [FakeSnapshot(FakeDocument(self.db, p), self.db.docs[p]) for p in paths]
         for field, op, value in self.state["filters"]:
-            snapshots = [
-                s for s in snapshots if (s.to_dict().get(field) in value if op == "in" else s.to_dict().get(field) == value)
-            ]
+            snapshots = [s for s in snapshots if OPERATORS[op](s.to_dict().get(field), value)]
         if self.state["order"] not in (None, "__name__"):
             snapshots = [s for s in snapshots if s.to_dict().get(self.state["order"]) is not None]
             snapshots.sort(key=lambda s: str(s.to_dict()[self.state["order"]]))

@@ -194,3 +194,22 @@ def test_catalog_recheck_reads_one_page_and_covers_every_race_once(db, monkeypat
     assert seen == ["a", "a-1", "b-catalog-only", "c", "stored-only"]
     assert (pages, cursor) == (3, None)
     assert db.data(FIRESTORE_RACES_COLLECTION, "stored-only")["status"] == "published"
+
+
+def test_race_runs_read_only_the_page_asked_for(db):
+    for hour in range(1, 6):
+        db.write(
+            ("pipeline_runs", f"run-{hour}"),
+            {"race_id": RACE_ID, "started_at": _ago(hours=hour), "activity_at": _ago(hours=hour)},
+        )
+    body = race_runs.list_race_runs(RACE_ID, limit=2)
+    assert [run["run_id"] for run in body["runs"]] == ["run-1", "run-2"]
+    assert db.reads == 2
+
+
+def test_race_runs_include_archived_and_legacy_runs_with_active_first(db):
+    db.write(("races", RACE_ID, "runs", "archived"), {"status": "completed", "started_at": "2026-01-03T00:00:00Z"})
+    db.write(("pipeline_runs", "legacy"), {"race_id": RACE_ID, "status": "completed", "started_at": "2026-01-02T00:00:00Z"})
+    db.write(("pipeline_runs", "active"), {"race_id": RACE_ID, "status": "running", "activity_at": _ago(minutes=1)})
+    body = race_runs.list_race_runs(RACE_ID)
+    assert [run.get("run_id") for run in body["runs"]] == ["active", None, "legacy"]

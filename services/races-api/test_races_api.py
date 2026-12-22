@@ -13,15 +13,18 @@ import json
 import os
 import sys
 import tempfile
-import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from unittest.mock import MagicMock
 
+import gcs_helpers
 import httpx
 import pytest
+from fakes import FakeBucket
 from fastapi.testclient import TestClient
 from simple_publish_service import SimplePublishService
+from ttl_cache import TTLCache
 
 # Add project root for shared imports
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -35,6 +38,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 def _load_main_module(data_dir: str, monkeypatch) -> Any:
     """Reload config/main against an isolated temp data directory."""
     monkeypatch.setenv("DATA_DIR", data_dir)
+    monkeypatch.delenv("GCS_BUCKET", raising=False)
     monkeypatch.delenv("GCS_BUCKET_NAME", raising=False)
     monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
     monkeypatch.delenv("CLOUD_RUN_SERVICE", raising=False)
@@ -48,34 +52,13 @@ def _load_main_module(data_dir: str, monkeypatch) -> Any:
     import importlib
 
     # Reload modules in order of dependency to avoid using stale DATA_DIR
-    import constants
-
-    importlib.reload(constants)
-
-    import config as cfg_mod
-
-    importlib.reload(cfg_mod)
-
-    import gcs_helpers
-
-    importlib.reload(gcs_helpers)
-
+    import config
     import firestore_helpers
-
-    importlib.reload(firestore_helpers)
-
-    import routers.races_admin
-
-    importlib.reload(routers.races_admin)
-
+    import gcs_helpers
     import main as main_mod
-    import rate_limit
-    import routers.payments
 
-    importlib.reload(rate_limit)
-    importlib.reload(routers.payments)
-    main_mod = importlib.reload(main_mod)
-    setattr(main_mod, "publish_service", main_mod.SimplePublishService(data_directory=data_dir))
+    for module in (config, gcs_helpers, firestore_helpers, main_mod):
+        importlib.reload(module)
     main_mod.limiter.reset()
     return main_mod
 
@@ -208,74 +191,29 @@ def test_list_races_empty(monkeypatch):
         assert resp.json() == []
 
 
-def test_cloud_listing_uses_static_summaries_index(tmp_path):
-    service = SimplePublishService.__new__(SimplePublishService)
-    service.data_directory = tmp_path
-    service.gcs_bucket_name = "test-bucket"
-    service.cloud_configured = True
-    service.cache_ttl = 0
-    service._race_list_cache = None
-    service._race_data_cache = {}
-    service._race_summaries_cache = None
-    service._cache_lock = threading.Lock()
-
-    race_blob = MagicMock()
-    race_blob.name = "races/ga-senate-2026.json"
-    race_blob.download_as_text.return_value = json.dumps({"id": "ga-senate-2026", "candidates": []})
-    index_blob = MagicMock()
-    index_blob.name = "races/summaries.json"
-    index_blob.exists.return_value = True
-    index_blob.download_as_text.return_value = json.dumps([{"id": "ga-senate-2026"}])
-
-    bucket = MagicMock()
-    bucket.list_blobs.return_value = [race_blob, index_blob]
-    bucket.blob.return_value = index_blob
-    service.gcs_client = MagicMock()
-    service.gcs_client.bucket.return_value = bucket
-
-    assert service.get_published_races() == ["ga-senate-2026"]
-    assert [summary["id"] for summary in service.get_race_summaries()] == ["ga-senate-2026"]
-    bucket.list_blobs.assert_not_called()
+def _cloud_service(tmp_path, monkeypatch, cache_ttl=300):
+    bucket = FakeBucket()
+    monkeypatch.setattr(gcs_helpers, "_GCS_BUCKET", "bucket")
+    monkeypatch.setattr(gcs_helpers, "_get_gcs_admin", lambda: bucket.client)
+    monkeypatch.setenv("K_SERVICE", "races-api-test")
+    monkeypatch.setenv("CACHE_TTL_SECONDS", str(cache_ttl))
+    return SimplePublishService(data_directory=str(tmp_path)), bucket
 
 
-def test_cloud_listing_does_not_scan_gcs_when_summaries_index_is_missing(tmp_path):
-    service = SimplePublishService.__new__(SimplePublishService)
-    service.data_directory = tmp_path
-    service.gcs_bucket_name = "test-bucket"
-    service.cloud_configured = True
-    service.cache_ttl = 0
-    service._race_list_cache = None
-    service._race_data_cache = {}
-    service._race_summaries_cache = None
-    service._cache_lock = threading.Lock()
-
-    index_blob = MagicMock()
-    index_blob.exists.return_value = False
-
-    bucket = MagicMock()
-    bucket.blob.return_value = index_blob
-    service.gcs_client = MagicMock()
-    service.gcs_client.bucket.return_value = bucket
-
+def test_cloud_listing_uses_only_the_summaries_index(tmp_path, monkeypatch):
+    service, bucket = _cloud_service(tmp_path, monkeypatch, cache_ttl=0)
+    bucket.put("races/ga-senate-2026.json", {"id": "ga-senate-2026", "candidates": []})
     assert service.get_published_races() == []
-    assert service.get_race_summaries() == []
-    bucket.list_blobs.assert_not_called()
+
+    bucket.put("races/summaries.json", [{"id": "ga-senate-2026"}])
+    assert service.get_published_races() == ["ga-senate-2026"]
+    assert service.get_race_summaries() == [{"id": "ga-senate-2026"}]
 
 
 def test_local_listing_uses_static_summaries_index(tmp_path):
     sample_summary = [{"id": "ga-senate-2026", "title": "Georgia Senate Race", "candidates": []}]
     (tmp_path / "summaries.json").write_text(json.dumps(sample_summary), encoding="utf-8")
-
-    service = SimplePublishService.__new__(SimplePublishService)
-    service.data_directory = tmp_path
-    service.gcs_bucket_name = ""
-    service.cloud_configured = False
-    service.gcs_client = None
-    service.cache_ttl = 0
-    service._race_list_cache = None
-    service._race_data_cache = {}
-    service._race_summaries_cache = None
-    service._cache_lock = threading.Lock()
+    service = SimplePublishService(data_directory=str(tmp_path))
 
     assert service.get_published_races() == ["ga-senate-2026"]
     assert service.get_race_summaries() == sample_summary
@@ -730,197 +668,32 @@ async def test_review_chamber_analysis_returns_the_draft_when_the_pass_fails(mon
     assert corrections == []
 
 
-def test_singleflight_coalesces_concurrent_summaries_fetches(tmp_path):
-    service = SimplePublishService.__new__(SimplePublishService)
-    service.data_directory = tmp_path
-    service.gcs_bucket_name = "test-bucket"
-    service.cloud_configured = True
-    service.cache_ttl = 300
-    service._race_list_cache = None
-    service._race_data_cache = {}
-    service._race_summaries_cache = None
+def test_concurrent_cache_misses_share_one_load():
+    cache = TTLCache(300)
+    loads = []
 
-    fetch_count = 0
-    fetch_lock = threading.Lock()
-
-    def mock_load_cloud_index(client):
-        nonlocal fetch_count
-        with fetch_lock:
-            fetch_count += 1
+    def load():
+        loads.append(1)
         time.sleep(0.05)
-        return [{"id": "ga-senate-2026", "title": "Georgia Senate"}]
+        return "value"
 
-    service._load_cloud_summaries_index = mock_load_cloud_index
-    service.gcs_client = MagicMock()
-
-    results = []
-
-    def worker(call_type):
-        if call_type == "races":
-            results.append(service.get_published_races())
-        else:
-            results.append(service.get_race_summaries())
-
-    threads = [threading.Thread(target=worker, args=("races" if i % 2 == 0 else "summaries",)) for i in range(10)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-
-    assert fetch_count == 1
-    assert len(results) == 10
-    for res in results:
-        if isinstance(res[0], str):
-            assert res == ["ga-senate-2026"]
-        else:
-            assert res[0]["id"] == "ga-senate-2026"
+    with ThreadPoolExecutor(10) as pool:
+        results = list(pool.map(lambda _: cache.get_or_load("key", load), range(10)))
+    assert results == ["value"] * 10
+    assert len(loads) == 1
 
 
-def test_singleflight_discards_stale_data_if_cleared_during_fetch(tmp_path):
-    service = SimplePublishService.__new__(SimplePublishService)
-    service.data_directory = tmp_path
-    service.gcs_bucket_name = "test-bucket"
-    service.cloud_configured = True
-    service.cache_ttl = 300
-    service._race_list_cache = None
-    service._race_data_cache = {}
-    service._race_summaries_cache = None
-
-    def mock_fetch():
-        service.clear_cache()
-        return [{"id": "stale-race"}]
-
-    service._fetch_summaries_unlocked = mock_fetch
-
-    res = service.get_race_summaries()
-    assert res == [{"id": "stale-race"}]
-    # Because clear_cache incremented generation during fetch, cache must NOT be populated
-    assert service._race_summaries_cache is None
+def test_a_failed_load_does_not_block_the_next_one():
+    cache = TTLCache(300)
+    with pytest.raises(RuntimeError):
+        cache.get_or_load("key", MagicMock(side_effect=RuntimeError("GCS network failure")))
+    assert cache.get_or_load("key", lambda: "value") == "value"
 
 
-class _SignalingCondition(threading.Condition):
-    """Condition that reports how many threads are parked in ``wait()``.
-
-    ``wait()`` is entered with the lock held and releases it atomically, and the
-    single-flight leader must reacquire that lock before it can notify. So once
-    ``waiters`` reaches N, N followers are guaranteed to be parked (or about to
-    park) behind the leader -- no sleeps needed to force the overlap.
-    """
-
-    def __init__(self, lock):
-        super().__init__(lock)
-        self.waiters = 0
-        self.changed = threading.Event()
-
-    def wait(self, timeout=None):
-        self.waiters += 1
-        self.changed.set()
-        return super().wait(timeout)
-
-    def wait_for_waiters(self, count, timeout=5.0):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            with self:
-                if self.waiters >= count:
-                    return True
-            self.changed.wait(0.01)
-            self.changed.clear()
-        return False
-
-
-def _singleflight_service(tmp_path, cache_ttl):
-    service = SimplePublishService.__new__(SimplePublishService)
-    service.data_directory = tmp_path
-    service.gcs_bucket_name = "test-bucket"
-    service.cloud_configured = True
-    service.cache_ttl = cache_ttl
-    service._race_list_cache = None
-    service._race_data_cache = {}
-    service._race_summaries_cache = None
-    service._cache_lock = threading.Lock()
-    service._summaries_condition = _SignalingCondition(service._cache_lock)
-    return service
-
-
-def test_singleflight_wakes_waiters_on_exception(tmp_path):
-    service = _singleflight_service(tmp_path, cache_ttl=300)
-    condition = service._summaries_condition
-    leader_fetching = threading.Event()
-
-    def mock_failing_fetch():
-        leader_fetching.set()
-        # Hold the fetch open until the follower is parked on the condition.
-        assert condition.wait_for_waiters(1)
-        raise RuntimeError("GCS network failure")
-
-    service._fetch_summaries_unlocked = mock_failing_fetch
-
-    outcomes = {}
-
-    def leader_worker():
-        try:
-            service.get_race_summaries()
-            outcomes["leader"] = "ok"
-        except RuntimeError:
-            outcomes["leader"] = "failed"
-
-    def follower_worker():
-        assert leader_fetching.wait(5)
-        try:
-            service.get_race_summaries()
-            outcomes["follower"] = "ok"
-        except RuntimeError:
-            outcomes["follower"] = "failed"
-
-    t1 = threading.Thread(target=leader_worker)
-    t2 = threading.Thread(target=follower_worker)
-    t1.start()
-    t2.start()
-    t1.join(timeout=5)
-    t2.join(timeout=5)
-
-    assert not t1.is_alive()
-    assert not t2.is_alive()
-    assert condition.waiters >= 1
-    # The follower was woken by the leader's failure and re-raised it rather
-    # than hanging or starting a second fetch.
-    assert outcomes == {"leader": "failed", "follower": "failed"}
-
-
-def test_singleflight_cache_ttl_zero_coalesces_without_retaining(tmp_path):
-    service = _singleflight_service(tmp_path, cache_ttl=0)
-    condition = service._summaries_condition
-    follower_count = 4
-    leader_fetching = threading.Event()
-    fetch_count = 0
-
-    def mock_fetch():
-        nonlocal fetch_count
-        fetch_count += 1
-        leader_fetching.set()
-        # Every follower must be parked behind this in-flight fetch.
-        assert condition.wait_for_waiters(follower_count)
-        return [{"id": "race-1"}]
-
-    service._fetch_summaries_unlocked = mock_fetch
-    results = []
-
-    def worker(wait_for_leader):
-        if wait_for_leader:
-            assert leader_fetching.wait(5)
-        results.append(service.get_race_summaries())
-
-    threads = [threading.Thread(target=worker, args=(index > 0,)) for index in range(follower_count + 1)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(timeout=5)
-
-    assert not any(t.is_alive() for t in threads)
-    assert fetch_count == 1
-    assert results == [[{"id": "race-1"}]] * (follower_count + 1)
-    # cache_ttl=0 means results are not stored long-term
-    assert service._race_summaries_cache is None
+def test_ttl_zero_never_retains():
+    cache = TTLCache(0)
+    assert cache.get_or_load("key", lambda: "value") == "value"
+    assert cache.get("key") is None
 
 
 def test_openrouter_error_payload_reports_the_provider_message():
@@ -1100,42 +873,11 @@ def test_call_openrouter_does_not_retry_a_client_error(monkeypatch):
 
 
 def test_init_does_not_create_gcs_client(tmp_path, monkeypatch):
-    """Construction must not touch the network.
-
-    SimplePublishService is instantiated at module import in main.py, before
-    uvicorn binds the port, so anything blocking here is charged against Cloud
-    Run's startup probe budget. A slow storage.Client() once ate 23.5s of a 60s
-    budget and every cold start failed.
-    """
-    from google.cloud import storage
-
-    def _explode(*args, **kwargs):
-        raise AssertionError("storage.Client() must not be called during __init__")
-
-    monkeypatch.setattr(storage, "Client", _explode)
+    """main.py builds the service before the port opens, so a slow client would fail Cloud Run's startup probe."""
+    monkeypatch.setattr(gcs_helpers, "_GCS_BUCKET", "bucket")
+    monkeypatch.setattr(gcs_helpers, "_get_gcs_admin", MagicMock(side_effect=AssertionError("client created")))
     monkeypatch.setenv("K_SERVICE", "races-api-test")
-    monkeypatch.setenv("GCS_BUCKET_NAME", "test-bucket")
-
-    service = SimplePublishService(data_directory=str(tmp_path / "published"))
-
-    assert service.cloud_configured is True
-    assert service.gcs_client is None
-
-
-def test_gcs_client_is_created_on_first_use(tmp_path, monkeypatch):
-    """The deferred client is still created when a request actually needs it."""
-    from google.cloud import storage
-
-    sentinel = MagicMock()
-    monkeypatch.setattr(storage, "Client", lambda *a, **kw: sentinel)
-    monkeypatch.setenv("K_SERVICE", "races-api-test")
-    monkeypatch.setenv("GCS_BUCKET_NAME", "test-bucket")
-
-    service = SimplePublishService(data_directory=str(tmp_path / "published"))
-    assert service.gcs_client is None
-
-    assert service._get_gcs_client() is sentinel
-    assert service.gcs_client is sentinel
+    assert SimplePublishService(data_directory=str(tmp_path / "published")).cloud_configured is True
 
 
 def test_rate_limit_headers_are_emitted(client):
@@ -1153,30 +895,23 @@ def test_authenticated_race_endpoints_are_not_publicly_cacheable(client):
         assert resp.headers["Cache-Control"] == "private, no-store"
 
 
-def test_race_cache_write_is_dropped_after_concurrent_clear(tmp_path):
-    """A race fetch in flight during clear_cache() must not repopulate stale data."""
-    service = SimplePublishService.__new__(SimplePublishService)
-    service.data_directory = tmp_path
-    service.cache_ttl = 300
-    service._race_list_cache = None
-    service._race_data_cache = {}
-    service._race_summaries_cache = None
-    service._cache_lock = threading.Lock()
-    service.gcs_client = MagicMock()
+def test_reads_overtaken_by_a_cache_clear_are_not_cached(tmp_path, monkeypatch):
+    service, bucket = _cloud_service(tmp_path, monkeypatch)
+    bucket.put("races/ga-senate-2026.json", {"title": "stale"})
+    read = gcs_helpers._gcs_get_race_json
 
-    def fetch_then_clear(race_id, _client):
-        service.clear_cache()  # an admin publish clears the cache mid-fetch
-        return {"id": race_id, "title": "stale"}
+    def read_then_publish(race_id, prefix):
+        data = read(race_id, prefix)
+        bucket.put("races/ga-senate-2026.json", {"title": "fresh"})
+        service.clear_cache()
+        return data
 
-    service._get_gcs_client = lambda: service.gcs_client
-    service._get_race_data_cloud = fetch_then_clear
-
-    assert service.get_race_data("ga-senate-2026")["title"] == "stale"
-    assert service._cache_get_race("ga-senate-2026") is None
-
-    service._get_race_data_cloud = lambda race_id, _client: {"id": race_id, "title": "fresh"}
-    assert service.get_race_data("ga-senate-2026")["title"] == "fresh"
-    assert service._cache_get_race("ga-senate-2026")["title"] == "fresh"
+    with monkeypatch.context() as patched:
+        patched.setattr(gcs_helpers, "_gcs_get_race_json", read_then_publish)
+        assert service.get_race_data("ga-senate-2026") == {"title": "stale"}
+    assert service.get_race_data("ga-senate-2026") == {"title": "fresh"}
+    bucket.put("races/ga-senate-2026.json", {"title": "later"})
+    assert service.get_race_data("ga-senate-2026") == {"title": "fresh"}
 
 
 def test_generate_chamber_forecasts_redoes_only_requested_chambers(client, monkeypatch):
@@ -1227,11 +962,9 @@ def test_generate_single_chamber_needs_a_draft_to_keep(client, monkeypatch):
 
 
 def test_local_race_read_never_leaves_data_directory(tmp_path):
-    from simple_publish_service import SimplePublishService
-
     data_dir = tmp_path / "data"
     data_dir.mkdir()
     (tmp_path / "secret.json").write_text('{"id": "secret"}')
     service = SimplePublishService(data_directory=str(data_dir))
 
-    assert service._get_race_data_local("../secret") is None
+    assert service._load_local_race("../secret") is None

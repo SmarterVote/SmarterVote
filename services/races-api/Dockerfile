@@ -16,9 +16,9 @@ RUN pip install --no-cache-dir --upgrade pip==26.2.2 \
 
 COPY services/races-api/main.py .
 COPY services/races-api/config.py .
-COPY services/races-api/constants.py .
 COPY services/races-api/schemas.py .
 COPY services/races-api/simple_publish_service.py .
+COPY services/races-api/ttl_cache.py .
 COPY services/races-api/analytics_middleware.py .
 COPY services/races-api/analytics_store.py .
 COPY services/races-api/cloudflare_analytics.py .
@@ -39,8 +39,6 @@ COPY shared /app/shared
 COPY web/src/lib/officials /app/officials_data
 COPY pipeline_client/__init__.py /app/pipeline_client/__init__.py
 COPY pipeline_client/logging_utils.py /app/pipeline_client/logging_utils.py
-COPY pipeline_client/backend/__init__.py /app/pipeline_client/backend/__init__.py
-COPY pipeline_client/backend/pipeline_metrics.py /app/pipeline_client/backend/pipeline_metrics.py
 
 # data/published is not baked into the image; deployed instances read from GCS.
 # For local development, mount or copy data/published manually.

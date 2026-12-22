@@ -9,12 +9,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import pipeline_client.worker as worker
-import smartervote_mcp.server as mcp_server
 from pipeline_client.agent.officials import engine
 from pipeline_client.backend import official_processor
 from pipeline_client.backend import queue_processor as qp
 from pipeline_client.officials_store import GcsResearchStore
 from shared.live_prices import LivePriceError
+from smartervote_mcp import app as mcp_app
+from smartervote_mcp.tools import officials as mcp_officials
 from tests.official_fixtures import catalog_prices, real_directory
 from tests.test_queue_worker import _fs_mock
 
@@ -46,6 +47,7 @@ async def process(data, monkeypatch, result=None, prices=None):
     reason = await qp.process_claimed_item(db, MagicMock(), "bucket", "item-1", data, "me", runner="officials")
     run_ref.update.assert_not_called()
     race_ref.set.assert_not_called()
+    race_ref.update.assert_not_called()
     updates = [call.args[0] for call in item_ref.update.call_args_list if "status" in call.args[0]]
     return reason, updates[-1], research
 
@@ -61,8 +63,23 @@ async def test_item_runs_under_its_caps_and_never_touches_race_records(monkeypat
 
 @pytest.mark.asyncio
 async def test_a_second_lease_continues_instead_of_starting_over(monkeypatch):
+    monkeypatch.setattr(GcsResearchStore, "load_draft", lambda self, slug: None)
     _, _, research = await process(item(lease_attempts=1), monkeypatch)
     assert research.await_args.kwargs["fresh"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changes, runs", [({}, False), ({"batch_id": "older"}, True), ({"complete": False}, True)])
+async def test_a_second_lease_of_finished_research_is_closed_without_paying(monkeypatch, changes, runs):
+    draft = {
+        "pipeline_state": {"complete": changes.get("complete", True), "steps": ["identity", "summary", "review"]},
+        "agent_metrics": {"batch_id": changes.get("batch_id", "b1"), "cost_usd": 0.3},
+    }
+    monkeypatch.setattr(GcsResearchStore, "load_draft", lambda self, slug: draft)
+    reason, update, research = await process(item(lease_attempts=1), monkeypatch)
+    assert reason is None and update["status"] == "completed"
+    assert research.await_count == int(runs)
+    assert update["spent_usd"] == (0.12 if runs else 0.3)
 
 
 @pytest.mark.asyncio
@@ -114,10 +131,10 @@ def test_gcs_store_paths():
 @pytest.mark.asyncio
 async def test_mcp_queue_is_an_estimate_unless_told_to_execute():
     client = MagicMock(post=AsyncMock(return_value={}))
-    with patch.object(mcp_server, "_client", return_value=client):
-        await mcp_server.queue_officials(["terry-star"], ["summary"], 1.0)
+    with patch.object(mcp_app, "races_api", return_value=client):
+        await mcp_officials.queue_officials(["terry-star"], ["summary"], 1.0)
         assert client.post.await_args.kwargs["json"]["dry_run"] is True
-        await mcp_server.queue_officials(["terry-star"], ["summary"], 1.0, execute=True)
+        await mcp_officials.queue_officials(["terry-star"], ["summary"], 1.0, execute=True)
         assert client.post.await_args.kwargs["json"]["dry_run"] is False
         calls = client.post.await_count
         for slugs, steps, cap in (
@@ -130,8 +147,8 @@ async def test_mcp_queue_is_an_estimate_unless_told_to_execute():
             (["../x"], ["summary"], 1.0),
         ):
             with pytest.raises(ValueError):
-                await mcp_server.queue_officials(slugs, steps, cap, execute=True)
-        for call in (mcp_server.unpublish_official("terry-star"), mcp_server.publish_official("../x")):
+                await mcp_officials.queue_officials(slugs, steps, cap, execute=True)
+        for call in (mcp_officials.unpublish_official("terry-star"), mcp_officials.publish_official("../x")):
             with pytest.raises(ValueError):
                 await call
         assert client.post.await_count == calls

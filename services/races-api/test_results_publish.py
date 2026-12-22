@@ -72,20 +72,25 @@ def test_a_draft_without_a_result_is_refused():
         gcs_helpers.publish_race_result("oh-governor-2026")
 
 
-@pytest.mark.parametrize("draft_result", [None, {**RESULT, "as_of": "2026-11-04T01:00:00Z"}])
-def test_a_normal_publish_cannot_erase_or_rewind_the_live_result(draft_result):
-    data = _race(result=draft_result)
-    with patch.object(gcs_helpers, "_gcs_get_race_json", return_value=_race(result=RESULT)):
-        gcs_helpers._carry_forward_published_result("oh-governor-2026", data)
-    assert data["result"] == RESULT
-
-
-def test_a_newer_draft_result_survives_a_normal_publish():
-    newer = {**RESULT, "as_of": "2026-11-05T01:00:00Z"}
-    data = _race(result=newer)
-    with patch.object(gcs_helpers, "_gcs_get_race_json", return_value=_race(result=RESULT)):
-        gcs_helpers._carry_forward_published_result("oh-governor-2026", data)
-    assert data["result"] == newer
+@pytest.mark.parametrize(
+    ("draft_as_of", "expected_as_of"),
+    [
+        (None, RESULT["as_of"]),
+        ("2026-11-04T01:00:00Z", RESULT["as_of"]),
+        ("2026-11-05T01:00:00Z", "2026-11-05T01:00:00Z"),
+    ],
+)
+def test_a_normal_publish_keeps_whichever_result_is_newer(draft_as_of, expected_as_of):
+    data = _race(result=draft_as_of and {**RESULT, "as_of": draft_as_of})
+    bucket = FakeBucket()
+    bucket.put("races/oh-governor-2026.json", _race(result=RESULT))
+    with (
+        patch.object(gcs_helpers, "_GCS_BUCKET", "bucket"),
+        patch.object(gcs_helpers, "_get_gcs_admin", return_value=bucket.client),
+    ):
+        gcs_helpers.publish_race_to_gcs("oh-governor-2026", data)
+    assert data["result"]["as_of"] == expected_as_of
+    assert bucket.get("races/oh-governor-2026.json") == data
 
 
 def _live_client(summaries):

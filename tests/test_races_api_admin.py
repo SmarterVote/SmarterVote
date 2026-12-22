@@ -82,67 +82,6 @@ def test_pipeline_metrics_prefers_exact_provider_cost():
     assert _compute_metrics_summary([record])["total_usd"] == pytest.approx(0.0123)
 
 
-@pytest.mark.asyncio
-async def test_pipeline_metrics_merges_recent_runs_with_metric_records():
-    from routers.pipeline import get_pipeline_metrics
-
-    run_doc = _make_existing_doc(
-        {
-            "run_id": "run-current",
-            "race_id": "ar-senate-2026",
-            "status": "completed",
-            "started_at": "2026-06-01T00:00:00Z",
-            "duration_ms": 5000,
-            "serper_calls": 7,
-            "options": {"enabled_steps": ["discovery"]},
-        }
-    )
-    metric_doc = _make_existing_doc(
-        {
-            "run_id": "run-current",
-            "race_id": "ar-senate-2026",
-            "status": "completed",
-            "timestamp": "2026-06-01T00:00:05Z",
-            "estimated_usd": 0.02,
-            "cost_usd": 0.01234567,
-            "cost_source": "provider",
-            "total_tokens": 1200,
-        }
-    )
-    stale_metric_doc = _make_existing_doc(
-        {
-            "run_id": "run-stale",
-            "race_id": "old-race",
-            "status": "completed",
-            "timestamp": "2026-05-01T00:00:00Z",
-            "estimated_usd": 0.01,
-        }
-    )
-
-    metrics_coll = MagicMock()
-    metrics_coll.order_by.return_value = metrics_coll
-    metrics_coll.limit.return_value = metrics_coll
-    metrics_coll.stream.return_value = iter([stale_metric_doc, metric_doc])
-
-    runs_coll = MagicMock()
-    runs_coll.order_by.return_value = runs_coll
-    runs_coll.limit.return_value = runs_coll
-    runs_coll.stream.return_value = iter([run_doc])
-
-    db = _build_empty_firestore_mock()
-    db.collection.side_effect = lambda name: metrics_coll if name == "pipeline_metrics" else runs_coll
-
-    with patch("firestore_helpers._get_fs", return_value=db):
-        body = await get_pipeline_metrics(limit=50)
-
-    by_id = {record["run_id"]: record for record in body["records"]}
-    assert by_id["run-current"]["cost_usd"] == pytest.approx(0.01234567)
-    assert by_id["run-current"]["total_tokens"] == 1200
-    assert by_id["run-current"]["serper_calls"] == 7
-    assert by_id["run-current"]["workflow"] == "discovery"
-    assert by_id["run-stale"]["estimated_usd"] == pytest.approx(0.01)
-
-
 def test_pipeline_metric_merge_keeps_run_workflow_metadata():
     from routers.pipeline import _merge_run_metric
 
@@ -154,104 +93,6 @@ def test_pipeline_metric_merge_keeps_run_workflow_metadata():
     assert merged["workflow"] == "issues"
     assert merged["enabled_steps"] == ["issues", "review"]
     assert merged["cost_usd"] == pytest.approx(0.42)
-
-
-@pytest.mark.asyncio
-async def test_pipeline_metrics_preserves_runs_when_cost_collection_fails():
-    from routers.pipeline import get_pipeline_metrics
-
-    metrics_coll = MagicMock()
-    metrics_coll.order_by.return_value = metrics_coll
-    metrics_coll.limit.return_value = metrics_coll
-    metrics_coll.stream.side_effect = RuntimeError("metrics index unavailable")
-    run_doc = _make_existing_doc(
-        {
-            "run_id": "run-current",
-            "race_id": "az-senate-2026",
-            "status": "completed",
-            "started_at": "2026-07-01T00:00:00Z",
-        }
-    )
-    runs_coll = MagicMock()
-    runs_coll.order_by.return_value = runs_coll
-    runs_coll.limit.return_value = runs_coll
-    runs_coll.stream.return_value = iter([run_doc])
-    db = MagicMock()
-    db.collection.side_effect = lambda name: metrics_coll if name == "pipeline_metrics" else runs_coll
-
-    with patch("firestore_helpers._get_fs", return_value=db):
-        body = await get_pipeline_metrics(limit=50)
-
-    assert body["count"] == 1
-    assert body["records"][0]["run_id"] == "run-current"
-
-
-@pytest.mark.asyncio
-async def test_pipeline_metrics_summary_unions_runs_and_cost_records():
-    from routers.pipeline import get_pipeline_metrics_summary
-
-    metric_doc = _make_existing_doc(
-        {
-            "run_id": "run-priced",
-            "timestamp": "2026-07-01T00:00:00Z",
-            "status": "completed",
-            "cost_usd": 0.25,
-        }
-    )
-    priced_run_doc = _make_existing_doc(
-        {
-            "run_id": "run-priced",
-            "started_at": "2026-07-01T00:00:00Z",
-            "status": "completed",
-        }
-    )
-    recent_run_doc = _make_existing_doc(
-        {
-            "run_id": "run-recent",
-            "started_at": "2026-07-02T00:00:00Z",
-            "status": "completed",
-            "agent_metrics": {"cost_usd": 0.10},
-        }
-    )
-    metrics_coll = MagicMock()
-    metrics_coll.order_by.return_value = metrics_coll
-    metrics_coll.limit.return_value = metrics_coll
-    metrics_coll.stream.return_value = iter([metric_doc])
-    runs_coll = MagicMock()
-    runs_coll.limit.return_value = runs_coll
-    runs_coll.stream.return_value = iter([priced_run_doc, recent_run_doc])
-    db = MagicMock()
-    db.collection.side_effect = lambda name: metrics_coll if name == "pipeline_metrics" else runs_coll
-
-    with patch("firestore_helpers._get_fs", return_value=db):
-        body = await get_pipeline_metrics_summary()
-
-    assert body["total_runs"] == 2
-    assert body["total_usd"] == pytest.approx(0.35)
-
-
-@pytest.mark.asyncio
-async def test_pipeline_metrics_reports_production_storage_outage():
-    from fastapi import HTTPException
-    from routers.pipeline import get_pipeline_metrics
-
-    collection = MagicMock()
-    collection.order_by.return_value = collection
-    collection.limit.return_value = collection
-    collection.stream.side_effect = RuntimeError("firestore unavailable")
-    db = MagicMock()
-    db.collection.return_value = collection
-    production_store = MagicMock()
-    production_store._client = object()
-
-    with (
-        patch("firestore_helpers._get_fs", return_value=db),
-        patch("pipeline_client.backend.pipeline_metrics.get_pipeline_metrics_store", return_value=production_store),
-        pytest.raises(HTTPException) as raised,
-    ):
-        await get_pipeline_metrics(limit=50)
-
-    assert raised.value.status_code == 503
 
 
 def test_collapse_continuation_chain_reports_one_logical_run():
@@ -2861,29 +2702,6 @@ def test_gcs_publish_helper_rejects_incomplete_pipeline_state():
         gcs_helpers.publish_race_to_gcs("nh-senate-2026", incomplete_race)
 
 
-def test_gcs_publish_helper_allows_review_only_remaining_with_passing_grade():
-    polling_only_race = {
-        "id": "nh-senate-2026",
-        "reviews": [{"model": "claude", "verdict": "approved", "score": 91, "flags": []}],
-        "validation_grade": {"grade": "A", "score": 91, "passed": True},
-        "pipeline_state": {
-            "complete": False,
-            "remaining_candidates": [],
-            "remaining_steps": ["review"],
-        },
-    }
-
-    with (
-        patch("gcs_helpers._gcs_archive_active_if_present"),
-        patch("gcs_helpers._gcs_put_race_json", return_value=True) as mock_put,
-        patch("gcs_helpers._gcs_delete_race_json", return_value=True),
-        patch("firestore_helpers._fs_update_race"),
-    ):
-        gcs_helpers.publish_race_to_gcs("nh-senate-2026", polling_only_race)
-
-    mock_put.assert_called_once()
-
-
 def test_summary_index_retries_concurrent_write():
     from google.api_core.exceptions import PreconditionFailed
 
@@ -3808,97 +3626,6 @@ def test_delete_draft_race_not_found():
 # ---------------------------------------------------------------------------
 
 
-def test_list_race_runs_merges_archived_and_active_runs():
-    """Archived per-race run docs and any currently active pipeline_runs doc should both appear, active first."""
-    os.environ["SKIP_AUTH"] = "true"
-    os.environ["ADMIN_API_KEY"] = "test-key"
-
-    import main as app_module
-    from fastapi.testclient import TestClient
-
-    firestore_helpers._fs_db = None
-
-    archived_doc = _make_existing_doc({"run_id": "run-old", "status": "completed", "started_at": "2026-01-01T00:00:00Z"})
-    runs_subcoll = MagicMock()
-    runs_subcoll.order_by.return_value = runs_subcoll
-    runs_subcoll.limit.return_value = runs_subcoll
-    runs_subcoll.stream.return_value = iter([archived_doc])
-
-    race_ref = MagicMock()
-    race_ref.collection.return_value = runs_subcoll
-    races_coll = MagicMock()
-    races_coll.document.return_value = race_ref
-
-    active_doc = _make_existing_doc({"run_id": "run-active", "race_id": "az-senate-2026", "status": "running"})
-    pipeline_runs_coll = MagicMock()
-    pipeline_runs_coll.where.return_value = pipeline_runs_coll
-    pipeline_runs_coll.stream.return_value = iter([active_doc])
-
-    db = _build_empty_firestore_mock()
-
-    def _coll(name):
-        if name == "races":
-            return races_coll
-        if name == "pipeline_runs":
-            return pipeline_runs_coll
-        return MagicMock()
-
-    db.collection.side_effect = _coll
-
-    with patch("firestore_helpers._get_fs", return_value=db):
-        tc = TestClient(app_module.app)
-        resp = tc.get("/api/races/az-senate-2026/runs")
-
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["count"] == 2
-    run_ids = [r["run_id"] for r in body["runs"]]
-    assert run_ids[0] == "run-active"
-    assert "run-old" in run_ids
-
-
-def test_list_race_runs_includes_completed_canonical_runs():
-    """Recent completed runs remain visible even before or without archival."""
-    os.environ["SKIP_AUTH"] = "true"
-    os.environ["ADMIN_API_KEY"] = "test-key"
-
-    import main as app_module
-    from fastapi.testclient import TestClient
-
-    firestore_helpers._fs_db = None
-
-    runs_subcoll = MagicMock()
-    runs_subcoll.order_by.return_value = runs_subcoll
-    runs_subcoll.limit.return_value = runs_subcoll
-    runs_subcoll.stream.return_value = iter([])
-
-    race_ref = MagicMock()
-    race_ref.collection.return_value = runs_subcoll
-    races_coll = MagicMock()
-    races_coll.document.return_value = race_ref
-
-    completed_doc = _make_existing_doc(
-        {
-            "run_id": "run-completed",
-            "race_id": "ca-house-05-2026",
-            "status": "completed",
-            "started_at": "2026-07-30T00:00:00Z",
-        }
-    )
-    pipeline_runs_coll = MagicMock()
-    pipeline_runs_coll.where.return_value = pipeline_runs_coll
-    pipeline_runs_coll.stream.return_value = iter([completed_doc])
-
-    db = _build_empty_firestore_mock()
-    db.collection.side_effect = lambda name: races_coll if name == "races" else pipeline_runs_coll
-
-    with patch("firestore_helpers._get_fs", return_value=db):
-        response = TestClient(app_module.app).get("/api/races/ca-house-05-2026/runs")
-
-    assert response.status_code == 200
-    assert response.json()["runs"][0]["run_id"] == "run-completed"
-
-
 def test_get_race_run_returns_pipeline_run_doc():
     """A run present in the canonical pipeline_runs collection is returned directly."""
     os.environ["SKIP_AUTH"] = "true"
@@ -4166,14 +3893,6 @@ def test_get_run_logs_cursor_reads_only_incremental_page():
     log_query.order_by.assert_called_once_with("__name__")
     log_query.start_after.assert_called_once_with({"__name__": "001"})
     log_query.limit.assert_called_once_with(2)
-
-
-def test_pipeline_cost_data_detection_ignores_status_only_runs():
-    from routers.pipeline import _has_pipeline_cost_data
-
-    assert not _has_pipeline_cost_data({"run_id": "status-only", "status": "completed", "started_at": "2026-07-01T00:00:00Z"})
-    assert _has_pipeline_cost_data({"run_id": "priced", "agent_metrics": {"cost_usd": 0.1}})
-    assert _has_pipeline_cost_data({"run_id": "legacy", "payload": {"agent_metrics": {"estimated_usd": 0.2}}})
 
 
 def test_pipeline_metrics_recovers_profile_from_agent_metrics():
@@ -4617,14 +4336,6 @@ def test_publish_keeps_newer_draft_written_concurrently(monkeypatch):
     blob.delete.side_effect = PreconditionFailed("generation mismatch")
     assert gcs_helpers._gcs_delete_published_draft("ga-senate-2026", draft) is False
 
-    with (
-        patch("gcs_helpers._gcs_archive_active_if_present"),
-        patch("gcs_helpers._gcs_put_race_json", return_value=True),
-        patch("firestore_helpers._fs_update_race") as mock_update,
-    ):
-        assert gcs_helpers.publish_race_to_gcs("ga-senate-2026", draft) is False
-    assert "draft_updated_at" not in mock_update.call_args.args[1]
-
 
 def test_gcs_get_race_json_only_treats_not_found_as_missing(monkeypatch):
     from google.api_core.exceptions import NotFound, ServiceUnavailable
@@ -4921,17 +4632,6 @@ def test_gcs_race_listing_pages_past_500(monkeypatch):
     assert "max_results" not in bucket.list_blobs.call_args.kwargs
 
 
-def test_publish_aborts_when_prior_version_cannot_be_archived():
-    race = {"id": "ga-senate-2026", "candidates": [{"name": "Alice"}]}
-    with (
-        patch("gcs_helpers._gcs_archive_active_if_present", side_effect=RuntimeError("copy failed")),
-        patch("gcs_helpers._gcs_put_race_json") as put,
-        pytest.raises(RuntimeError),
-    ):
-        gcs_helpers.publish_race_to_gcs("ga-senate-2026", race)
-    put.assert_not_called()
-
-
 def test_publish_rejects_draft_whose_id_differs_from_race_id():
     race = {"id": "ga-senate-2024", "candidates": [{"name": "Alice"}]}
     with pytest.raises(ValueError, match="does not match race_id"):
@@ -4954,12 +4654,6 @@ def test_summary_index_entry_is_keyed_by_storage_race_id():
     )
     assert summary["id"] == "ga-senate-2026"
     assert summary["quality_grade"] == "B"
-
-    from simple_publish_service import SimplePublishService
-
-    assert SimplePublishService._summary_from_race_data("ga-senate-2026", {"id": "x"}) == gcs_helpers._summary_from_race_data(
-        "ga-senate-2026", {"id": "x"}
-    )
 
 
 def _restore_client_patches(version, put_ok=True, archive_error=None):

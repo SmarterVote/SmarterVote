@@ -59,8 +59,8 @@ def _doc_to_plain(doc: Any) -> Optional[Dict[str, Any]]:
     return _strip_quality_score(plain)
 
 
-def _fs_update_race(race_id: str, fields: Dict[str, Any]) -> None:
-    """Merge fields into the races/{race_id} Firestore document (best-effort)."""
+def _fs_update_race(race_id: str, fields: Dict[str, Any]) -> bool:
+    """Merge fields into the races/{race_id} document. Returns False, never raises, when the write fails."""
     try:
         from google.cloud.firestore_v1 import SERVER_TIMESTAMP  # type: ignore
 
@@ -69,15 +69,10 @@ def _fs_update_race(race_id: str, fields: Dict[str, Any]) -> None:
         if fields.get("race_id") is None:
             fields["race_id"] = race_id
         _get_fs().collection(FIRESTORE_RACES_COLLECTION).document(race_id).set(fields, merge=True)
+        return True
     except Exception as exc:
         logging.warning("Firestore race update %s failed: %s", race_id, exc)
-
-
-def _fs_build_draft_catalog_fields(race_id: str, race_data: Dict[str, Any]) -> Dict[str, Any]:
-    fields = build_race_summary_fields(race_id, race_data)
-    fields.update(build_versioned_catalog_fields("draft", race_data))
-    fields["draft_updated_at"] = race_data.get("updated_utc")
-    return fields
+        return False
 
 
 def _fs_build_published_catalog_fields(race_id: str, race_data: Dict[str, Any]) -> Dict[str, Any]:

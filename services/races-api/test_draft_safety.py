@@ -9,6 +9,8 @@ import pytest
 from fakes import FakeBucket
 from fastapi import HTTPException
 from google.api_core.exceptions import ServiceUnavailable
+from request_models import BatchPublishRequest
+from routers import race_versions
 from routers.races_admin import drafts
 
 RACE_ID = "oh-governor-2026"
@@ -21,7 +23,15 @@ def bucket(monkeypatch):
     monkeypatch.setattr(gcs_helpers, "_GCS_BUCKET", "bucket")
     monkeypatch.setattr(gcs_helpers, "_get_gcs_admin", lambda: fake.client)
     fake.catalog = {}
-    monkeypatch.setattr(firestore_helpers, "_fs_update_race", lambda _id, fields: fake.catalog.update(fields))
+    fake.catalog_updated = True
+
+    def update_race(_race_id, fields):
+        fake.catalog.update(fields)
+        return fake.catalog_updated
+
+    monkeypatch.setattr(firestore_helpers, "_fs_update_race", update_race)
+    monkeypatch.setattr(firestore_helpers, "_get_fs", MagicMock())
+    monkeypatch.setattr(drafts, "assert_race_admitted", lambda *_a: None)
     return fake
 
 
@@ -62,6 +72,56 @@ def test_result_publish_keeps_a_full_publish_that_lands_first(bucket, monkeypatc
 
     published = gcs_helpers.publish_race_result(RACE_ID)
     assert published == bucket.get(f"races/{RACE_ID}.json") == _race(description="new", result=RESULT)
+
+
+def test_full_publish_keeps_a_result_that_lands_first(bucket):
+    draft = _race(description="new")
+    bucket.put(f"drafts/{RACE_ID}.json", draft)
+    bucket.put(f"races/{RACE_ID}.json", _race(description="old"))
+    with_result = _race(description="old", result=RESULT)
+    bucket.before_write = [lambda: bucket.put(f"races/{RACE_ID}.json", with_result)]
+
+    data = gcs_helpers._gcs_get_race_json(RACE_ID, "drafts")
+    assert gcs_helpers.publish_race_to_gcs(RACE_ID, data) is True
+    assert data == bucket.get(f"races/{RACE_ID}.json") == {**draft, "result": RESULT}
+
+
+def test_publish_writes_nothing_when_the_live_copy_cannot_be_archived(bucket):
+    bucket.put(f"races/{RACE_ID}.json", _race(description="old"))
+    bucket.fail_copies = True
+    with pytest.raises(RuntimeError):
+        gcs_helpers.publish_race_to_gcs(RACE_ID, _race(description="new"))
+    assert bucket.get(f"races/{RACE_ID}.json") == _race(description="old")
+
+
+def test_a_draft_written_during_the_publish_stays_in_the_catalog(bucket, request_):
+    bucket.put(f"drafts/{RACE_ID}.json", _race(description="first"))
+    bucket.before_write = [lambda: bucket.put(f"drafts/{RACE_ID}.json", _race(description="second"))]
+
+    drafts.publish_race(request_, RACE_ID)
+    assert bucket.get(f"races/{RACE_ID}.json")["description"] == "first"
+    assert bucket.get(f"drafts/{RACE_ID}.json")["description"] == "second"
+    assert "draft_updated_at" not in bucket.catalog
+
+
+@pytest.mark.parametrize("catalog_updated", [True, False])
+def test_replies_say_when_the_catalog_was_not_updated(bucket, request_, catalog_updated):
+    bucket.catalog_updated = catalog_updated
+    replies = []
+    bucket.put(f"drafts/{RACE_ID}.json", _race())
+    replies.append(drafts.publish_race(request_, RACE_ID))
+    bucket.put(f"drafts/{RACE_ID}.json", _race())
+    replies.append(drafts.batch_publish_races(request_, BatchPublishRequest(race_ids=[RACE_ID])))
+    replies.append(drafts.unpublish_race(request_, RACE_ID))
+    replies.append(drafts.delete_draft_race(RACE_ID))
+    assert ["catalog_error" in reply for reply in replies] == [not catalog_updated] * 4
+
+
+def test_an_outage_is_not_reported_as_an_empty_version_history(bucket, monkeypatch):
+    monkeypatch.setattr(bucket, "list_blobs", MagicMock(side_effect=ServiceUnavailable("outage")))
+    with pytest.raises(HTTPException) as failed:
+        race_versions.list_race_versions(RACE_ID)
+    assert failed.value.status_code == 502
 
 
 def test_unpublish_turns_the_only_copy_into_a_draft(bucket, request_):
