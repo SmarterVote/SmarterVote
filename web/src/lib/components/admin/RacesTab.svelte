@@ -19,6 +19,8 @@
   import { PipelineApiService } from "$lib/services/pipelineApiService";
   import type { RaceRecord, RaceStatusType } from "$lib/types";
   import { racesApiBase } from "$lib/config/api";
+  import Spinner from "./Spinner.svelte";
+  import { errorMessage, formatDate } from "./format";
   import {
     FULL_RESEARCH_STEPS,
     MAX_BATCH_QUEUE,
@@ -106,11 +108,7 @@
     );
   }
 
-  /**
-   * A refresh can change a row's state (e.g. queued → draft) under a choice
-   * made earlier; drop choices the row no longer offers so "Go" can never run
-   * a stale action.
-   */
+  /** Drop choices a refreshed row no longer offers, so "Go" can never run a stale action. */
   function pruneRowActionChoices(current: RaceRecord[]) {
     const byId = new Map(current.map((row) => [row.race_id, row]));
     let changed = false;
@@ -443,10 +441,6 @@
     actionNotice = { type, message };
   }
 
-  function errorMessage(e: unknown): string {
-    return e instanceof Error ? e.message : String(e);
-  }
-
   function formatActionErrors(
     errors: Array<{ race_id: string; error: string }>,
   ) {
@@ -627,10 +621,7 @@
     }
   }
 
-  /**
-   * Row actions run only from the explicit "Go" button — never on <select>
-   * change, which fires on arrow-key navigation in some browsers.
-   */
+  /** Runs from "Go", never on <select> change, which some browsers fire on arrow keys. */
   function handleRowAction(row: RaceRecord) {
     const action = rowActionChoice[row.race_id] ?? "";
     rowActionChoice = { ...rowActionChoice, [row.race_id]: "" };
@@ -814,17 +805,6 @@
       default:
         return "bg-surface-alt text-content-muted border-stroke";
     }
-  }
-
-  function formatDate(s?: string) {
-    if (!s) return "-";
-    return new Date(s).toLocaleString(undefined, {
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
   }
 
   const STATUS_OPTIONS: { value: RaceStatusType | "all"; label: string }[] = [
@@ -1099,26 +1079,7 @@
                           <span
                             class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm text-xs font-medium bg-blue-100 dark:bg-blue-900 text-blue-700 dark:text-blue-200"
                           >
-                            <svg
-                              class="animate-spin h-2.5 w-2.5"
-                              xmlns="http://www.w3.org/2000/svg"
-                              fill="none"
-                              viewBox="0 0 24 24"
-                            >
-                              <circle
-                                class="opacity-25"
-                                cx="12"
-                                cy="12"
-                                r="10"
-                                stroke="currentColor"
-                                stroke-width="4"
-                              />
-                              <path
-                                class="opacity-75"
-                                fill="currentColor"
-                                d="m4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                              />
-                            </svg>
+                            <Spinner class="h-2.5 w-2.5" />
                             running
                           </span>
                         {:else if row.status === "queued"}
@@ -1147,7 +1108,13 @@
                     {:else if cell.column.id === "draft_updated_at"}
                       <span class="text-content-muted whitespace-nowrap">
                         {hasDraft(row)
-                          ? formatDate(String(cell.getValue() || ""))
+                          ? formatDate(String(cell.getValue() || ""), {
+                              month: "short",
+                              day: "numeric",
+                              year: "numeric",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })
                           : "-"}
                       </span>
                     {:else if cell.column.id === "status"}

@@ -10,14 +10,11 @@
     normalizeForecastParty,
     raceHref,
   } from "$lib/utils/forecast";
+  import { formatWinProbability } from "$lib/utils/format";
+  import { cleanDisplayText } from "$lib/utils/racePage";
   import { partyAbbr } from "$lib/utils/party";
   import UiIcon from "$lib/components/UiIcon.svelte";
-  import {
-    cleanDisplayText,
-    probability,
-    raceShortLabel,
-    ratingClass,
-  } from "$lib/utils/forecastPresentation";
+  import { raceShortLabel, ratingClass } from "$lib/utils/forecastPresentation";
   import { scrollBehavior } from "$lib/utils/motion";
 
   export let races: RaceSummary[];
@@ -173,12 +170,11 @@
                     normalizeForecastParty(
                       race.forecast.predicted_winner_party,
                       race.forecast.party_probabilities,
-                      race.candidates,
                     ),
                   )}
-                  {probability(
+                  {formatWinProbability(
                     race.forecast.win_probability,
-                  )}{:else}{probability(race.forecast.win_probability)} win{/if}
+                  )}{:else}{formatWinProbability(race.forecast.win_probability)} win{/if}
               </span>
               {#if race.forecast.margin_estimate !== undefined && race.forecast.margin_estimate !== null}
                 <span

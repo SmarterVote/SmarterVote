@@ -1,5 +1,6 @@
 import type { RaceSummary } from "$lib/types";
 import { daysUntilElection } from "$lib/utils/electionDate";
+import { classifyOffice } from "$lib/utils/office";
 import { canonicalRaceState, canonicalStateName } from "$lib/utils/states";
 import { racesApiBase } from "$lib/config/api";
 
@@ -29,12 +30,8 @@ export function parseCensusProxyResponse(
 }
 
 /**
- * The two-digit district code from a Census congressional-district entry.
- *
- * The field is named for the Congress (CD119, then CD120 after redistricting
- * vintages roll over), so read whichever CD### key is present — newest first —
- * then fall back to the GEOID's last two digits. BASENAME is never used as a
- * code: for at-large states it is the text "Congressional District (at Large)".
+ * The two-digit district code from a Census entry: the newest CD### key, else
+ * the GEOID's last two digits. BASENAME is text for at-large states.
  */
 export function censusDistrictCode(
   entry: Record<string, unknown>,
@@ -53,11 +50,7 @@ export function censusDistrictCode(
   return raw == null ? null : normalizeDistrictCode(raw);
 }
 
-/**
- * Normalise a district from Census or a shared URL to two digits. Census uses
- * 98 for non-voting delegate districts (Washington, D.C.) and 00 / "at large"
- * for single-district states; all of those are the at-large seat here.
- */
+/** Two-digit district; Census 98 (delegates), 00 and "at large" all mean at-large here. */
 export function normalizeDistrictCode(value: string): string | null {
   const text = value.trim().toLowerCase();
   if (/^(al|at[- ]?large)$/.test(text) || /at[- ]large/.test(text)) return "00";
@@ -69,11 +62,7 @@ export function normalizeDistrictCode(value: string): string | null {
 const NO_MATCH = "We could not match that address.";
 const UNAVAILABLE = "The address service is unavailable right now.";
 
-/**
- * Resolve an address to its state and congressional district through the
- * races-api Census proxy. The address goes to that endpoint only (it is not
- * logged or stored there) and never into the page URL or storage.
- */
+/** The address goes only to the races-api proxy, never into the page URL or storage. */
 export async function lookupElectionGeography(
   address: string,
   timeoutMs = 12000,
@@ -189,15 +178,12 @@ export function matchingNationalRaces(
     // time zones. A race stays listed through its election day locally.
     const daysLeft = daysUntilElection(race.election_date, now);
     if (daysLeft !== null && daysLeft < 0) return false;
-    const office = race.office?.toLocaleLowerCase() ?? "";
-    const sameState = raceMatchesState(race, state);
-    if (office.includes("president")) return true;
-    if (office.includes("senate")) return sameState;
-    if (office.includes("governor") || office.includes("gubernatorial"))
-      return sameState;
-    if (office.includes("house") || office.includes("representative")) {
-      return sameState && districtFromRace(race) === district;
-    }
-    return false;
+    const kind = classifyOffice(race.office);
+    if (kind === "president") return true;
+    if (!raceMatchesState(race, state)) return false;
+    if (kind === "house") return districtFromRace(race) === district;
+    return (
+      kind === "senate" || kind === "governor" || kind === "lieutenant_governor"
+    );
   });
 }

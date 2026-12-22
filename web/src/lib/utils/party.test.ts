@@ -1,11 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  nameWithParty,
   partyAbbr,
   partyBadgeClass,
   partyRing,
-  partyInitialBg,
   partyKey,
-  partySlug,
 } from "./party";
 
 describe("party utilities", () => {
@@ -102,44 +101,12 @@ describe("party utilities", () => {
     });
   });
 
-  describe("partyInitialBg", () => {
-    it("returns gray style for undefined", () => {
-      expect(partyInitialBg(undefined)).toBe("bg-gray-400");
-    });
-
-    it("returns blue style for Democrats", () => {
-      expect(partyInitialBg("Democratic")).toBe("bg-blue-500");
-      expect(partyInitialBg("d")).toBe("bg-blue-500");
-    });
-
-    it("returns red style for Republicans", () => {
-      expect(partyInitialBg("Republican")).toBe("bg-red-500");
-      expect(partyInitialBg("r")).toBe("bg-red-500");
-    });
-  });
-
-  describe("partySlug", () => {
-    it("returns empty string for undefined or other parties", () => {
-      expect(partySlug(undefined)).toBe("");
-      expect(partySlug("Green")).toBe("");
-    });
-
-    it("returns dem for Democrats", () => {
-      expect(partySlug("Democratic")).toBe("dem");
-      expect(partySlug("d")).toBe("dem");
-    });
-
-    it("returns rep for Republicans", () => {
-      expect(partySlug("Republican")).toBe("rep");
-      expect(partySlug("r")).toBe("rep");
-    });
+  it("adds the party abbreviation to a name", () => {
+    expect(nameWithParty("Ann Lee", "Democratic")).toBe("Ann Lee (D)");
+    expect(nameWithParty("Ann Lee", null)).toBe("Ann Lee");
   });
 
   describe("consistency across helpers", () => {
-    // These four helpers describe the same candidate in four places on the page.
-    // Before they shared a classifier, only partyAbbr and partyBadgeClass knew
-    // about independents, so an independent wore a purple pill above a grey
-    // avatar ring.
     const INDEPENDENT_LABELS = ["Independent", "independent", "i", "I"];
 
     it.each(INDEPENDENT_LABELS)(
@@ -149,7 +116,6 @@ describe("party utilities", () => {
         expect(partyAbbr(label)).toBe("I");
         expect(partyBadgeClass(label)).toContain("purple");
         expect(partyRing(label)).toBe("ring-purple-500");
-        expect(partyInitialBg(label)).toBe("bg-purple-500");
       },
     );
 
@@ -195,7 +161,6 @@ describe("party utilities", () => {
         "Constitution",
       ]) {
         expect(partyRing(label)).toMatch(/^ring-/);
-        expect(partyInitialBg(label)).toMatch(/^bg-/);
         expect(partyBadgeClass(label)).toContain("bg-");
         expect(partyAbbr(label)).not.toBe("");
       }
@@ -205,17 +170,6 @@ describe("party utilities", () => {
       // Nothing claimed vs. claimed-but-unknown are different states and the
       // avatar reflects that; collapsing them would lose the distinction.
       expect(partyRing(undefined)).not.toBe(partyRing("Constitution"));
-      expect(partyInitialBg(undefined)).not.toBe(
-        partyInitialBg("Constitution"),
-      );
-    });
-
-    it("keeps partySlug to the two parties the stylesheet defines", () => {
-      // .poll-bar-fill.dem and .poll-bar-fill.rep are the only rules that exist;
-      // returning anything else would name a class with no styling behind it.
-      expect(partySlug("Independent")).toBe("");
-      expect(partySlug("Libertarian")).toBe("");
-      expect(partySlug("Green")).toBe("");
     });
   });
 });

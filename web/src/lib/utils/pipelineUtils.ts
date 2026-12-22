@@ -1,11 +1,5 @@
-/**
- * Pipeline utility functions
- */
 import type { RunStatus } from "$lib/types";
 
-/**
- * Get CSS class for run status
- */
 export function getStatusClass(status: RunStatus | string): string {
   switch (status) {
     case "running":
@@ -23,9 +17,6 @@ export function getStatusClass(status: RunStatus | string): string {
   }
 }
 
-/**
- * Get CSS class for log level
- */
 export function getLogClass(level: string): string {
   switch (level) {
     case "error":
@@ -34,8 +25,6 @@ export function getLogClass(level: string): string {
       return "bg-yellow-50 dark:bg-yellow-900/20 text-yellow-800 dark:text-yellow-200 border-l-yellow-500";
     case "info":
       return "bg-blue-50 dark:bg-blue-900/20 text-blue-800 dark:text-blue-200 border-l-blue-500";
-    case "debug":
-      return "bg-surface-alt text-content-muted border-l-stroke";
     default:
       return "bg-surface-alt text-content-muted border-l-stroke";
   }
