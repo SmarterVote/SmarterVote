@@ -40,7 +40,7 @@ vi.mock("$lib/prerenderData", () => ({
   loadPrerenderSummaries: h.loadPrerenderSummaries,
 }));
 vi.mock("$lib/officials/data.server", () => ({
-  loadOfficials: () => ({ officials: h.officials }),
+  loadOfficials: () => ({ officials: h.officials, as_of: "2026-12-22" }),
   getOfficial: (slug: string) =>
     h.officials.find((entry) => (entry as Official).slug === slug) ?? null,
 }));
@@ -55,6 +55,7 @@ const senator = {
   office: "us_senate",
   state: "GA",
   district: null,
+  term_end: "2999-01-03",
 };
 
 async function load(candidate: string) {
@@ -85,6 +86,8 @@ describe("current office link", () => {
           currentOffice: {
             label: "U.S. Senator, Georgia",
             href: "/officials/jane-doe/",
+            termEnd: "2999-01-03",
+            asOf: "2026-12-22",
           },
         },
       },
@@ -103,6 +106,27 @@ describe("current office link", () => {
     });
     expect(other.queryByText(/Current office/)).toBeNull();
   });
+
+  it.each([
+    ["the term is over", "2020-01-03"],
+    ["an undated record is old", null],
+  ])("is dropped when %s", async (_, termEnd) => {
+    const Page = (await import("./+page.svelte")).default;
+    const view = render(Page, {
+      props: {
+        data: {
+          prerenderedRace: race as never,
+          currentOffice: {
+            label: "U.S. Senator, Georgia",
+            href: "/officials/jane-doe/",
+            termEnd,
+            asOf: "2020-01-01",
+          },
+        },
+      },
+    });
+    expect(view.queryByText(/Current office/)).toBeNull();
+  });
 });
 
 describe("current office on a candidate page", () => {
@@ -117,6 +141,8 @@ describe("current office on a candidate page", () => {
     expect((await load("jane-doe")).currentOffice).toEqual({
       label: "U.S. Senator, Georgia",
       href: "/officials/jane-doe/",
+      termEnd: senator.term_end,
+      asOf: "2026-12-22",
     });
     expect((await load("john-roe")).currentOffice).toBeNull();
     // One parse for the whole build, not one per candidate page.

@@ -67,6 +67,13 @@ WIKI_GOVERNORS = WIKI + "List_of_current_United_States_governors"
 NGA = "https://www.nga.org/governors/"
 BALLOTPEDIA_GOVERNORS = "https://ballotpedia.org/Governor_(state_executive_office)"
 CONGRESS_IMAGE = "https://unitedstates.github.io/images/congress/450x550/{}.jpg"
+CLERK_IMAGE = "https://clerk.house.gov/images/members/{}.jpg"
+#: The official portrait, public domain. Keyed by surname so a successor never inherits it.
+PRESIDENT_PHOTOS = {
+    "Trump": "https://upload.wikimedia.org/wikipedia/commons/thumb/1/16/"
+    "Official_Presidential_Portrait_of_President_Donald_J._Trump_%282025%29.jpg/"
+    "330px-Official_Presidential_Portrait_of_President_Donald_J._Trump_%282025%29.jpg",
+}
 
 # --------------------------------------------------------------------------
 # RESOLUTIONS: disagreements a person looked into. Every entry names its source.
@@ -939,6 +946,22 @@ async def _request(client: Any, gate: asyncio.Semaphore, method: str, url: str, 
     raise SourceProblem(f"{method} {url}: {problem}")
 
 
+def photo_candidates(record: Dict[str, Any]) -> List[str]:
+    """Where to look for a headshot, best first."""
+    if record["office"] == "president" and record["last_name"] in PRESIDENT_PHOTOS:
+        return [PRESIDENT_PHOTOS[record["last_name"]]]
+    if record["office"] == "governor":
+        if not record["image_url"]:
+            return []
+        # NGA links full-size originals of up to 7.6 MB; WordPress keeps small copies.
+        match = re.match(r"(.+?)(?:-scaled)?(\.\w+)$", record["image_url"])
+        small = [f"{match[1]}-{size}{match[2]}" for size in ("300x300", "150x150")] if match else []
+        return small + [record["image_url"]]
+    if not record["bioguide"]:  # The Vice President: a former member's portrait, or nothing.
+        return [record["image_url"]] if record["image_url"] else []
+    return [template.format(record["bioguide"]) for template in (CONGRESS_IMAGE, CLERK_IMAGE)]
+
+
 async def collect(today: str, report: Report) -> OfficialsFile:
     import httpx
 
@@ -981,10 +1004,12 @@ async def collect(today: str, report: Report) -> OfficialsFile:
             raise SourceProblem("unresolved:\n  " + "\n  ".join(report.problems))
 
         async def check_image(record: Dict[str, Any]) -> None:
-            if record["image_url"]:
-                response = await _request(client, gate, "HEAD", record["image_url"], ok=(200, 404))
-                if response.status_code == 404:
-                    record["image_url"] = None
+            candidates, record["image_url"] = photo_candidates(record), None
+            for url in candidates:
+                response = await _request(client, gate, "HEAD", url, ok=(200, 404))
+                if response.status_code == 200 and response.headers.get("content-type", "").startswith("image/"):
+                    record["image_url"] = url
+                    break
 
         await asyncio.gather(*(check_image(record) for record in records))
     with_images = sum(1 for record in records if record["image_url"])

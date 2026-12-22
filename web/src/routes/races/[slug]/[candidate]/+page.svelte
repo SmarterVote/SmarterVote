@@ -4,6 +4,11 @@
   import { page } from "$app/stores";
   import { onMount, tick } from "svelte";
   import { slide } from "svelte/transition";
+  import {
+    hasTermEnded,
+    isUndatedTermStale,
+    todayIso,
+  } from "$lib/officials/terms";
   import Card from "$lib/components/Card.svelte";
   import CandidateAvatar from "$lib/components/CandidateAvatar.svelte";
   import EmptyState from "$lib/components/EmptyState.svelte";
@@ -38,8 +43,24 @@
 
   export let data: {
     prerenderedRace?: Race | null;
-    currentOffice?: { label: string; href: string } | null;
+    currentOffice?: {
+      label: string;
+      href: string;
+      termEnd: string | null;
+      asOf: string;
+    } | null;
   };
+
+  // The page outlives the term it was built in: drop the line once that term
+  // is over, or once a record with no end date is too old to trust.
+  $: officeStillCurrent =
+    !!data.currentOffice &&
+    !hasTermEnded(data.currentOffice.termEnd, todayIso()) &&
+    !isUndatedTermStale(
+      data.currentOffice.termEnd,
+      data.currentOffice.asOf,
+      todayIso(),
+    );
 
   let race: Race | null = data.prerenderedRace ?? null;
   let loading = !race;
@@ -487,7 +508,7 @@
               <p class="mt-2 text-sm text-content-subtle">
                 {raceDisplayTitle(race)}
               </p>
-              {#if data.currentOffice}
+              {#if data.currentOffice && officeStillCurrent}
                 <p class="mt-1 text-sm text-content-subtle">
                   Current office: {data.currentOffice.label}.
                   <a href={data.currentOffice.href} class="inline-link">

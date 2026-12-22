@@ -378,3 +378,22 @@ def test_types_stay_in_step_with_the_frontend():
     source = (gen.TARGET.parent / "types.ts").read_text(encoding="utf-8")
     body = re.search(r"export interface Official \{(.*?)\n\}", source, re.S)[1]
     assert re.findall(r"^  (\w+):", body, re.M) == list(Official.model_fields)
+
+
+def test_photo_candidates_prefer_small_official_copies():
+    def candidates(office, image=None, bioguide=None, last="Example"):
+        return gen.photo_candidates({"office": office, "image_url": image, "bioguide": bioguide, "last_name": last})
+
+    big = "https://www.nga.org/wp-content/uploads/a-scaled.jpg"
+    assert candidates("governor", big) == [
+        "https://www.nga.org/wp-content/uploads/a-300x300.jpg",
+        "https://www.nga.org/wp-content/uploads/a-150x150.jpg",
+        big,
+    ]
+    assert candidates("governor") == []
+    assert len(candidates("us_house", bioguide="A000001")) == 2
+    assert all("A000001" in url for url in candidates("us_house", bioguide="A000001"))
+    assert candidates("vice_president", image=big) == [big]
+    # A new president must not get the previous one's portrait.
+    assert candidates("president") == []
+    assert candidates("president", last="Trump")

@@ -27,8 +27,13 @@ async function currentOffice(
   raceId: string,
   slug: string,
   fetchFn: typeof fetch,
-): Promise<{ label: string; href: string } | null> {
-  const { officials } = loadOfficials();
+): Promise<{
+  label: string;
+  href: string;
+  termEnd: string | null;
+  asOf: string;
+} | null> {
+  const { officials, as_of: asOf } = loadOfficials();
   if (officials.length === 0) return null;
   try {
     const races = await (summaries ??= loadPrerenderSummaries(fetchFn));
@@ -40,7 +45,12 @@ async function currentOffice(
     const match = matchCandidateToOfficial(race, candidate, officials, races);
     const official = match && getOfficial(match);
     return official
-      ? { label: officeLabel(official), href: officialPath(official.slug) }
+      ? {
+          label: officeLabel(official),
+          href: officialPath(official.slug),
+          termEnd: official.term_end,
+          asOf,
+        }
       : null;
   } catch (error) {
     summaries = undefined;
