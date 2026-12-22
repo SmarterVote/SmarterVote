@@ -13,6 +13,10 @@ TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "continued"})
 ACTIVE_RACE_STATUSES = frozenset({"queued", "running"})
 INACTIVE_RACE_STATUSES = frozenset({"idle", "draft", "published", "empty", "failed", "cancelled"})
 
+# Mirrored by RunStatus (also used for steps, which can be skipped) and RaceStatusType in web/src/lib/types.ts.
+RUN_STATUSES = ACTIVE_STATUSES | TERMINAL_STATUSES | {"skipped"}
+RACE_STATUSES = ACTIVE_RACE_STATUSES | INACTIVE_RACE_STATUSES
+
 STALE_ACTIVE_RUN_SECONDS = int(os.getenv("STALE_ACTIVE_RUN_SECONDS", "7200"))
 
 _ACTIVITY_FIELDS = (

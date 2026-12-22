@@ -5,9 +5,9 @@ AI-powered electoral analysis platform. A multi-phase research agent (OpenRouter
 ## Architecture
 
 ```
-pipeline_client/           # Local runner + AI research agent
+pipeline_client/           # Pipeline worker + AI research agent
   agent/                   # Agent loop, prompts, search cache, review, tools
-  backend/                 # Local-only FastAPI debug runner, AgentHandler, queue processor, run managers
+  backend/                 # Queue processor, leases, run records, AgentHandler
   worker.py                # Pipeline worker: local Docker (default runner) or one-shot Cloud Run Job
 services/races-api/        # Production public/admin FastAPI API
 web/                       # SvelteKit frontend (static adapter → Cloudflare Pages)
@@ -73,7 +73,7 @@ CI (`.github/workflows/ci.yaml`) runs on push/PR. `CLAUDE.md` holds the authorit
 1. Agent always saves to **drafts** first — publish is an explicit admin action
 2. Keep canonical issues consistent: Healthcare, Economy, Climate/Energy, Abortion & Reproductive Health, Immigration, Firearms & Second Amendment, Foreign Policy, Civil Rights & Equality, Education, Tech & AI, Election Policy, Local Issues (defined in `shared/models.py` `CanonicalIssue` enum)
 3. Preserve confidence scoring and source attribution in data changes
-4. Local dev: `services/races-api` is the production-shaped admin API; `pipeline_client/backend/main.py` is only for direct local runner/debug endpoints
+4. Local dev: `services/races-api` is the only API; `python -m pipeline_client.agent <race_id>` runs the agent directly
 5. Storage mode (`STORAGE_MODE` env var): `local` uses filesystem, `gcp` uses GCS + Firestore — see `PIPELINE_MODES.md`
 6. Static published data: GCS is authoritative and publish/unpublish keeps `races/summaries.json` current. The Cloudflare workflow copies published JSON into the static site build. Use `VITE_PUBLIC_DATA_URL` only for a separately public static origin.
 7. While temporary scratch scripts are acceptable for quick, one-off prototyping or diagnostics, prefer enhancing the MCP server tools (`smartervote-races`) for operations of longer-term utility.

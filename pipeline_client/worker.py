@@ -1,10 +1,6 @@
-"""Long-lived local pipeline worker.
+"""Pipeline worker: the long-lived local Docker worker, or one Cloud Run Job execution (``WORKER_ONCE``).
 
-Leases ``runner == "local"`` items from the Firestore ``pipeline_queue`` and runs
-them to completion in-process with a far-future deadline (see
-``pipeline_client/backend/queue_processor.py``). It runs alongside the default
-one-shot Cloud Run Job path; runner-scoped claims keep the two modes from
-competing for the same work.
+Leases items of its own runner from the Firestore ``pipeline_queue`` and runs them to completion in-process.
 
 Usage:
     python -m pipeline_client.worker
@@ -26,6 +22,7 @@ import os
 import signal
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional, Set
 
@@ -411,13 +408,13 @@ def _pending_items(db: Any, runner: str, limit: int = 50):
     leases are returned. Firestore orders each slice by ``created_at`` when the
     composite index exists; the merged result is also sorted client-side.
     """
-    from pipeline_client.backend.queue_processor import _lease_expired, _now
+    from shared.run_status import has_live_lease
 
     collection = db.collection(FIRESTORE_QUEUE_COLLECTION)
     docs = []
     for status in ("pending", "running"):
         docs.extend(_stream_queue_status(collection, runner, status, limit))
-    now = _now()
+    now = datetime.now(timezone.utc)
     items = []
     seen_ids = set()
     for doc in docs:
@@ -425,7 +422,7 @@ def _pending_items(db: Any, runner: str, limit: int = 50):
             continue
         seen_ids.add(doc.id)
         data = doc.to_dict() or {}
-        if data.get("status") == "running" and not _lease_expired(data, now):
+        if data.get("status") == "running" and has_live_lease(data, now):
             continue
         items.append((doc.id, data))
     items.sort(key=lambda pair: str(pair[1].get("created_at") or ""))
@@ -450,7 +447,8 @@ async def _process_one(
     runner: str,
     auth_gate: Optional[_AuthFailureGate] = None,
 ) -> None:
-    from pipeline_client.backend.queue_processor import claim_item, process_claimed_item
+    from pipeline_client.backend.leases import claim_item
+    from pipeline_client.backend.queue_processor import process_claimed_item
 
     async with sem:
         lease_owner = f"{os.getenv('HOSTNAME', 'local-worker')}:{uuid.uuid4()}"

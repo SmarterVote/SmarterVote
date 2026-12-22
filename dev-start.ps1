@@ -1,5 +1,5 @@
 # SmarterVote Development Server Launcher
-# This script starts the pipeline client, races API, and web frontend
+# This script starts the races API and web frontend
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -48,7 +48,7 @@ if (-not (Test-Path "data\published\*.json")) {
 }
 
 # Create necessary directories
-$directories = @("data\published", "pipeline_client\artifacts", "pipeline_client\runs")
+$directories = @("data\published", "pipeline_client\artifacts")
 foreach ($dir in $directories) {
     if (-not (Test-Path $dir)) {
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
@@ -115,9 +115,6 @@ function Start-Service {
     return $proc
 }
 
-$pipelineProc = Start-Service "Pipeline API  :8001" `
-    "[Console]::Title='Pipeline API :8001'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; `$env:PYTHONPATH='$projectRoot'; & '$pythonExe' -m uvicorn pipeline_client.backend.main:app --host 127.0.0.1 --port 8001 --reload"
-
 $apiProc = Start-Service "Races API     :8080" `
     "[Console]::Title='Races API :8080'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; `$env:PYTHONPATH='$projectRoot'; & '$pythonExe' -m uvicorn main:app --host 127.0.0.1 --port 8080 --reload" `
     (Join-Path $projectRoot "services\races-api")
@@ -136,7 +133,6 @@ Write-Host @"
 ╠═══════════════════════════════════════════════════════════════╣
 ║  Web Dashboard:       http://localhost:5173                   ║
 ║  Pipeline Admin:      http://localhost:5173/admin/pipeline    ║
-║  Pipeline API Docs:   http://localhost:8001/docs              ║
 ║  Races API Docs:      http://localhost:8080/docs              ║
 ╠═══════════════════════════════════════════════════════════════╣
 ║  Press Ctrl+C to stop all services                            ║
@@ -149,7 +145,7 @@ try {
 } finally {
     Write-Host ""
     Write-Host "Shutting down services..." -ForegroundColor Yellow
-    foreach ($proc in @($pipelineProc, $apiProc, $webProc)) {
+    foreach ($proc in @($apiProc, $webProc)) {
         if ($proc -and -not $proc.HasExited) {
             # /T kills the entire process tree (window + uvicorn/node children)
             taskkill /F /T /PID $proc.Id 2>$null

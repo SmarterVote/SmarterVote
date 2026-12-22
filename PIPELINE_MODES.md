@@ -11,12 +11,12 @@ Best for development and small-scale use.
 
 **How it works**:
 
-- Agent runs via `pipeline_client/backend/main.py` (FastAPI, port 8001)
+- `python -m pipeline_client.agent <race_id>` runs the agent directly
 - Web search results cached in SQLite (`data/cache/`)
 - Published profiles written to `data/published/` as JSON files
 - Drafts written to `data/drafts/` before publish
 - Races API reads directly from local files
-- Frontend targets `services/races-api` for admin/public behavior; direct runner debugging can use the local pipeline API.
+- Frontend targets `services/races-api` for admin/public behavior
 
 **Setup**:
 
@@ -33,8 +33,6 @@ py -3.11 -m venv .venv
 .\dev-start.ps1
 
 # Or start individually:
-# Pipeline backend
-python -m uvicorn pipeline_client.backend.main:app --port 8001 --reload
 # Races API
 python -m uvicorn main:app --app-dir services/races-api --host 0.0.0.0 --port 8080 --reload
 ```
@@ -68,29 +66,11 @@ Environment variables set automatically by Terraform:
 - `FIRESTORE_PROJECT=smartervote`
 - API keys via Secret Manager
 
-## Mode Detection
+## Storage
 
-The pipeline auto-detects storage mode based on environment:
-
-| Variable               | Indicates  |
-| ---------------------- | ---------- |
-| `GOOGLE_CLOUD_PROJECT` | Cloud mode |
-| `K_SERVICE`            | Cloud Run  |
-| None of above          | Local mode |
-
-## Storage Abstraction
-
-Both modes use the same code via storage backends:
-
-```python
-# Local mode
-storage = LocalStorageBackend(base_path="data/published")
-
-# Cloud mode
-storage = GCPStorageBackend(bucket_name="sv-data")
-```
-
-Switch by setting `STORAGE_MODE=gcp` and configuring `GCS_BUCKET_NAME`/`FIRESTORE_PROJECT`.
+With a bucket configured (`GCS_BUCKET`, `GCS_BUCKET_NAME` or `BUCKET_NAME`), baselines are read from GCS and drafts
+are uploaded there. `STORAGE_MODE=gcp` additionally sends run artifacts to GCS instead of `pipeline_client/artifacts/`
+or the configured local folder. Neither is detected from the platform.
 
 ## Search Caching
 
@@ -183,12 +163,13 @@ voter links is an update-run problem.
 
 ### Run lifecycle, recovery, and health
 
-Queue items are leased atomically. Workers renew leases, checkpoint durable
-state, and create continuation items when work cannot finish in the current
-execution window. Continuations keep the logical `run_id`, completed-step set,
-prior cost metrics, and only the remaining enabled steps. Do not restart a
-continuation with `force_fresh`; the checkpoint must win over the original
-fresh-run option.
+Queue items are leased atomically and renewed while the work runs. When work
+cannot finish in one pass, the same worker continues in place with only the
+remaining steps, keeping the `run_id`, completed steps and prior cost metrics.
+Each such hand-off is saved to `checkpoints/{run_id}.json` and on the queue item,
+so an item leased again after a crash resumes there. An item whose run already
+ended is closed without running it again. Do not restart a continuation with
+`force_fresh`; the checkpoint must win over the original fresh-run option.
 
 Completion and quality are separate signals. `status=completed` means the
 worker returned without an unhandled error; `run_health` classifies whether

@@ -1,6 +1,6 @@
 # SmarterVote Architecture
 
-SmarterVote has one production API surface: `services/races-api`. The older `pipeline_client` FastAPI app is retained for local development only. Production race research runs on the continuous local Docker worker by default (`PIPELINE_DEFAULT_RUNNER=local` in `infra/races-api.tf`); the same worker is also deployed as an optional one-shot Cloud Run Job, selected per request with `runner=cloud_run`.
+SmarterVote has one production API surface: `services/races-api`. `pipeline_client` has no API of its own. Production race research runs on the continuous local Docker worker by default (`PIPELINE_DEFAULT_RUNNER=local` in `infra/races-api.tf`); the same worker is also deployed as an optional one-shot Cloud Run Job, selected per request with `runner=cloud_run`.
 
 ## Ownership
 
@@ -11,10 +11,9 @@ SmarterVote has one production API surface: `services/races-api`. The older `pip
 | Production API      | `services/races-api/`                        | Public race reads, admin queue/run/draft/publish APIs, analytics |
 | Pipeline worker     | `pipeline_client/worker.py`                  | Cloud Run Job and local Docker entry point                       |
 | Queue execution     | `pipeline_client/backend/queue_processor.py` | Shared leases, execution, and terminal state for both runners    |
-| Agent orchestration | `pipeline_client/backend/handlers/agent.py`  | Shared `AgentHandler` wrapper                                    |
+| Agent orchestration | `pipeline_client/backend/handlers/agent.py`  | `AgentHandler`: baseline, research, draft                        |
 | Agent research      | `pipeline_client/agent/`                     | Multi-phase AI research implementation                           |
 | Shared schema       | `shared/models.py`                           | RaceJSON/Pydantic models shared by agent and APIs                |
-| Local dev API       | `pipeline_client/backend/main.py`            | Local-only FastAPI app for in-process agent debugging            |
 | Infrastructure      | `infra/`                                     | Terraform for GCP services                                       |
 
 ## Production Flow
@@ -245,7 +244,7 @@ Update/rerun mode adds roster and metadata synchronization before re-researching
 | Firestore `races`                     | Race catalog metadata for admin listing/filtering, plus status and history   |
 | Secret Manager                        | API keys and admin secrets                                                   |
 
-GCS `checkpoints/` (continuation handoff) and `artifacts/` (run artifacts) are
+GCS `checkpoints/` (where a run resumes if its worker dies after a hand-off) and `artifacts/` (run artifacts) are
 also worker-written. The `pipeline-job-<env>` service account can read the whole
 data bucket but can write only `drafts/`, `official_drafts/`, `retired/`,
 `checkpoints/`, and `artifacts/` (an IAM-conditioned `roles/storage.objectAdmin`,
@@ -265,16 +264,15 @@ env vars are set by Terraform; when either is empty the OIDC path is off.
 
 ## Local Development
 
-`pipeline_client/backend/main.py` is local-only and exposes runner/debug routes. The permanent Docker worker is started with `WORKER_GIT_COMMIT=$(git rev-parse HEAD) docker compose -f docker-compose.worker.yml up -d --build` and claims only `runner=local` items, which is the production default; it is not deployed by Terraform and must be rebuilt by hand after pipeline fixes merge (see `CLAUDE.md`). Production correctness should be tested against `services/races-api` plus the shared queue processor.
+`python -m pipeline_client.agent <race_id>` runs the agent directly, without the queue. The permanent Docker worker is started with `WORKER_GIT_COMMIT=$(git rev-parse HEAD) docker compose -f docker-compose.worker.yml up -d --build` and claims only `runner=local` items, which is the production default; it is not deployed by Terraform and must be rebuilt by hand after pipeline fixes merge (see `CLAUDE.md`). Production correctness should be tested against `services/races-api` plus the shared queue processor.
 
 ## Migration Guardrails
 
 - Treat `services/races-api` as the canonical API contract.
 - Treat `pipeline_runs` as the only run-history store. Do not recreate
   `races/{race_id}/runs` subcollections.
-- Do not add new production-only behavior to `pipeline_client/backend/main.py`.
 - Keep `web/src/lib/services/pipelineApiService.ts` aligned with `services/races-api` responses.
-- Keep queue option models in sync with `pipeline_client.backend.models.RunOptions`.
+- Queue options are defined once, in `shared/pipeline_options.py`.
 - Targeted update runs default to `baseline_source="latest"`, loading a draft before falling back to published data. Use
   `baseline_source="published"` when repairing the public version and an existing draft must be ignored. Continuation
   checkpoint payloads still take precedence, and `force_fresh=true` still disables all baseline loading.

@@ -244,45 +244,8 @@ class FirestoreLogger:
         except Exception as exc:
             logger.debug("FirestoreLogger.mark_completed failed: %s", exc)
 
-    def mark_failed(
-        self,
-        error: str,
-        *,
-        duration_ms: Optional[int] = None,
-        run_health: Optional[Dict[str, Any]] = None,
-    ) -> None:
-        """Mark the run document as failed."""
-        self.flush()
-        db = _get_db()
-        if db is None:
-            return
-        try:
-            activity_at = datetime.now(timezone.utc)
-            update: Dict[str, Any] = {
-                "status": "failed",
-                "error": sanitize_log_message(error),
-                "failed_at": activity_at.isoformat(),
-                "activity_at": activity_at,
-            }
-            if duration_ms is not None:
-                update["duration_ms"] = duration_ms
-                from google.cloud.firestore_v1 import Increment  # type: ignore
-
-                update["logical_duration_ms"] = Increment(duration_ms)
-            if run_health is not None:
-                update["run_health"] = run_health
-            if self.truncated_log_count or self.dropped_log_count or self.coalesced_progress_count:
-                update["log_stats"] = {
-                    "truncated": self.truncated_log_count,
-                    "dropped": self.dropped_log_count,
-                    "coalesced_progress_updates": self.coalesced_progress_count,
-                }
-            db.collection(FIRESTORE_RUNS_COLLECTION).document(self.run_id).set(update, merge=True)
-        except Exception as exc:
-            logger.debug("FirestoreLogger.mark_failed failed: %s", exc)
-
-    def mark_handoff(self, continuation_item_id: str, *, duration_ms: int | None = None) -> None:
-        """Record an invocation handoff while keeping the logical run active."""
+    def mark_handoff(self, *, duration_ms: int | None = None) -> None:
+        """Record that the run goes on in another pass."""
         self.flush()
         db = _get_db()
         if db is None:
@@ -293,7 +256,6 @@ class FirestoreLogger:
             activity_at = datetime.now(timezone.utc)
             update = {
                 "status": "running",
-                "continuation_item_id": continuation_item_id,
                 "continuation_count": Increment(1),
                 "handoff_at": activity_at.isoformat(),
                 "activity_at": activity_at,

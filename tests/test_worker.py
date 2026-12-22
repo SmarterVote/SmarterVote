@@ -312,7 +312,7 @@ def test_pending_items_includes_only_expired_running_leases(monkeypatch):
 async def test_process_one_returns_early_when_claim_fails(monkeypatch):
     import pipeline_client.backend.queue_processor as queue_processor
 
-    monkeypatch.setattr(queue_processor, "claim_item", MagicMock(return_value=None))
+    monkeypatch.setattr("pipeline_client.backend.leases.claim_item", MagicMock(return_value=None))
     process_mock = AsyncMock()
     monkeypatch.setattr(queue_processor, "process_claimed_item", process_mock)
 
@@ -328,7 +328,7 @@ async def test_process_one_returns_early_when_claim_fails(monkeypatch):
 async def test_process_one_processes_claimed_item(monkeypatch):
     import pipeline_client.backend.queue_processor as queue_processor
 
-    monkeypatch.setattr(queue_processor, "claim_item", MagicMock(return_value={"race_id": "race-1"}))
+    monkeypatch.setattr("pipeline_client.backend.leases.claim_item", MagicMock(return_value={"race_id": "race-1"}))
     process_mock = AsyncMock()
     monkeypatch.setattr(queue_processor, "process_claimed_item", process_mock)
 
@@ -351,7 +351,7 @@ async def test_process_one_processes_claimed_item(monkeypatch):
 async def test_process_one_logs_exception_without_raising(monkeypatch):
     import pipeline_client.backend.queue_processor as queue_processor
 
-    monkeypatch.setattr(queue_processor, "claim_item", MagicMock(return_value={"race_id": "race-1"}))
+    monkeypatch.setattr("pipeline_client.backend.leases.claim_item", MagicMock(return_value={"race_id": "race-1"}))
     monkeypatch.setattr(queue_processor, "process_claimed_item", AsyncMock(side_effect=RuntimeError("boom")))
 
     db = MagicMock()
@@ -450,7 +450,7 @@ def test_auth_gate_threshold_zero_disables_the_halt():
 async def test_process_one_feeds_the_terminal_reason_to_the_auth_gate(monkeypatch):
     import pipeline_client.backend.queue_processor as queue_processor
 
-    monkeypatch.setattr(queue_processor, "claim_item", MagicMock(return_value={"race_id": "race-1"}))
+    monkeypatch.setattr("pipeline_client.backend.leases.claim_item", MagicMock(return_value={"race_id": "race-1"}))
     monkeypatch.setattr(queue_processor, "process_claimed_item", AsyncMock(return_value=AUTH))
 
     gate = worker._AuthFailureGate(threshold=2, cooldown_seconds=900, clock=_FakeClock())
@@ -467,7 +467,7 @@ async def test_process_one_crash_clears_the_auth_streak(monkeypatch):
     """A worker-side crash says nothing about the provider's credit."""
     import pipeline_client.backend.queue_processor as queue_processor
 
-    monkeypatch.setattr(queue_processor, "claim_item", MagicMock(return_value={"race_id": "race-1"}))
+    monkeypatch.setattr("pipeline_client.backend.leases.claim_item", MagicMock(return_value={"race_id": "race-1"}))
     monkeypatch.setattr(queue_processor, "process_claimed_item", AsyncMock(side_effect=RuntimeError("boom")))
 
     gate = worker._AuthFailureGate(threshold=2, cooldown_seconds=900, clock=_FakeClock())

@@ -119,25 +119,6 @@
       }
     },
     {
-      "label": "Start Pipeline Client",
-      "type": "shell",
-      "command": "powershell",
-      "args": ["-ExecutionPolicy", "Bypass", "-File", ".\\start.ps1"],
-      "group": "build",
-      "presentation": {
-        "echo": true,
-        "reveal": "always",
-        "focus": true,
-        "panel": "new"
-      },
-      "options": {
-        "cwd": "${workspaceFolder}\\pipeline_client"
-      },
-      "runOptions": {
-        "instanceLimit": 1
-      }
-    },
-    {
       "label": "Start All Services",
       "type": "shell",
       "dependsOn": [

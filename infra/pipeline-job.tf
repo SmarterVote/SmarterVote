@@ -26,11 +26,9 @@ resource "google_project_iam_member" "pipeline_job_firestore" {
 #           artifacts/.
 #   WRITES  drafts/<race>.json       AgentHandler._upload_to_gcs (overwrite)
 #           retired/<race>/<ts>.json AgentHandler._archive_gcs_version (copy)
-#           checkpoints/<run>.json   handoff checkpoint in AgentHandler
-#           artifacts/<id>.json      GCPStorageBackend.save_artifact
-#   (GCPStorageBackend.save_race_json -> races/ and save_web_content ->
-#   <race>/<kind>/ exist but have no callers; they are intentionally not
-#   granted.) No GCS deletes; overwriting drafts/ needs objects.delete, which
+#           checkpoints/<run>.json   queue_processor._save_handoff
+#           artifacts/<id>.json      artifacts.save_run_artifact
+#   No GCS deletes; overwriting drafts/ needs objects.delete, which
 #   objectAdmin carries within the condition.
 #
 # Bucket IAM Conditions require uniform bucket-level access, which

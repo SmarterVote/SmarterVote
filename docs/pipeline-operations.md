@@ -62,15 +62,13 @@ execute the job with overrides. The job and API must use matching, tested source
 revisions. A successful dispatch is not a successful run; monitor the run record
 to terminal status.
 
-### Direct local development API
+### Direct local run
 
-Use only for in-process debugging:
+Runs the agent in-process, without the queue. It makes paid calls. Use only for debugging:
 
 ```powershell
-python -m uvicorn pipeline_client.backend.main:app --host 0.0.0.0 --port 8001 --reload
+python -m pipeline_client.agent <race_id>
 ```
-
-Production admin behavior belongs in `services/races-api`, not this local API.
 
 ## Choosing a Run
 

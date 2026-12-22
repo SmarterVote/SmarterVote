@@ -29,6 +29,8 @@ PIPELINE_STEP_IDS = frozenset(PIPELINE_STEP_ORDER)
 # Never part of a run that did not ask for it by name: it reports what happened
 # on election night, and has nothing to do before polls close.
 EXPLICIT_ONLY_PIPELINE_STEPS = frozenset({"results"})
+#: What a new race gets when no steps are named.
+FULL_PIPELINE_STEPS = tuple(step for step in PIPELINE_STEP_ORDER if step not in EXPLICIT_ONLY_PIPELINE_STEPS)
 
 # Existing profiles should get a targeted maintenance pass by default. Issue
 # research and multi-model review remain explicit opt-ins because they dominate
@@ -153,8 +155,6 @@ class RetentionConfig:
     continuation_checkpoints_days: int = 7
     search_cache_ttl_hours: int = 168
     page_cache_ttl_hours: int = 24
-    live_log_buffer_size: int = 1000
-    run_log_buffer_size: int = 1000
     firestore_log_batch_size: int = 25
     max_log_message_chars: int = 4000
     progress_write_min_interval_seconds: int = 3
@@ -168,8 +168,6 @@ class RetentionConfig:
             continuation_checkpoints_days=_env_int("PIPELINE_CHECKPOINT_RETENTION_DAYS", 7, 1, None),
             search_cache_ttl_hours=_env_int("PIPELINE_SEARCH_CACHE_TTL_HOURS", 168, 1, None),
             page_cache_ttl_hours=_env_int("PIPELINE_PAGE_CACHE_TTL_HOURS", 24, 1, None),
-            live_log_buffer_size=_env_int("PIPELINE_LIVE_LOG_BUFFER_SIZE", 1000, 1, None),
-            run_log_buffer_size=_env_int("PIPELINE_RUN_LOG_BUFFER_SIZE", 1000, 1, None),
             firestore_log_batch_size=_env_int("PIPELINE_FIRESTORE_LOG_BATCH_SIZE", 25, 1, 500),
             max_log_message_chars=_env_int("PIPELINE_MAX_LOG_MESSAGE_CHARS", 4000, 256, None),
             progress_write_min_interval_seconds=_env_int("PIPELINE_PROGRESS_WRITE_MIN_INTERVAL_SECONDS", 3, 0, None),
