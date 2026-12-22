@@ -39,8 +39,10 @@ EVERY FACT NEEDS ITS PAGE:
 - Say how they voted only if a page shows their own vote. Being present, or a
   result with no names, is not a vote: a unanimous result counts if they were there.
 - Keep each fact exactly as the page has it: who sponsored what, in which
-  chamber, for or against, passed or failed. Check the outcome of anything the
-  page calls pending.
+  chamber, for or against, passed or failed. For a tax, bond or proposal that
+  was still to be decided, search for how it ended and say so.
+- Cite a page only for what it could know: an article cannot support something
+  that happened after it was published.
 - For a law that people have challenged, search whether a court blocked, struck
   down or upheld it, and say so with the date. Do not present a blocked law as
   being in force.
