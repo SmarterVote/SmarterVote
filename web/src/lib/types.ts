@@ -647,6 +647,7 @@ export interface RunOptions {
     review_claude?: string;
     review_gemini?: string;
     review_grok?: string;
+    review_minimax?: string;
   } | null;
   force_fresh?: boolean | null;
   allow_fast_no_change?: boolean | null;
@@ -660,7 +661,8 @@ export interface RunOptions {
   claude_model?: string | null;
   gemini_model?: string | null;
   grok_model?: string | null;
-  review_providers?: ("claude" | "gemini" | "grok")[] | null;
+  minimax_model?: string | null;
+  review_providers?: ("claude" | "gemini" | "grok" | "minimax")[] | null;
   enabled_steps?: string[] | null;
   max_candidates?: number | null;
   target_no_info?: boolean | null;

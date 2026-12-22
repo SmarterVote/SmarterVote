@@ -121,6 +121,7 @@ def _normalize_pipeline_run(raw: Dict[str, Any], fallback_run_id: str) -> Dict[s
         or options.get("claude_model")
         or options.get("gemini_model")
         or options.get("grok_model")
+        or options.get("minimax_model")
         or ""
     )
 

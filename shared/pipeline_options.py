@@ -46,6 +46,7 @@ class PipelineRunOptions(BaseModel):
     claude_model: Optional[str] = None
     gemini_model: Optional[str] = None
     grok_model: Optional[str] = None
+    minimax_model: Optional[str] = None
     model_profile: Optional[str] = None
     model_overrides: Optional[Dict[str, str]] = None
     review_providers: Optional[List[str]] = None
@@ -79,7 +80,7 @@ class PipelineRunOptions(BaseModel):
             for role, model in overrides.items()
         }
 
-    @field_validator("research_model", "claude_model", "gemini_model", "grok_model")
+    @field_validator("research_model", "claude_model", "gemini_model", "grok_model", "minimax_model")
     @classmethod
     def validate_model_ids(cls, value: Optional[str], info) -> Optional[str]:
         return validate_known_model_id(value, field=info.field_name)

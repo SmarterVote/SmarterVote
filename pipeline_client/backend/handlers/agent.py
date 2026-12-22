@@ -16,7 +16,7 @@ from typing import Any, Deque, Dict, List, Optional, Set
 
 from pipeline_client.logging_utils import sanitize_log_message_with_metadata
 from shared.config import FIRESTORE_QUEUE_COLLECTION, GCS_CHECKPOINTS_PREFIX, local_paths
-from shared.pipeline_config import RetentionConfig
+from shared.pipeline_config import REVIEW_PROVIDERS, RetentionConfig
 
 
 class HandoffTriggered(Exception):
@@ -737,9 +737,7 @@ class AgentHandler:
                 cheap_mode=cheap_mode,
                 existing_data=existing_data,
                 research_model=options.get("research_model"),
-                claude_model=options.get("claude_model"),
-                gemini_model=options.get("gemini_model"),
-                grok_model=options.get("grok_model"),
+                review_models={provider: options.get(f"{provider}_model") for provider in REVIEW_PROVIDERS},
                 model_profile=options.get("model_profile"),
                 model_overrides=options.get("model_overrides"),
                 review_providers=options.get("review_providers"),

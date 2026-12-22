@@ -85,8 +85,8 @@ python scripts/check_model_catalog.py
 ```
 
 Every model choice lives in `shared/model_catalog.py` and nowhere else. The
-guard verifies prices, cache prices, context windows, and maximum completion
-lengths against OpenRouter's live list; that every profile role and escalation target is still served; that
+guard verifies prices, cache prices, context windows, maximum completion
+lengths, and intelligence scores against OpenRouter's live list; that every profile role and escalation target is still served; that
 each escalation climbs the **intelligence index** (not the price — an escalation
 to a cheaper-but-weaker model once read as healthy for months); that `premium`
 is never worse than `default`; that the roster adjudicator differs from every

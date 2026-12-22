@@ -76,7 +76,7 @@ PIPELINE_STEP_WEIGHTS: dict[str, int] = {
 # MODEL_PROFILES and MODEL_ROLES are imported from shared.model_catalog, which
 # owns every model-shaped fact, and re-exported here because callers already
 # reach for shared.pipeline_config when validating run options.
-REVIEW_PROVIDERS: tuple[str, ...] = ("claude", "gemini", "grok")
+REVIEW_PROVIDERS: tuple[str, ...] = ("claude", "gemini", "grok", "minimax")
 REVIEW_PROVIDER_IDS = frozenset(REVIEW_PROVIDERS)
 
 CANONICAL_ISSUE_COUNT = len(CanonicalIssue)

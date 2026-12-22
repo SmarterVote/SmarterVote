@@ -1,55 +1,13 @@
 """Check ``shared/model_catalog.py`` against OpenRouter's live model list.
 
-Why this exists
----------------
-The catalog hardcodes prices, cache prices, context windows, capability scores
-and per-role model choices. All of it is written by hand, against a provider
-catalog that changes weekly. Three classes of bug have shipped from this:
-
-- **Stale prices.** deepseek-v4-flash sat at $0.077/$0.154 long after repricing
-  to $0.14/$0.28. Every "cheapest capable model" judgment built on it was wrong.
-- **Version strings read as integers.** Grok sorts by decimal, so 4.20
-  (2026-03-31) is *older* than 4.3 (2026-04-30). Reading it the other way put
-  the premium reviewer on an older model than the default one.
-- **Price mistaken for capability.** The escalation map sent
-  deepseek-v4-flash-0731 (intelligence 49.9) to nemotron-3-ultra (37.8) at 6.7x
-  the input price. The old version of this script checked that an escalation
-  target cost *more* and reported that downgrade as healthy for months. Open
-  weights broke the price/capability correlation that check depended on; the
-  capability check below replaces it.
-
-None of it is catchable by the test suite, because ``tests/conftest.py`` mocks
-all network access by design. So this is a script, run deliberately, not a test.
-
-    python scripts/check_model_catalog.py           # report + exit 1 on drift
+    python scripts/check_model_catalog.py           # report, exit 1 on drift
     python scripts/check_model_catalog.py --quiet   # errors only
 
-What is checked (these fail)
-----------------------------
-1. Every catalog entry is still served by OpenRouter.
-2. Catalog input, output and cached-input prices match live prices exactly.
-3. Context windows and maximum completion lengths match live, where OpenRouter
-   reports them.
-4. Every model named by a profile role or the escalation map is catalogued.
-5. Every escalation edge climbs the **intelligence index**. A lateral or
-   downward edge means a stalled model "escalates" into something no better.
-6. For each role, `premium` is not worse than `default` — never a lower
-   intelligence score, and never older when both come from the same provider
-   unless premium is strictly more capable on the index (a newer small model
-   below an older large one, e.g. Haiku 5.5 under Sonnet 5.5, is a real tier).
-7. The roster adjudicator differs from the `primary` and `roster` model of every
-   profile. That separation is the gate's entire claim to independence, and it
-   is load-bearing on a publish path.
-8. No model ID is hardcoded anywhere outside the catalog. This is the structural
-   fix for the drift that produced four separate copies of the chamber-forecast
-   model, two of which were stale.
-
-What is only advised (these never fail)
----------------------------------------
-For every model in use, any strictly-better alternative from the same provider —
-newer *and* no more expensive on output. "Better" is genuinely a judgment call
-(a newer Flash is not automatically stronger than an older Pro), so this prints
-and moves on rather than blocking.
+A script rather than a test because the suite mocks all network access. Each
+check below covers a kind of mistake that has shipped: stale prices, version
+strings read as integers (Grok 4.20 is older than 4.3), and price mistaken for
+capability. Newer same-provider alternatives are printed as advice and never
+fail.
 """
 
 from __future__ import annotations
@@ -103,7 +61,7 @@ _HARDCODE_IGNORED_PARTS = frozenset({"build", "dist", "node_modules", ".svelte-k
 # providers we actually use rather than any slash-separated pair, so ordinary
 # paths and URLs do not trip it.
 _MODEL_ID_PATTERN = re.compile(
-    r"""["'](openai|anthropic|google|deepseek|x-ai|nvidia|meta-llama|mistralai|qwen)/[a-z0-9][\w.\-]*["']"""
+    r"""["'](openai|anthropic|google|deepseek|x-ai|nvidia|meta|meta-llama|minimax|mistralai|qwen|subquadratic)/[a-z0-9][\w.\-]*["']"""
 )
 
 
@@ -133,6 +91,12 @@ def _per_million(record: Dict[str, Any], field: str) -> Optional[float]:
         return float(raw) * 1_000_000
     except (TypeError, ValueError):
         return None
+
+
+def _live_intelligence(record: Dict[str, Any]) -> Optional[float]:
+    """Artificial Analysis index as OpenRouter publishes it, or None when unscored."""
+    score = ((record.get("benchmarks") or {}).get("artificial_analysis") or {}).get("intelligence_index")
+    return None if score is None else float(score)
 
 
 def _released(record: Optional[Dict[str, Any]]) -> Optional[datetime.date]:
@@ -214,8 +178,9 @@ def _check_catalog(live: Dict[str, Dict[str, Any]]) -> List[str]:
         live_max = (record.get("top_provider") or {}).get("max_completion_tokens")
         if live_max and spec.max_completion_tokens and int(live_max) != int(spec.max_completion_tokens):
             errors.append(f"{model_id}: max completion is {live_max} live, catalog says {spec.max_completion_tokens}")
-        if spec.intelligence is None:
-            errors.append(f"{model_id}: no intelligence score recorded")
+        live_iq = _live_intelligence(live[spec.id])
+        if live_iq != spec.intelligence:
+            errors.append(f"{model_id}: intelligence index is {live_iq} live, catalog says {spec.intelligence}")
     return errors
 
 
@@ -251,7 +216,7 @@ def _check_escalation() -> List[str]:
             continue
         source_iq = MODEL_CATALOG[source].intelligence
         target_iq = MODEL_CATALOG[target].intelligence
-        if target_iq <= source_iq:
+        if source_iq is None or target_iq is None or target_iq <= source_iq:
             errors.append(
                 f"escalation {source} -> {target}: target is not more capable "
                 f"({target_iq} vs {source_iq} on the intelligence index) -- escalating here buys nothing"
@@ -285,6 +250,9 @@ def _check_premium_not_worse(live: Dict[str, Dict[str, Any]]) -> List[str]:
         strictly_stronger = False
         if cheap_id in MODEL_CATALOG and good_id in MODEL_CATALOG:
             cheap_iq, good_iq = MODEL_CATALOG[cheap_id].intelligence, MODEL_CATALOG[good_id].intelligence
+            if good_iq is None or cheap_iq is None:
+                errors.append(f"role {role!r}: cannot compare {good_id} with {cheap_id}; one has no intelligence score")
+                continue
             if good_iq < cheap_iq:
                 errors.append(
                     f"role {role!r}: premium uses {good_id} ({good_iq}) which is LESS capable "

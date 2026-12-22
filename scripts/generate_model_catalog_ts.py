@@ -36,6 +36,7 @@ from shared.model_catalog import (  # noqa: E402
     PROFILE_DEFAULTS,
     RETIRED_MODEL_LABELS,
 )
+from shared.pipeline_config import REVIEW_PROVIDERS  # noqa: E402
 
 TARGET = REPO_ROOT / "web" / "src" / "lib" / "config" / "modelCatalog.ts"
 
@@ -79,6 +80,7 @@ def render() -> str:
         ("claude", "review_claude", "Claude"),
         ("gemini", "review_gemini", "Gemini"),
         ("grok", "review_grok", "Grok"),
+        ("minimax", "review_minimax", "MiniMax"),
     ):
         seen: List[str] = []
         for profile in ("default", "premium"):
@@ -99,10 +101,7 @@ def render() -> str:
         if all(option["value"] != model_id for option in research_models):
             research_models.append({"value": model_id, "label": f"{labels[model_id]} ({profile})"})
 
-    default_reviewer_models = {
-        key: PROFILE_DEFAULTS["default"][role]
-        for key, role in (("claude", "review_claude"), ("gemini", "review_gemini"), ("grok", "review_grok"))
-    }
+    default_reviewer_models = {key: PROFILE_DEFAULTS["default"][f"review_{key}"] for key in REVIEW_PROVIDERS}
 
     return f"""{HEADER}
 export interface ModelSpec {{
@@ -112,7 +111,7 @@ export interface ModelSpec {{
   outputPerM: number;
   cachedInputPerM: number | null;
   contextWindowTokens: number;
-  intelligence: number;
+  intelligence: number | null;
   maxCompletionTokens: number | null;
 }}
 
@@ -130,7 +129,7 @@ export const PROFILE_DEFAULTS: Record<string, Record<string, string>> = {_ts(PRO
 
 export const DEFAULT_CHAMBER_FORECAST_MODEL = {json.dumps(DEFAULT_CHAMBER_FORECAST_MODEL)};
 
-export type ReviewerKey = "claude" | "gemini" | "grok";
+export type ReviewerKey = "claude" | "gemini" | "grok" | "minimax";
 
 export const REVIEWER_DEFS: {{
   key: ReviewerKey;

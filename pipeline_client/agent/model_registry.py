@@ -22,6 +22,7 @@ from shared.model_catalog import (
     DEFAULT_REVIEW_CLAUDE,
     DEFAULT_REVIEW_GEMINI,
     DEFAULT_REVIEW_GROK,
+    DEFAULT_REVIEW_MINIMAX,
     FRONTIER_MODEL,
     LEGACY_MODEL_ALIASES,
     LEGACY_PROFILE_ALIASES,
@@ -33,6 +34,7 @@ from shared.model_catalog import (
     PREMIUM_REVIEW_CLAUDE,
     PREMIUM_REVIEW_GEMINI,
     PREMIUM_REVIEW_GROK,
+    PREMIUM_REVIEW_MINIMAX,
     PROFILE_DEFAULTS,
     SMALL_MODEL,
     ModelSpec,
@@ -45,6 +47,7 @@ from shared.model_catalog import (
     resolve_profile_models,
     spec_for,
 )
+from shared.pipeline_config import REVIEW_PROVIDERS
 
 __all__ = [
     "ADJUDICATOR_MODEL",
@@ -53,6 +56,7 @@ __all__ = [
     "DEFAULT_REVIEW_CLAUDE",
     "DEFAULT_REVIEW_GEMINI",
     "DEFAULT_REVIEW_GROK",
+    "DEFAULT_REVIEW_MINIMAX",
     "FRONTIER_MODEL",
     "LEGACY_MODEL_ALIASES",
     "LEGACY_PROFILE_ALIASES",
@@ -64,6 +68,7 @@ __all__ = [
     "PREMIUM_REVIEW_CLAUDE",
     "PREMIUM_REVIEW_GEMINI",
     "PREMIUM_REVIEW_GROK",
+    "PREMIUM_REVIEW_MINIMAX",
     "PROFILE_DEFAULTS",
     "SMALL_MODEL",
     "ModelSpec",
@@ -110,9 +115,7 @@ def resolve_run_models(
     *,
     cheap_mode: Optional[bool] = None,
     research_model: Optional[str] = None,
-    claude_model: Optional[str] = None,
-    gemini_model: Optional[str] = None,
-    grok_model: Optional[str] = None,
+    review_models: Mapping[str, Optional[str]] | None = None,
 ) -> Dict[str, str]:
     """Resolve the effective OpenRouter model for every agent role.
 
@@ -126,12 +129,9 @@ def resolve_run_models(
     overrides = options.get("model_overrides")
     resolved = resolve_profile_models(profile, overrides=overrides if isinstance(overrides, Mapping) else None)
 
-    legacy_overrides = {
-        "primary": research_model or options.get("research_model"),
-        "review_claude": claude_model or options.get("claude_model"),
-        "review_gemini": gemini_model or options.get("gemini_model"),
-        "review_grok": grok_model or options.get("grok_model"),
-    }
+    legacy_overrides = {"primary": research_model or options.get("research_model")}
+    for provider in REVIEW_PROVIDERS:
+        legacy_overrides[f"review_{provider}"] = (review_models or {}).get(provider) or options.get(f"{provider}_model")
     for role, value in legacy_overrides.items():
         normalized = normalize_model_id(value if isinstance(value, str) else None)
         if normalized:

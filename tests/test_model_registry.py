@@ -34,7 +34,7 @@ def test_default_profile_is_what_cheap_mode_selects():
 
 
 def test_premium_profile_upgrades_research_roster_and_every_reviewer():
-    """Premium buys a stronger researcher and three flagship reviewers.
+    """Premium buys a stronger researcher and stronger reviewers.
 
     Sub-agent work deliberately stays on the small tier: it runs once per
     candidate/issue pair, and quality is decided by review, not by sub-agents.
@@ -45,10 +45,9 @@ def test_premium_profile_upgrades_research_roster_and_every_reviewer():
     assert premium["primary"] == PREMIUM_RESEARCH_MODEL
     assert premium["roster"] == PREMIUM_RESEARCH_MODEL
     assert premium["small"] == SMALL_MODEL
-    for role in ("review_claude", "review_gemini", "review_grok"):
+    for role in (role for role in MODEL_ROLES if role.startswith("review_")):
         assert MODEL_CATALOG[premium[role]].intelligence >= MODEL_CATALOG[default[role]].intelligence, role
-    # Claude and Gemini each have a stronger tier to buy. xAI's newest model
-    # (Grok 4.7) already fills the default seat, so both profiles share it.
+    # The Grok and MiniMax seats are the same in both profiles.
     assert premium["review_claude"] != default["review_claude"]
     assert premium["review_gemini"] != default["review_gemini"]
 
@@ -140,9 +139,9 @@ def test_adjudicator_never_judges_evidence_it_produced():
 
 
 def test_completeness_fallback_is_independent_from_research_models():
-    from shared.model_catalog import ROSTER_COMPLETENESS_REVIEW_MODEL
+    from shared.model_catalog import FRONTIER_MODEL, ROSTER_COMPLETENESS_REVIEW_MODEL
 
-    assert ROSTER_COMPLETENESS_REVIEW_MODEL == "anthropic/claude-opus-5.5"
+    assert ROSTER_COMPLETENESS_REVIEW_MODEL == FRONTIER_MODEL
     assert ROSTER_COMPLETENESS_REVIEW_MODEL in MODEL_CATALOG
     for profile, roles in PROFILE_DEFAULTS.items():
         assert ROSTER_COMPLETENESS_REVIEW_MODEL != roles["primary"], f"{profile}: fallback == primary"
@@ -153,7 +152,7 @@ def test_forced_tool_choice_flag_marks_only_the_probed_rejecters():
     from shared.model_catalog import accepts_forced_tool_choice
 
     unforceable = sorted(model_id for model_id, spec in MODEL_CATALOG.items() if not spec.forced_tool_choice)
-    assert unforceable == ["anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5"]
+    assert unforceable == ["anthropic/claude-opus-5.6", "anthropic/claude-sonnet-5.6"]
     assert accepts_forced_tool_choice("claude-opus-5.5") is False  # legacy bare alias normalizes first
     assert accepts_forced_tool_choice("anthropic/claude-haiku-5.5") is True
     # Anything we have not probed keeps today's forced request shape.
@@ -161,11 +160,11 @@ def test_forced_tool_choice_flag_marks_only_the_probed_rejecters():
     assert accepts_forced_tool_choice(None) is True
 
 
-def test_review_panel_keeps_three_houses_in_every_profile():
+def test_review_panel_seats_four_houses_in_every_profile():
     for profile in ("default", "premium"):
         roles = PROFILE_DEFAULTS[profile]
-        houses = {roles[role].split("/", 1)[0] for role in ("review_claude", "review_gemini", "review_grok")}
-        assert houses == {"anthropic", "google", "x-ai"}, profile
+        houses = {roles[role].split("/", 1)[0] for role in roles if role.startswith("review_")}
+        assert houses == {"anthropic", "google", "x-ai", "minimax"}, profile
 
 
 def test_model_overrides_win_over_profile_defaults():
