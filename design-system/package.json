@@ -36,7 +36,7 @@
     "react-dom": "^19.3.1",
     "tailwindcss": "^4.3.3",
     "tsup": "^8.3.5",
-    "typescript": "^5.9.3"
+    "typescript": "^7.1.2"
   },
   "overrides": {
     "@parcel/watcher": "^2.6.0",
