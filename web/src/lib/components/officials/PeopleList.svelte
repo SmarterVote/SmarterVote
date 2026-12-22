@@ -73,7 +73,7 @@
         {/if}
       </div>
       {#if layout !== "feature" && person.party}
-        <PartyTag party={person.party} />
+        <span class="party"><PartyTag party={person.party} /></span>
       {/if}
     </li>
   {/each}
@@ -146,8 +146,12 @@
   }
 
   /* The party letter sits on the photo's corner. */
-  .people--portrait .person > :global([title]) {
-    @apply absolute right-1.5 top-1.5;
+  .people--portrait .party {
+    @apply absolute right-1.5 top-1.5 flex rounded-md bg-surface;
+  }
+
+  .party {
+    @apply flex shrink-0;
   }
 
   .people--table .person {

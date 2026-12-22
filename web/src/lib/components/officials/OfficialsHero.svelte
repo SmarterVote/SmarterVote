@@ -33,6 +33,15 @@
     @apply grid items-center gap-6 lg:grid-cols-[1fr_1.05fr] lg:gap-16 lg:py-14;
   }
 
+  /* Search results make the text side tall; keep the card beside the title. */
+  .hero--split:has(:global([data-testid="officials-results"])) {
+    @apply items-start;
+  }
+
+  .hero :global(.eyebrow:not(:first-child)) {
+    @apply mt-4;
+  }
+
   .hero-title {
     @apply mt-2 text-3xl font-bold tracking-tight text-content wrap-break-word sm:text-5xl;
   }

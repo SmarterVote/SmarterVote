@@ -24,7 +24,7 @@ import { STATE_FIXTURE } from "$lib/officials/__fixtures__/state";
 
 const { afterNavigateCallbacks, localIndex } = vi.hoisted(() => ({
   afterNavigateCallbacks: [] as Array<(nav: { to: { url: URL } }) => void>,
-  localIndex: { fail: false },
+  localIndex: { fail: false, wait: Promise.resolve() },
 }));
 vi.mock("$app/navigation", () => ({
   replaceState: vi.fn(),
@@ -39,6 +39,7 @@ vi.mock("$lib/api", () => ({
   getSearchIndex: async () =>
     buildSearchIndex([], OFFICIALS_FIXTURE.officials, true),
   getLocalSearchIndex: async () => {
+    await localIndex.wait;
     if (localIndex.fail) throw new Error("offline");
     return buildLocalIndex([indexStateFile(STATE_FIXTURE)]);
   },
@@ -51,6 +52,7 @@ const text = () => document.body.textContent?.replace(/\s+/g, " ") ?? "";
 beforeEach(() => {
   afterNavigateCallbacks.length = 0;
   localIndex.fail = false;
+  localIndex.wait = Promise.resolve();
   sessionStorage.clear();
   vi.useFakeTimers({
     now: new Date(`${TODAY}T17:00:00Z`),
@@ -95,6 +97,20 @@ describe("OfficialsHome", () => {
         .getByRole("link", { name: /^Elm Springs Arkansas$/ })
         .getAttribute("href"),
     ).toBe("/officials/state/ar/elm-springs/");
+  });
+
+  it("does not report nobody while local names are still loading", async () => {
+    let arrive = () => {};
+    localIndex.wait = new Promise((resolve) => (arrive = resolve));
+    renderHome();
+    await fireEvent.input(screen.getByLabelText(/Search by name/), {
+      target: { value: "Pat Placeholder" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(text()).toContain("Loading…");
+    expect(text()).not.toContain("No officials or places found.");
+    arrive();
+    expect(await screen.findByText("Pat Placeholder")).toBeTruthy();
   });
 
   it("admits when local names could not be searched", async () => {

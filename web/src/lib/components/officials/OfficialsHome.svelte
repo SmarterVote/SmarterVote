@@ -73,7 +73,7 @@
   $: stateColors = Object.fromEntries(
     data.states.map((state) => [
       state.name,
-      state.local ? "var(--map-active)" : "var(--color-primary-300)",
+      state.local ? "var(--map-active)" : "var(--state-fill)",
     ]),
   );
   $: stateTooltips = Object.fromEntries(
@@ -120,7 +120,7 @@
       class="card mt-5 grid items-center gap-8 p-3 sm:p-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]"
     >
       <!-- A second way in for wide screens; the list has every link. -->
-      <div class="hidden min-h-[24rem] lg:block">
+      <div class="map hidden min-h-[24rem] lg:block">
         {#if wide}
           <USMap
             activeStates={names}
@@ -183,6 +183,14 @@
 
   .anchor {
     scroll-margin-top: calc(var(--site-header-height, 0px) + 1rem);
+  }
+
+  .map {
+    --state-fill: var(--color-primary-300);
+  }
+
+  :global(.dark) .map {
+    --state-fill: var(--color-primary-800);
   }
 
   .state-list {
