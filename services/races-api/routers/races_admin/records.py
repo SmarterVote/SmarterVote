@@ -3,10 +3,8 @@
 import asyncio
 import ipaddress
 import logging
-import os
 import re
 import socket
-import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict
 from urllib.parse import urlparse
@@ -15,37 +13,28 @@ import firestore_helpers
 import gcs_helpers
 import httpx
 from auth import verify_token
-from cloud_run_jobs import dispatch_pipeline_job
 from fastapi import APIRouter, Depends, HTTPException, Request
 from request_models import AssetAuditRequest, RepairPlanRequest, RunOptions, validate_race_id
 from routers.research_program import assert_race_admitted
-from routers.utils import _queue_ttl_at
+from run_service import enqueue_race, stop_queue_items, stop_run
 
-from shared.config import (
-    FIRESTORE_QUEUE_COLLECTION,
-    FIRESTORE_RACES_COLLECTION,
-    FIRESTORE_RUNS_COLLECTION,
-    NON_RACE_CATALOG_IDS,
-)
+from shared.config import FIRESTORE_RACES_COLLECTION, FIRESTORE_RUNS_COLLECTION, NON_RACE_CATALOG_IDS
 from shared.repair_planner import build_repair_plan, summarize_repair_plans
+from shared.run_status import ACTIVE_RACE_STATUSES
 
 from .helpers import (
     _apply_catalog_view,
     _backfill_catalog_from_storage,
     _clear_public_race_cache,
-    _pipeline_run_stats,
     _race_summary,
     _recheck_race_status,
-    _self_heal_stale_active_race,
     _update_summaries_index,
 )
 
 router = APIRouter()
 logger = logging.getLogger("races_api")
 
-# Stable client-facing messages; exception details are logged server-side only.
 _ASSET_PROBE_ERROR = "Asset probe failed"
-_DISPATCH_FAILED_ERROR = "Cloud Run Job dispatch failed"
 
 
 @router.get("/api/races", dependencies=[Depends(verify_token)])
@@ -63,18 +52,10 @@ def list_all_races() -> Dict[str, Any]:
             plain["race_id"] = race_id
             races.append(plain)
 
-    run_stats = _pipeline_run_stats(db)
     for race in races:
-        race_id = race.get("race_id") or race.get("id")
         _apply_catalog_view(race)
-        stats = run_stats.get(str(race_id))
-        if stats:
-            race["total_runs"] = stats["total_runs"]
-            race["last_run_id"] = stats.get("last_run_id")
-            race["last_run_at"] = stats.get("last_run_at")
-            race["last_run_status"] = stats.get("last_run_status")
-        else:
-            race["total_runs"] = int(race.get("total_runs") or 0)
+        # The worker maintains this counter; a record it never touched has none.
+        race["total_runs"] = int(race.get("total_runs") or 0)
     return {"races": races}
 
 
@@ -101,44 +82,38 @@ def list_draft_races() -> Dict[str, Any]:
 def recheck_all_race_statuses(cursor: str | None = None, limit: int = 50) -> Dict[str, Any]:
     """Reconcile one bounded catalog page and return an opaque continuation cursor."""
     db = firestore_helpers._get_fs()
-    docs = db.collection(FIRESTORE_RACES_COLLECTION).limit(10000).stream()
+    limit = max(1, min(int(limit), 200))
+    # One extra record tells whether another page follows.
+    query = db.collection(FIRESTORE_RACES_COLLECTION).order_by("__name__")
+    if cursor:
+        query = query.start_after({"__name__": cursor})
+    race_docs: Dict[str, Dict[str, Any]] = {}
+    for doc in query.limit(limit + 1 + len(NON_RACE_CATALOG_IDS)).stream():
+        race_data = firestore_helpers._doc_to_plain(doc) or {}
+        race_id = str(race_data.get("race_id") or doc.id)
+        if race_id not in NON_RACE_CATALOG_IDS:
+            race_docs[race_id] = {**race_data, "race_id": race_id}
+    storage_ids = {
+        race_id for prefix in ("races", "drafts") for race_id in gcs_helpers._gcs_list_race_ids(prefix, after=cursor) or []
+    }
+    remaining = sorted(storage_ids | set(race_docs))
+    page_ids = remaining[:limit]
+
     races: list[Dict[str, Any]] = []
     updated = 0
-    docs_by_race_id: dict[str, Any] = {}
-    for doc in docs:
-        race_data = firestore_helpers._doc_to_plain(doc)
-        if not race_data:
-            continue
-        race_id = str(race_data.get("race_id") or race_data.get("id") or doc.id)
-        if race_id in NON_RACE_CATALOG_IDS:
-            continue
-        if not race_data.get("race_id"):
-            race_data["race_id"] = race_id
-        docs_by_race_id[race_id] = race_data
-
-    storage_ids = set(gcs_helpers._gcs_list_race_ids("races") or [])
-    storage_ids.update(gcs_helpers._gcs_list_race_ids("drafts") or [])
-    all_race_ids = sorted(set(docs_by_race_id) | {str(race_id) for race_id in storage_ids})
-    if cursor:
-        all_race_ids = [race_id for race_id in all_race_ids if race_id > cursor]
-    limit = max(1, min(int(limit), 200))
-    page_ids = all_race_ids[:limit]
-
     for race_id in page_ids:
-        race_data = docs_by_race_id.get(race_id)
-        if race_data is not None:
-            latest, changed = _recheck_race_status(db, race_id, race_data)
-            if latest:
-                races.append(latest)
-            updated += int(changed)
-            continue
-        update = _backfill_catalog_from_storage(race_id)
-        if update is not None:
-            races.append({"race_id": race_id, **update})
-            updated += 1
+        if race_id in race_docs:
+            race, changed = _recheck_race_status(db, race_id, race_docs[race_id])
+        else:
+            update = _backfill_catalog_from_storage(race_id)
+            if update is None:
+                continue
+            race, changed = {"race_id": race_id, **update}, True
+        races.append(race)
+        updated += changed
 
-    has_more = len(all_race_ids) > len(page_ids)
-    next_cursor = page_ids[-1] if has_more and page_ids else None
+    has_more = len(remaining) > limit
+    next_cursor = page_ids[-1] if has_more else None
     return {
         "message": f"Rechecked {len(races)} races",
         "checked": len(races),
@@ -216,9 +191,7 @@ async def _host_resolves_public(url: str) -> bool:
     return bool(resolved) and all(ipaddress.ip_address(address).is_global for address in resolved)
 
 
-# Upper bound on concurrent outbound probes for one audit request. A request
-# may name up to 200 races x 300 URLs; probing a race's URLs all at once opened
-# up to 300 simultaneous connections from the API instance.
+# One request may name 200 races x 300 URLs.
 _ASSET_PROBE_CONCURRENCY = 16
 
 
@@ -226,8 +199,7 @@ _GENERIC_BINARY_CONTENT_TYPES = frozenset({"binary/octet-stream", "application/o
 _IMAGE_EXTENSION = re.compile(r"\.(?:jpe?g|png|gif|webp|avif)(?:[?#]|$)", re.IGNORECASE)
 
 
-# Live pages that refuse an anonymous HEAD: auth walls, bot blocks, rate
-# limits, and Gannett's 402 paywall (registerguard.com, statesmanjournal.com).
+# Statuses live pages give an anonymous HEAD: auth walls, bot blocks, rate limits and paywalls (402).
 _BOT_BLOCKED_STATUSES = frozenset({401, 402, 403, 405, 429})
 
 
@@ -244,8 +216,7 @@ async def _probe_asset(client: httpx.AsyncClient, kind: str, url: str) -> Dict[s
             else content_type.startswith("image/")
         )
         if image_valid is False and content_type in _GENERIC_BINARY_CONTENT_TYPES:
-            # Some CDNs (e.g. civicengine headshots) serve real JPEGs as binary/octet-stream;
-            # browsers sniff and render them. Trust an image file extension, otherwise stay unknown.
+            # Some CDNs serve real JPEGs as octet-stream, and browsers sniff them; otherwise the type is unknown.
             image_valid = True if _IMAGE_EXTENSION.search(url) else None
         content_length = int(response.headers.get("content-length") or 0) or None
         thumbnail_match = re.search(r"(?:^|[-_/])(\d{2,4})x(\d{2,4})(?:[-_.?/]|$)", url, re.IGNORECASE) or re.search(
@@ -253,8 +224,7 @@ async def _probe_asset(client: httpx.AsyncClient, kind: str, url: str) -> Dict[s
         )
         declared_min_side = min(int(thumbnail_match.group(1)), int(thumbnail_match.group(2))) if thumbnail_match else None
         suspicious_thumbnail = declared_min_side is not None and declared_min_side < 150
-        # A URL that declares adequate dimensions (e.g. Ballotpedia's 200x300 headshot thumbs) is
-        # judged by those, not by byte size: a well-compressed 200x300 JPEG is often under 10 KB.
+        # Declared dimensions beat byte size: a well-compressed 200x300 JPEG is often under 10 KB.
         small_payload = declared_min_side is None and content_length is not None and content_length < 10_000
         image_quality = None
         if kind == "image" and image_valid is False:
@@ -356,8 +326,7 @@ def delete_race_record(request: Request, race_id: str) -> Dict[str, Any]:
         ) from exc
     gcs_helpers._gcs_delete_race_json(race_id, "races")
     gcs_helpers._gcs_delete_race_json(race_id, "drafts")
-    # The blobs are already gone: an index failure must not skip the catalog
-    # delete or cache clear. Delete is idempotent, so a retry repairs the index.
+    # The blobs are gone, so an index failure must not skip the catalog delete; a retry repairs the index.
     summaries_error = _update_summaries_index({race_id: None})
     try:
         firestore_helpers._get_fs().collection(FIRESTORE_RACES_COLLECTION).document(race_id).delete()
@@ -385,25 +354,13 @@ def cancel_race(race_id: str) -> Dict[str, Any]:
     if not race_doc.exists:
         raise HTTPException(status_code=404, detail="Race not found")
     race_data = race_doc.to_dict() or {}
-    if race_data.get("status") not in ("queued", "running"):
+    if race_data.get("status") not in ACTIVE_RACE_STATUSES:
         raise HTTPException(status_code=400, detail="Race is not queued or running")
 
-    def build_queue(d: Dict[str, Any]) -> Dict[str, Any] | None:
-        if d.get("status") not in ("pending", "running"):
-            return None
-        return {"status": "cancelled", "lease_owner": None, "lease_expires_at": None, "ttl_at": _queue_ttl_at()}
-
-    for doc in db.collection(FIRESTORE_QUEUE_COLLECTION).where("race_id", "==", race_id).stream():
-        firestore_helpers._update_with_retry(db, doc.reference, build_queue, snapshot=doc)
+    stop_queue_items(db, "race_id", race_id)
     run_id = race_data.get("current_run_id")
     if run_id:
-        run_ref = db.collection(FIRESTORE_RUNS_COLLECTION).document(run_id)
-        firestore_helpers._update_with_retry(
-            db,
-            run_ref,
-            lambda d: {"status": "cancelled"} if d.get("status") in ("pending", "running") else None,
-        )
-    # Re-reads the race under a precondition and keeps published/draft copies visible.
+        stop_run(db, db.collection(FIRESTORE_RUNS_COLLECTION).document(run_id), "cancelled")
     firestore_helpers._settle_race_after_run_stop(db, race_id, run_id, "cancelled")
     return {"message": f"Race {race_id} cancelled"}
 
@@ -419,56 +376,16 @@ def recheck_race_status(race_id: str) -> Dict[str, Any]:
         if update is None:
             raise HTTPException(status_code=404, detail="Race not found")
         return {"message": f"Race {race_id} rechecked", "race": {"race_id": race_id, **update}}
-    race_data = race_doc.to_dict() or {}
+    race_data = {**(firestore_helpers._doc_to_plain(race_doc) or {}), "race_id": race_id}
     latest, _changed = _recheck_race_status(db, race_id, race_data)
     return {"message": f"Race {race_id} rechecked", "race": latest}
 
 
 @router.post("/api/races/{race_id}/run", dependencies=[Depends(verify_token)])
 def run_race_pipeline(race_id: str, options: RunOptions | None = None) -> Dict[str, Any]:
-    """Trigger the pipeline for a race by writing to the Firestore queue."""
+    """Queue one pipeline run for a race."""
     validate_race_id(race_id)
-    opts = options.model_dump(exclude_none=True) if options else {}
-    from google.cloud.firestore_v1 import SERVER_TIMESTAMP  # type: ignore
-
     db = firestore_helpers._get_fs()
     assert_race_admitted(db, race_id, "research")
-    item_id = str(uuid.uuid4())
-    run_id = str(uuid.uuid4())
-    # Atomic check-and-claim so concurrent requests cannot enqueue duplicate paid runs.
-    blocked = firestore_helpers._claim_race_for_run(
-        db, race_id, run_id, heal=lambda data: _self_heal_stale_active_race(db, race_id, data)
-    )
-    if blocked:
-        raise HTTPException(status_code=409, detail=blocked)
-    item = {
-        "id": item_id,
-        "race_id": race_id,
-        "run_id": run_id,
-        "options": opts,
-        "status": "pending",
-        "is_continuation": False,
-        "runner": opts.get("runner") or os.getenv("PIPELINE_DEFAULT_RUNNER", "local").strip().lower(),
-        "created_at": SERVER_TIMESTAMP,
-    }
-    try:
-        db.collection(FIRESTORE_QUEUE_COLLECTION).document(item_id).set(item)
-    except Exception:
-        firestore_helpers._settle_race_after_run_stop(db, race_id, run_id, "idle")
-        raise
-    dispatch = None
-    if item["runner"] == "cloud_run":
-        try:
-            dispatch = dispatch_pipeline_job(item_id)
-            db.collection(FIRESTORE_QUEUE_COLLECTION).document(item_id).update({"dispatch_status": "submitted", **dispatch})
-        except Exception as exc:
-            logger.exception("Cloud Run Job dispatch failed for race %s queue item %s", race_id, item_id)
-            error = _DISPATCH_FAILED_ERROR
-            db.collection(FIRESTORE_QUEUE_COLLECTION).document(item_id).update(
-                {"status": "failed", "dispatch_status": "failed", "error": error, "ttl_at": _queue_ttl_at()}
-            )
-            firestore_helpers._fs_update_race(
-                race_id, {"status": "failed", "current_run_id": None, "last_run_status": "failed"}
-            )
-            raise HTTPException(status_code=503, detail=error) from exc
-    return {"run_id": run_id, "status": "queued", "race_id": race_id, "runner": item["runner"], "dispatch": dispatch}
+    item = enqueue_race(db, race_id, options.model_dump(exclude_none=True) if options else {})
+    return {"run_id": item["run_id"], "status": "queued", **{key: item[key] for key in ("race_id", "runner", "dispatch")}}

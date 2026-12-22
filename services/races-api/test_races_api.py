@@ -344,151 +344,90 @@ def test_prerender_origin_cannot_bypass_rate_limit(client):
 # ---------------------------------------------------------------------------
 
 
-def test_analytics_overview_no_key(client):
-    """GET /analytics/overview without admin key returns 401 when key is configured."""
-    import main as main_mod
-
-    original = main_mod._ADMIN_API_KEY
-    main_mod._ADMIN_API_KEY = "secret"
-    try:
-        resp = client.get("/analytics/overview")
-        assert resp.status_code == 401
-    finally:
-        main_mod._ADMIN_API_KEY = original
-
-
-def test_analytics_overview_wrong_key(client):
-    """GET /analytics/overview with wrong key returns 401."""
-    import main as main_mod
-
-    original = main_mod._ADMIN_API_KEY
-    main_mod._ADMIN_API_KEY = "secret"
-    try:
-        resp = client.get("/analytics/overview", headers={"X-Admin-Key": "wrong"})
-        assert resp.status_code == 401
-    finally:
-        main_mod._ADMIN_API_KEY = original
-
-
-def test_analytics_overview_correct_key(client):
-    """GET /analytics/overview with correct key returns 200."""
-    import main as main_mod
-
-    original = main_mod._ADMIN_API_KEY
-    main_mod._ADMIN_API_KEY = "secret"
-    try:
-        resp = client.get("/analytics/overview", headers={"X-Admin-Key": "secret"})
-        assert resp.status_code == 200
-        assert "total_requests" in resp.json()
-    finally:
-        main_mod._ADMIN_API_KEY = original
-
-
-def test_traffic_analytics_reports_unconfigured_provider(client):
-    """Static traffic endpoint does not silently report configured zero traffic."""
-    import main as main_mod
-
-    original = main_mod._ADMIN_API_KEY
-    main_mod._ADMIN_API_KEY = "secret"
-    try:
-        resp = client.get("/analytics/traffic", headers={"X-Admin-Key": "secret"})
-        assert resp.status_code == 200
-        assert resp.json()["configured"] is False
-        assert resp.json()["provider"] == "cloudflare"
-    finally:
-        main_mod._ADMIN_API_KEY = original
-
-
-def test_analytics_races_correct_key(client):
-    """GET /analytics/races with correct key returns 200."""
-    import main as main_mod
-
-    original = main_mod._ADMIN_API_KEY
-    main_mod._ADMIN_API_KEY = "secret"
-    try:
-        resp = client.get("/analytics/races", headers={"X-Admin-Key": "secret"})
-        assert resp.status_code == 200
-        payload = resp.json()
-        assert "races" in payload
-        assert payload["hours"] == 24
-        if payload["races"]:
-            assert "requests" in payload["races"][0]
-    finally:
-        main_mod._ADMIN_API_KEY = original
-
-
-def test_analytics_timeseries_correct_key(client):
-    """GET /analytics/timeseries with correct key returns 200."""
-    import main as main_mod
-
-    original = main_mod._ADMIN_API_KEY
-    main_mod._ADMIN_API_KEY = "secret"
-    try:
-        resp = client.get("/analytics/timeseries", headers={"X-Admin-Key": "secret"})
-        assert resp.status_code == 200
-        assert "timeseries" in resp.json()
-    finally:
-        main_mod._ADMIN_API_KEY = original
-
-
-def test_analytics_no_key_or_auth_configured(client, monkeypatch):
-    """When neither admin key nor Auth0 is configured, admin endpoints return 503."""
+@pytest.fixture
+def auth_client(client, monkeypatch):
+    """The test client with real authentication, configured as in production."""
     client.app.dependency_overrides.clear()
-    import main as main_mod
-
-    original = main_mod._ADMIN_API_KEY
-    main_mod._ADMIN_API_KEY = None
-    monkeypatch.delenv("AUTH0_DOMAIN", raising=False)
-    monkeypatch.delenv("AUTH0_AUDIENCE", raising=False)
-    try:
-        resp = client.get("/analytics/overview")
-        assert resp.status_code == 503
-    finally:
-        main_mod._ADMIN_API_KEY = original
-
-
-def test_analytics_no_key_falls_back_to_bearer_auth(client, monkeypatch):
-    """When Auth0 is configured, missing bearer credentials return 401."""
-    client.app.dependency_overrides.clear()
-    import main as main_mod
-
-    original = main_mod._ADMIN_API_KEY
-    main_mod._ADMIN_API_KEY = None
+    monkeypatch.delenv("SKIP_AUTH", raising=False)
+    monkeypatch.setenv("ADMIN_API_KEY", "secret")
     monkeypatch.setenv("AUTH0_DOMAIN", "example.auth0.com")
     monkeypatch.setenv("AUTH0_AUDIENCE", "https://api.example.com")
-    try:
-        resp = client.get("/analytics/overview")
-        assert resp.status_code == 401
-    finally:
-        main_mod._ADMIN_API_KEY = original
+    return client
 
 
-def test_analytics_overview_hours_bounds(client):
+def test_analytics_overview_no_key(auth_client):
+    """GET /analytics/overview without admin key returns 401 when key is configured."""
+    resp = auth_client.get("/analytics/overview")
+    assert resp.status_code == 401
+
+
+def test_analytics_overview_wrong_key(auth_client):
+    """GET /analytics/overview with wrong key returns 401."""
+    resp = auth_client.get("/analytics/overview", headers={"X-Admin-Key": "wrong"})
+    assert resp.status_code == 401
+
+
+def test_analytics_overview_correct_key(auth_client):
+    """GET /analytics/overview with correct key returns 200."""
+    resp = auth_client.get("/analytics/overview", headers={"X-Admin-Key": "secret"})
+    assert resp.status_code == 200
+    assert "total_requests" in resp.json()
+
+
+def test_traffic_analytics_reports_unconfigured_provider(auth_client):
+    """Static traffic endpoint does not silently report configured zero traffic."""
+    resp = auth_client.get("/analytics/traffic", headers={"X-Admin-Key": "secret"})
+    assert resp.status_code == 200
+    assert resp.json()["configured"] is False
+    assert resp.json()["provider"] == "cloudflare"
+
+
+def test_analytics_races_correct_key(auth_client):
+    """GET /analytics/races with correct key returns 200."""
+    resp = auth_client.get("/analytics/races", headers={"X-Admin-Key": "secret"})
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert "races" in payload
+    assert payload["hours"] == 24
+    if payload["races"]:
+        assert "requests" in payload["races"][0]
+
+
+def test_analytics_timeseries_correct_key(auth_client):
+    """GET /analytics/timeseries with correct key returns 200."""
+    resp = auth_client.get("/analytics/timeseries", headers={"X-Admin-Key": "secret"})
+    assert resp.status_code == 200
+    assert "timeseries" in resp.json()
+
+
+def test_analytics_no_key_or_auth_configured(auth_client, monkeypatch):
+    """When neither admin key nor Auth0 is configured, admin endpoints return 503."""
+    monkeypatch.delenv("ADMIN_API_KEY", raising=False)
+    monkeypatch.delenv("AUTH0_DOMAIN", raising=False)
+    monkeypatch.delenv("AUTH0_AUDIENCE", raising=False)
+    resp = auth_client.get("/analytics/overview")
+    assert resp.status_code == 503
+
+
+def test_analytics_no_key_falls_back_to_bearer_auth(auth_client, monkeypatch):
+    """When Auth0 is configured, missing bearer credentials return 401."""
+    monkeypatch.delenv("ADMIN_API_KEY", raising=False)
+    resp = auth_client.get("/analytics/overview")
+    assert resp.status_code == 401
+
+
+def test_analytics_overview_hours_bounds(auth_client):
     """GET /analytics/overview enforces hours bounds."""
-    import main as main_mod
-
-    original = main_mod._ADMIN_API_KEY
-    main_mod._ADMIN_API_KEY = "secret"
-    try:
-        assert client.get("/analytics/overview?hours=0", headers={"X-Admin-Key": "secret"}).status_code == 422
-        assert client.get("/analytics/overview?hours=720", headers={"X-Admin-Key": "secret"}).status_code == 200
-        assert client.get("/analytics/overview?hours=721", headers={"X-Admin-Key": "secret"}).status_code == 422
-    finally:
-        main_mod._ADMIN_API_KEY = original
+    assert auth_client.get("/analytics/overview?hours=0", headers={"X-Admin-Key": "secret"}).status_code == 422
+    assert auth_client.get("/analytics/overview?hours=720", headers={"X-Admin-Key": "secret"}).status_code == 200
+    assert auth_client.get("/analytics/overview?hours=721", headers={"X-Admin-Key": "secret"}).status_code == 422
 
 
-def test_analytics_timeseries_bucket_bounds(client):
+def test_analytics_timeseries_bucket_bounds(auth_client):
     """GET /analytics/timeseries enforces bucket bounds."""
-    import main as main_mod
-
-    original = main_mod._ADMIN_API_KEY
-    main_mod._ADMIN_API_KEY = "secret"
-    try:
-        assert client.get("/analytics/timeseries?bucket=4", headers={"X-Admin-Key": "secret"}).status_code == 422
-        assert client.get("/analytics/timeseries?bucket=5", headers={"X-Admin-Key": "secret"}).status_code == 200
-        assert client.get("/analytics/timeseries?bucket=361", headers={"X-Admin-Key": "secret"}).status_code == 422
-    finally:
-        main_mod._ADMIN_API_KEY = original
+    assert auth_client.get("/analytics/timeseries?bucket=4", headers={"X-Admin-Key": "secret"}).status_code == 422
+    assert auth_client.get("/analytics/timeseries?bucket=5", headers={"X-Admin-Key": "secret"}).status_code == 200
+    assert auth_client.get("/analytics/timeseries?bucket=361", headers={"X-Admin-Key": "secret"}).status_code == 422
 
 
 def test_chamber_forecasts_endpoints(client, monkeypatch, data_dir):
@@ -1197,7 +1136,6 @@ def test_gcs_client_is_created_on_first_use(tmp_path, monkeypatch):
 
     assert service._get_gcs_client() is sentinel
     assert service.gcs_client is sentinel
-    assert service.cloud_enabled is True
 
 
 def test_rate_limit_headers_are_emitted(client):

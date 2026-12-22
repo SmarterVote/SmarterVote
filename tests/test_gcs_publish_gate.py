@@ -25,7 +25,7 @@ def test_publish_allows_review_only_remaining_without_validation_grade():
     }
 
     with (
-        patch("gcs_helpers._gcs_archive_race"),
+        patch("gcs_helpers._gcs_archive_active_if_present"),
         patch("gcs_helpers._gcs_put_race_json", return_value=True) as mock_put,
         patch("gcs_helpers._gcs_delete_race_json", return_value=True),
         patch("firestore_helpers._fs_update_race"),
@@ -72,7 +72,7 @@ def test_publish_allows_review_warnings_with_passing_grade():
     }
 
     with (
-        patch("gcs_helpers._gcs_archive_race"),
+        patch("gcs_helpers._gcs_archive_active_if_present"),
         patch("gcs_helpers._gcs_put_race_json", return_value=True) as mock_put,
         patch("gcs_helpers._gcs_delete_race_json", return_value=True),
         patch("firestore_helpers._fs_update_race"),

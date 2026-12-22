@@ -1,8 +1,4 @@
-"""
-Simple publish service for races API.
-This service handles reading race data from both local files and cloud storage,
-providing smooth access regardless of the data source.
-"""
+"""Reads published race data from GCS, or from local files in development."""
 
 import json
 import logging
@@ -41,22 +37,10 @@ class SimplePublishService:
         self.gcs_bucket_name = os.getenv("GCS_BUCKET_NAME")
         # cloud_configured = env vars are present (doesn't change after startup)
         self.cloud_configured = self._detect_cloud_environment()
+        # Created on first use, never here: this runs at import, and a slow metadata server would hold the
+        # port closed past Cloud Run's startup probe (that was a 45-minute outage).
         self.gcs_client = None
 
-        # The GCS client is created lazily on first use, never here.
-        #
-        # storage.Client() resolves Application Default Credentials, which is a
-        # blocking call to the metadata server. This constructor runs at module
-        # import, before uvicorn binds the port, so any latency there is charged
-        # against Cloud Run's ~60s startup probe budget. On 2026-09-01 that call
-        # took 23.5s on top of 36s of imports and the probe killed the instance
-        # one second after the client finally came back — every cold start failed
-        # and the API was down for 45 minutes. _get_gcs_client() already
-        # re-initializes on demand, so deferring costs nothing but the first
-        # request, and a slow metadata server can no longer keep the port closed.
-
-        # In-memory TTL cache so repeated requests don't hammer GCS.
-        # Disabled when CACHE_TTL_SECONDS=0. Cache is cleared via clear_cache().
         self.cache_ttl = int(os.getenv("CACHE_TTL_SECONDS", str(_DEFAULT_CACHE_TTL)))
         self._race_list_cache: Optional[Tuple[List[str], float]] = None
         self._race_data_cache: Dict[str, Tuple[Dict, float]] = {}
@@ -72,16 +56,6 @@ class SimplePublishService:
             self.cloud_configured,
             self.cache_ttl,
         )
-
-    @property
-    def cloud_enabled(self) -> bool:
-        """True when cloud is configured AND a GCS client has been created.
-
-        This reports the *current* state and does not trigger the deferred
-        client creation; callers that need a client should use
-        ``_get_gcs_client()``, which initializes on demand.
-        """
-        return self.cloud_configured and self.gcs_client is not None
 
     def _detect_cloud_environment(self) -> bool:
         """Detect if we're running in a cloud environment."""
@@ -126,10 +100,6 @@ class SimplePublishService:
         self._initialize_cloud_client()
         return self.gcs_client
 
-    # ------------------------------------------------------------------
-    # Cache helpers
-    # ------------------------------------------------------------------
-
     def clear_cache(self) -> None:
         """Discard all in-memory cached race data; next request re-fetches from GCS."""
         self._ensure_singleflight_fields()
@@ -155,13 +125,6 @@ class SimplePublishService:
             self._race_list_cache = None
             return None
 
-    def _cache_set_race_list(self, data: List[str]) -> None:
-        if self.cache_ttl <= 0:
-            return
-        self._ensure_singleflight_fields()
-        with self._cache_lock:
-            self._race_list_cache = (data, time.monotonic() + self.cache_ttl)
-
     def _cache_get_race(self, race_id: str) -> Optional[Dict]:
         self._ensure_singleflight_fields()
         with self._cache_lock:
@@ -184,8 +147,7 @@ class SimplePublishService:
             return
         self._ensure_singleflight_fields()
         with self._cache_lock:
-            # Mirror the summaries path: a fetch that started before clear_cache()
-            # must not repopulate the cache with data that may now be stale.
+            # A fetch that started before clear_cache() must not put stale data back.
             if generation is not None and self._cache_generation != generation:
                 return
             self._race_data_cache[race_id] = (data, time.monotonic() + self.cache_ttl)
@@ -200,13 +162,6 @@ class SimplePublishService:
                 return data
             self._race_summaries_cache = None
             return None
-
-    def _cache_set_race_summaries(self, data: List[Dict]) -> None:
-        if self.cache_ttl <= 0:
-            return
-        self._ensure_singleflight_fields()
-        with self._cache_lock:
-            self._race_summaries_cache = (data, time.monotonic() + self.cache_ttl)
 
     @staticmethod
     def _summary_from_race_data(race_id: str, race_data: Dict) -> Dict:

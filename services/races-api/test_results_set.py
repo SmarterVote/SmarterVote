@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import gcs_helpers
 import pytest
+from fakes import FakeBucket
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -79,7 +80,12 @@ def test_a_sourced_call_lands_on_the_draft_with_an_audit_note(stores):
     assert result["audit"]["note"] == CALL["note"]
     # The draft started from the published race, and publishing copies only the result.
     assert data["drafts"]["description"] == "reviewed prose"
-    with patch("gcs_helpers.validate_race_result", wraps=gcs_helpers.validate_race_result):
+    bucket = FakeBucket()
+    bucket.put("races/oh-governor-2026.json", PUBLISHED)
+    with (
+        patch.object(gcs_helpers, "_GCS_BUCKET", "bucket"),
+        patch.object(gcs_helpers, "_get_gcs_admin", return_value=bucket.client),
+    ):
         published = gcs_helpers.publish_race_result("oh-governor-2026")
     assert published["result"] == result
 

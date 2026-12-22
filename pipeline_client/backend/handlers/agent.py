@@ -481,7 +481,7 @@ class AgentHandler:
                     )
                 if _current_step == step:
                     _current_step = None
-            except (HandoffTriggered, HandoffFailed):
+            except (HandoffTriggered, HandoffFailed, AgentCancelled):
                 raise
             except Exception as _e:
                 logger.debug("_on_step_complete tracking failed for '%s': %s", step, _e)
@@ -556,7 +556,7 @@ class AgentHandler:
                                     "remaining_steps": remaining,
                                 },
                             )
-            except (HandoffTriggered, HandoffFailed):
+            except (HandoffTriggered, HandoffFailed, AgentCancelled):
                 raise
             except Exception as _e:
                 logger.debug("_on_step_progress tracking failed for '%s': %s", step, _e)
