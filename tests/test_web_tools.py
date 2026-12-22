@@ -196,12 +196,12 @@ async def test_image_search_uses_searlo_images_endpoint():
 
 
 @pytest.mark.asyncio
-async def test_searlo_accepts_documented_items_shape():
-    """Keep compatibility with Searlo's documented response during API rollout."""
+async def test_searlo_accepts_documented_items_shape_and_drops_google_redirects():
+    redirect = {"title": "Item", "snippet": "Evidence", "link": "https://www.google.com/goto?url=CAESlw"}
     response = httpx.Response(
         200,
         request=httpx.Request("GET", _SEARLO_WEB),
-        json={"items": [{"title": "Item", "snippet": "Evidence", "link": "https://example.com"}]},
+        json={"items": [{"title": "Item", "snippet": "Evidence", "link": "https://example.com"}, redirect]},
     )
     client = _search_client(response)
 

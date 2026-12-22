@@ -1045,8 +1045,11 @@ async def _searlo_search(
                 }
             )
     else:
+        # Searlo sometimes returns Google's own redirect, which expires and cannot be cited.
         results = [
-            {"title": item.get("title", ""), "snippet": item.get("snippet", ""), "url": item.get("link", "")} for item in items
+            {"title": item.get("title", ""), "snippet": item.get("snippet", ""), "url": item.get("link", "")}
+            for item in items
+            if not str(item.get("link", "")).startswith("https://www.google.com/goto?")
         ]
 
     cache = _get_search_cache()
