@@ -28,21 +28,15 @@ STATE_CAP_USD = 0.75
 LOCAL_CAP_USD = 0.40
 
 
-RESEARCH_ROLES = ("primary", "small")
+def official_models(profile: str = "default", research: Optional[str] = None) -> Dict[str, str]:
+    """One model does all the research; mixing two scored lower in our tests.
 
-
-def official_models(profile: str = "default", overrides: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
-    """Models by role. Reviewers never vary, so scores compare across research models."""
-    fixed = resolve_profile_models("default")
-    models = {role: resolve_profile_models(profile)[role] for role in RESEARCH_ROLES}
-    models.update({role: model for role, model in fixed.items() if role.startswith("review_")})
-    for role, model in (overrides or {}).items():
-        if role not in RESEARCH_ROLES:
-            raise ValueError(f"cannot override {role!r}; research roles are {list(RESEARCH_ROLES)}")
-        if model not in MODEL_CATALOG:
-            raise ValueError(f"{model!r} is not in shared/model_catalog.py, so its cost cannot be capped")
-        models[role] = model
-    return models
+    Reviewers never vary, so scores compare across research models.
+    """
+    if research and research not in MODEL_CATALOG:
+        raise ValueError(f"{research!r} is not in shared/model_catalog.py, so its cost cannot be capped")
+    reviewers = {role: model for role, model in resolve_profile_models("default").items() if role.startswith("review_")}
+    return {"research": research or resolve_profile_models(profile)["primary"], **reviewers}
 
 
 @dataclass(frozen=True)
@@ -131,14 +125,14 @@ def estimate_official(
     )
     by_step: Dict[str, float] = {"identity": 0.0}
     if "summary" in wanted:
-        by_step["summary"] = unit(models["primary"], effort.summary)
+        by_step["summary"] = unit(models["research"], effort.summary)
     if "actions" in wanted:
-        by_step["actions"] = unit(models["primary"], effort.actions)
+        by_step["actions"] = unit(models["research"], effort.actions)
     if "issues" in wanted:
-        by_step["issues"] = max(0, len(issues) - reused_issues) * unit(models["small"], effort.issue)
+        by_step["issues"] = max(0, len(issues) - reused_issues) * unit(models["research"], effort.issue)
     if "review" in wanted:
         by_step["review"] = review
-    correction = _ITERATION_UNITS * unit(models["small"], effort.issue) + review if "iteration" in wanted else 0.0
+    correction = _ITERATION_UNITS * unit(models["research"], effort.issue) + review if "iteration" in wanted else 0.0
     if "iteration" in wanted:
         by_step["iteration"] = _ITERATION_SHARE * correction
     base = sum(cost for step, cost in by_step.items() if step != "iteration")
@@ -163,10 +157,8 @@ def models_used(
     wanted = set(normalize_official_steps(list(steps)))
     models = models or official_models()
     roles: List[str] = []
-    if wanted & {"summary", "actions", "iteration"}:
-        roles.append("primary")
-    if wanted & {"issues", "iteration"}:
-        roles.append("small")
+    if wanted & {"summary", "actions", "issues", "iteration"}:
+        roles.append("research")
     if "review" in wanted:
         roles += [f"review_{seat}" for seat in REVIEW_PROVIDERS]
     return {role: models[role] for role in roles}

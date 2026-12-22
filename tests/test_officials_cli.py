@@ -116,11 +116,11 @@ def test_execute_runs_with_the_guard_label_and_models(cli):
     with patch.object(engine, "research_official", fake):
         code, _ = cli(
             "research", "--slug", "terry-star", "--execute", "--max-usd", 1, "--output", cli.tmp / "out",
-            "--model-profile", "premium", "--model", "small=mistralai/mistral-5-flash", "--run-label", "strong",
+            "--model-profile", "premium", "--model", "mistralai/mistral-5-flash", "--run-label", "strong",
         )  # fmt: skip
     assert code == 0
     assert seen["store"].root == cli.tmp / "out" / "runs" / "strong"
-    assert seen["models"]["small"] == "mistralai/mistral-5-flash"
+    assert seen["models"]["research"] == "mistralai/mistral-5-flash"
     assert seen["guard"].batch_cap == 1_000_000 and seen["guard"].official_cap == 400_000
 
 
@@ -142,7 +142,7 @@ def test_batch_stops_when_the_shared_money_is_gone_but_not_when_one_person_is_do
 
 @pytest.mark.parametrize(
     "args",
-    [("--run-label", "../x"), ("--model", "review_grok=openai/gpt-6.2-sol"), ("--model", "small"), ("--city", "Nowhere")],
+    [("--run-label", "../x"), ("--model", "no/such-model"), ("--city", "Nowhere")],
 )
 def test_bad_arguments(cli, args):
     assert cli("research", "--slug", "terry-star", *args)[0] == 2

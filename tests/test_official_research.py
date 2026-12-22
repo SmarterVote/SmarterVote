@@ -241,7 +241,7 @@ def test_priority_puts_local_power_first():
 
 def test_estimate_uses_the_higher_of_live_and_catalog_price():
     record = real_directory().records["terry-star"]
-    model = official_models()["primary"]
+    model = official_models()["research"]
     base = estimate_batch([record], ["summary"])["expected_usd"]
     row = estimate_batch([record], ["summary"], prices=catalog_prices())["officials"][0]["expected_usd"]
     dearer = catalog_prices(**{model: {"prompt": "0.00001", "completion": "0.00001"}})
@@ -265,14 +265,14 @@ def test_how_many_fit():
 
 
 def test_reviewers_do_not_change_with_the_research_model():
-    default, strong = official_models(), official_models("premium", {"small": "openai/gpt-6.2-sol"})
-    assert strong["small"] == "openai/gpt-6.2-sol" and strong["primary"] != default["primary"]
+    default, strong = official_models(), official_models("premium")
+    assert strong["research"] != default["research"]
+    assert official_models(research="openai/gpt-6.2-sol")["research"] == "openai/gpt-6.2-sol"
     assert {k: v for k, v in strong.items() if k.startswith("review")} == {
         k: v for k, v in default.items() if k.startswith("review")
     }
-    for overrides in ({"review_claude": "openai/gpt-6.2-sol"}, {"small": "no/such-model"}):
-        with pytest.raises(ValueError):
-            official_models(overrides=overrides)
+    with pytest.raises(ValueError):
+        official_models(research="no/such-model")
 
 
 def test_queue_options_need_a_real_cap():

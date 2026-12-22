@@ -299,7 +299,7 @@ class _Run:
                 prompt=summary_prompt(self.record, self.subject(), feedback, prior),
                 tool=SAVE_SUMMARY_TOOL,
                 handler=save_summary,
-                model=self.models["primary"],
+                model=self.models["research"],
                 limit=self.effort.summary_iterations,
             )
             if not saved:
@@ -382,7 +382,7 @@ class _Run:
                 prompt=actions_prompt(self.record, self.subject(), feedback, excerpts(self.minutes)),
                 tool=SAVE_ACTIONS_TOOL,
                 handler=save_actions,
-                model=self.models["primary"],
+                model=self.models["research"],
                 limit=self.effort.action_iterations,
             )
             if "actions" not in saved:
@@ -440,7 +440,7 @@ class _Run:
                     ),
                     tool=ISSUE_TOOLS[0],
                     handler=save,
-                    model=self.models["small"],
+                    model=self.models["research"],
                     limit=self.effort.issue_iterations,
                 )
             except PermanentProviderError as exc:

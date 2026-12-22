@@ -138,7 +138,7 @@ async def test_end_to_end(world, slug):
     assert document.actions and document.summary_sources
     assert w.store.load_checkpoint(slug) is None
     steps = draft["agent_metrics"]["steps"]
-    assert steps["summary"]["models"] == [official_models()["primary"]]
+    assert steps["summary"]["models"] == [official_models()["research"]]
     assert len(steps["review"]["models"]) == len(REVIEW_PROVIDERS)
     assert steps["review"]["cost_usd"] > 0 and steps["review"]["prompt_tokens"] > 0
     assert draft["agent_metrics"]["cost_usd"] == pytest.approx(result.spent_usd)
@@ -236,7 +236,7 @@ async def test_a_crash_between_units_loses_nothing(world):
 async def test_a_checkpoint_from_other_models_is_not_continued(world):
     w = world("terry-star")
     await w.run(cap=0.02)
-    strong = official_models(overrides={"small": "openai/gpt-6.2-sol"})
+    strong = official_models(research="openai/gpt-6.2-sol")
     done = await w.run(batch="b2", models=strong)
     assert done.draft["pipeline_state"]["models"] == strong
     assert done.draft["agent_metrics"]["steps"]["issues"]["models"] == ["openai/gpt-6.2-sol"]

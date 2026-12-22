@@ -598,9 +598,8 @@ counts as a source only if it names the person, the office and the place.
 `review` alone scores an existing document, also one written by hand, and does
 not change its research.
 
-**Comparing models.** `--model-profile`, or `--model primary=ID` and
-`--model small=ID`, change the research models. Reviewers and their prompt stay
-the same, so scores compare. Keep runs apart with `--run-label NAME`
+**Comparing models.** `--model-profile`, or `--model ID`, changes the
+research model. Reviewers and their prompt stay the same, so scores compare. Keep runs apart with `--run-label NAME`
 (`runs/NAME/drafts/`). `agent_metrics.steps` in each draft holds cost, tokens
 and models per step.
 

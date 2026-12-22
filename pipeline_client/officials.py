@@ -28,7 +28,6 @@ from shared.model_catalog import MODEL_PROFILES
 from shared.official_directory import LEVELS, OfficialRecord, OfficialsDirectory, Selection, by_priority
 from shared.official_estimate import (
     LOCAL_CAP_USD,
-    RESEARCH_ROLES,
     STATE_CAP_USD,
     default_cap_usd,
     estimate_batch,
@@ -128,13 +127,7 @@ def _parser() -> argparse.ArgumentParser:
     what.add_argument("--races", type=Path, help="folder of published race JSON; research on the same person is reused")
     what.add_argument("--skip-reusable", action="store_true", help="with --races: leave out people it already covers")
     what.add_argument("--model-profile", choices=sorted(MODEL_PROFILES), default="default", help="research models only")
-    what.add_argument(
-        "--model",
-        action="append",
-        default=[],
-        metavar="ROLE=MODEL",
-        help=f"override one research role ({', '.join(RESEARCH_ROLES)}); reviewers never change",
-    )
+    what.add_argument("--model", metavar="ID", help="research with this catalog model; reviewers never change")
     what.add_argument("--run-label", help="keep this run's drafts apart, in runs/<label>, to compare models")
     money = _money_arguments(research)
     money.add_argument(
@@ -297,16 +290,6 @@ def _store(args: argparse.Namespace) -> LocalResearchStore:
     return LocalResearchStore(root)
 
 
-def _model_overrides(values: Sequence[str]) -> Dict[str, str]:
-    overrides = {}
-    for value in values:
-        role, _, model = value.partition("=")
-        if not model:
-            raise ValueError(f"--model {value!r}: use ROLE=MODEL")
-        overrides[role] = model
-    return overrides
-
-
 def _start_spending(args: argparse.Namespace, keys: Sequence[str]) -> Tuple[SpendLedger, str]:
     from dotenv import load_dotenv
 
@@ -423,7 +406,7 @@ def _research(args: argparse.Namespace) -> int:
     for cap in (args.max_usd, args.max_usd_per_official):
         if cap is not None:
             cap_micros(cap)
-    models = official_models(args.model_profile, _model_overrides(args.model))
+    models = official_models(args.model_profile, args.model)
     prices = _prices(args, models_used(records, steps, models))
     plan = estimate_batch(
         records,
