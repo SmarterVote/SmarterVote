@@ -219,10 +219,10 @@ async def test_a_crash_between_units_loses_nothing(world):
 async def test_a_checkpoint_from_other_models_is_not_continued(world):
     w = world("terry-star")
     await w.run(cap=0.02)
-    strong = official_models(overrides={"small": "openai/gpt-6-sol"})
+    strong = official_models(overrides={"small": "openai/gpt-6.2-sol"})
     done = await w.run(batch="b2", models=strong)
     assert done.draft["pipeline_state"]["models"] == strong
-    assert done.draft["agent_metrics"]["steps"]["issues"]["models"] == ["openai/gpt-6-sol"]
+    assert done.draft["agent_metrics"]["steps"]["issues"]["models"] == ["openai/gpt-6.2-sol"]
 
 
 @pytest.mark.asyncio

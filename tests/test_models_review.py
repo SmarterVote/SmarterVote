@@ -457,6 +457,7 @@ def test_review_change_manifest_reports_changed_paths_without_reducing_packet():
 async def test_run_reviews_sends_identical_complete_packet_to_all_default_providers(monkeypatch):
     from pipeline_client.agent.review import run_reviews
     from shared.models import Candidate
+    from shared.pipeline_config import REVIEW_PROVIDERS
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "test")
     profile = _valid_review_profile()
@@ -472,7 +473,7 @@ async def test_run_reviews_sends_identical_complete_packet_to_all_default_provid
     ):
         await run_reviews("test-race-2026", profile, change_manifest="Changed: title")
 
-    assert {provider for provider, _, _ in received} == {"claude", "gemini", "grok"}
+    assert {provider for provider, _, _ in received} == set(REVIEW_PROVIDERS)
     assert len({payload for _, payload, _ in received}) == 1
     packet = json.loads(received[0][1])
     assert packet["candidates"][0]["name"] == profile["candidates"][0]["name"]
@@ -484,6 +485,7 @@ async def test_run_reviews_sends_identical_complete_packet_to_all_default_provid
 @pytest.mark.asyncio
 async def test_run_reviews_passes_correction_goal_to_each_reviewer(monkeypatch):
     from pipeline_client.agent.review import run_reviews
+    from shared.pipeline_config import REVIEW_PROVIDERS
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "test")
     received_goals = []
@@ -498,7 +500,7 @@ async def test_run_reviews_passes_correction_goal_to_each_reviewer(monkeypatch):
     ):
         await run_reviews("test-race-2026", _valid_review_profile(), goal="Verify the certified roster.")
 
-    assert received_goals == ["Verify the certified roster."] * 3
+    assert received_goals == ["Verify the certified roster."] * len(REVIEW_PROVIDERS)
 
 
 @pytest.mark.asyncio

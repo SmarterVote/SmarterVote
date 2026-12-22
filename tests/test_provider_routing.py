@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from pipeline_client.agent.llm import _call_openrouter
-from shared.model_catalog import MODEL_CATALOG, MODEL_PROVIDER_PREFERENCES, provider_routing_for
+from shared.model_catalog import DEFAULT_RESEARCH_MODEL, MODEL_CATALOG, MODEL_PROVIDER_PREFERENCES, provider_routing_for
 
 
 def _client():
@@ -26,7 +26,7 @@ def test_every_preference_is_for_a_catalogued_model_and_keeps_fallbacks():
 
 
 def test_routing_resolves_through_legacy_aliases():
-    assert provider_routing_for("deepseek-v4.1-flash") == provider_routing_for("deepseek/deepseek-v4.1-flash")
+    assert provider_routing_for("deepseek-v4.1-flash") == provider_routing_for(DEFAULT_RESEARCH_MODEL)
 
 
 def test_models_without_a_preference_get_no_routing():
@@ -38,9 +38,9 @@ def test_models_without_a_preference_get_no_routing():
 async def test_preference_is_sent_as_openrouter_provider_object():
     client = _client()
     with patch("pipeline_client.agent.llm._get_openrouter_client", return_value=client):
-        await _call_openrouter([{"role": "user", "content": "hi"}], model="deepseek/deepseek-v4.1-flash")
+        await _call_openrouter([{"role": "user", "content": "hi"}], model=DEFAULT_RESEARCH_MODEL)
     kwargs = client.chat.completions.create.call_args.kwargs
-    expected_order = list(MODEL_PROVIDER_PREFERENCES["deepseek/deepseek-v4.1-flash"])
+    expected_order = list(MODEL_PROVIDER_PREFERENCES[DEFAULT_RESEARCH_MODEL])
     assert kwargs["extra_body"] == {"provider": {"order": expected_order, "allow_fallbacks": True}}
 
 

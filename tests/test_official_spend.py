@@ -19,7 +19,7 @@ from shared.spend_ledger import FileSpendLedger, FirestoreSpendLedger, LedgerCap
 from tests.official_fixtures import FakeModel, catalog_prices, reply
 
 MODEL = "openai/gpt-6-luna"
-STRONG = "openai/gpt-6.1-sol"
+STRONG = "openai/gpt-6.2-sol"
 
 
 def request(model=MODEL, max_tokens=1_000):

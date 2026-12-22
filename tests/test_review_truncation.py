@@ -9,6 +9,7 @@ import pytest
 
 from pipeline_client.agent import review as review_module
 from shared.model_catalog import DEFAULT_REVIEW_CLAUDE, MODEL_CATALOG
+from shared.pipeline_config import REVIEW_PROVIDERS
 from shared.run_health import RunFailureReason, record_step_failure
 
 VALID = json.dumps({"verdict": "approved", "score": 92, "summary": "Well sourced.", "flags": []})
@@ -116,6 +117,7 @@ def test_persistently_truncated_reviewer_is_recorded_as_step_failure(monkeypatch
     assert {r["model"] for r in model_reviews} == {
         review_module._review_model_for("gemini", cheap_mode=True),
         review_module._review_model_for("grok", cheap_mode=True),
+        review_module._review_model_for("minimax", cheap_mode=True),
     }
     failures = [f for f in race["pipeline_state"]["step_failures"] if f["step"] == "review"]
     assert len(failures) == 1
@@ -146,7 +148,7 @@ def test_two_failed_seats_with_same_reason_are_both_named(monkeypatch):
     assert "gemini reviewer failed: malformed JSON" in failures[0]["detail"]
 
 
-def test_valid_three_reviewer_panel_records_all_three(monkeypatch):
+def test_valid_reviewer_panel_records_every_seat(monkeypatch):
     _patch_packet(monkeypatch)
     seen_models = []
 
@@ -160,11 +162,11 @@ def test_valid_three_reviewer_panel_records_all_three(monkeypatch):
     reviews = asyncio.run(review_module.run_reviews("x-2026", race, cheap_mode=True))
 
     model_reviews = [r for r in reviews if not str(r.get("model", "")).startswith("automated")]
-    expected = {review_module._review_model_for(p, cheap_mode=True) for p in ("claude", "gemini", "grok")}
+    expected = {review_module._review_model_for(p, cheap_mode=True) for p in REVIEW_PROVIDERS}
     assert DEFAULT_REVIEW_CLAUDE in expected
     assert {r["model"] for r in model_reviews} == expected
-    assert len(model_reviews) == 3
-    assert len(seen_models) == 3  # no retries on valid replies
+    assert len(model_reviews) == len(REVIEW_PROVIDERS)
+    assert len(seen_models) == len(REVIEW_PROVIDERS)  # no retries on valid replies
     assert not [f for f in (race.get("pipeline_state") or {}).get("step_failures", []) if f["step"] == "review"]
 
 

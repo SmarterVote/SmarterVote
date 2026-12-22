@@ -8,7 +8,7 @@ import logging
 import re
 import unicodedata
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 from urllib.parse import unquote, urlparse
 
 import httpx
@@ -34,15 +34,11 @@ logger = logging.getLogger("pipeline")
 # table, a second source of truth that agent.py happened to override on every
 # call, so it could have drifted from the profiles indefinitely without any
 # test noticing.
-_REVIEW_ROLES = {
-    REVIEW_PROVIDERS[0]: "review_claude",
-    REVIEW_PROVIDERS[1]: "review_gemini",
-    REVIEW_PROVIDERS[2]: "review_grok",
-}
+_REVIEW_ROLES = {provider: f"review_{provider}" for provider in REVIEW_PROVIDERS}
 
 
 # A grade must rest on more than one model's opinion. The default and premium
-# profiles both seat three reviewers; a run that explicitly configures fewer
+# profiles both seat four reviewers; a run that explicitly configures fewer
 # reviewers uses that count instead (see ``review_quorum``).
 REVIEW_QUORUM = 2
 
@@ -328,7 +324,7 @@ async def _run_single_review(
     failure_sink: Optional[List[Dict[str, Any]]] = None,
     prompts: Optional[tuple[str, str]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Run a single review agent role (claude, gemini, or grok).
+    """Run a single review agent role (see REVIEW_PROVIDERS).
 
     ``prompts`` is a (system, user) pair that replaces the race review prompts;
     the officials pipeline uses it to review one sitting official.
@@ -1155,9 +1151,7 @@ async def run_reviews(
     *,
     on_log: Optional[Callable] = None,
     cheap_mode: bool = True,
-    claude_model: Optional[str] = None,
-    gemini_model: Optional[str] = None,
-    grok_model: Optional[str] = None,
+    review_models: Optional[Mapping[str, Optional[str]]] = None,
     review_providers: Optional[List[str]] = None,
     change_manifest: str = "Initial review. No previous revision is available.",
     semantic_packet: Optional[Dict[str, Any]] = None,
@@ -1200,7 +1194,7 @@ async def run_reviews(
         metrics_sink["packet_revisions"] = int(metrics_sink.get("packet_revisions", 0)) + 1
         metrics_sink["packet_chars"] = len(profile_json)
         metrics_sink["packet_estimated_tokens"] = max(1, len(profile_json) // 4)
-    model_overrides = {"claude": claude_model, "gemini": gemini_model, "grok": grok_model}
+    model_overrides = review_models or {}
     identity_context = race_identity_context(race_json)
 
     tasks = []

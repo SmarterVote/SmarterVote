@@ -265,12 +265,12 @@ def test_how_many_fit():
 
 
 def test_reviewers_do_not_change_with_the_research_model():
-    default, strong = official_models(), official_models("premium", {"small": "openai/gpt-6-sol"})
-    assert strong["small"] == "openai/gpt-6-sol" and strong["primary"] != default["primary"]
+    default, strong = official_models(), official_models("premium", {"small": "openai/gpt-6.2-sol"})
+    assert strong["small"] == "openai/gpt-6.2-sol" and strong["primary"] != default["primary"]
     assert {k: v for k, v in strong.items() if k.startswith("review")} == {
         k: v for k, v in default.items() if k.startswith("review")
     }
-    for overrides in ({"review_claude": "openai/gpt-6-sol"}, {"small": "no/such-model"}):
+    for overrides in ({"review_claude": "openai/gpt-6.2-sol"}, {"small": "no/such-model"}):
         with pytest.raises(ValueError):
             official_models(overrides=overrides)
 

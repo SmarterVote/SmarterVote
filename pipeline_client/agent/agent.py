@@ -26,7 +26,7 @@ import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from shared.election_results import post_election_frozen_steps
 from shared.neutrality import find_loaded_language, iter_site_voice_text
@@ -831,9 +831,7 @@ async def run_agent(
     max_iterations: int = 20,
     existing_data: Optional[Dict[str, Any]] = None,
     research_model: Optional[str] = None,
-    claude_model: Optional[str] = None,
-    gemini_model: Optional[str] = None,
-    grok_model: Optional[str] = None,
+    review_models: Optional[Mapping[str, Optional[str]]] = None,
     model_profile: Optional[str] = None,
     model_overrides: Optional[Dict[str, str]] = None,
     review_providers: Optional[List[str]] = None,
@@ -871,7 +869,7 @@ async def run_agent(
         Pass an empty dict to force a fresh research run.
     research_model : str, optional
         Override the OpenRouter model for research phases.
-    claude_model / gemini_model / grok_model : str, optional
+    review_models : mapping of review provider to model, optional
         Override individual OpenRouter review role models.
     enabled_steps : list[str], optional
         Step names to run (from PipelineStep enum). None = all steps.
@@ -897,18 +895,14 @@ async def run_agent(
         {"model_profile": model_profile, "model_overrides": model_overrides or {}},
         cheap_mode=cheap_mode,
         research_model=research_model,
-        claude_model=claude_model,
-        gemini_model=gemini_model,
-        grok_model=grok_model,
+        review_models=review_models,
     )
     model = option_models["primary"]
     small_model = option_models["small"]
     roster_model = option_models.get("roster") or model
     image_vision_model = option_models["image_vision"]
     profile = option_models["profile"]
-    claude_model = option_models["review_claude"]
-    gemini_model = option_models["review_gemini"]
-    grok_model = option_models["review_grok"]
+    review_models = {provider: option_models[f"review_{provider}"] for provider in REVIEW_PROVIDERS}
     enabled_review_providers = (
         [provider for provider in review_providers if provider in REVIEW_PROVIDERS]
         if review_providers is not None
@@ -1074,12 +1068,7 @@ async def run_agent(
     # Record the models actually used.
     generators = list(dict.fromkeys([model, small_model]))  # preserves order, drops duplicates
     if should_review:
-        reviewer_models = {
-            "claude": claude_model,
-            "gemini": gemini_model,
-            "grok": grok_model,
-        }
-        generators.extend(reviewer_models[provider] for provider in enabled_review_providers)
+        generators.extend(review_models[provider] for provider in enabled_review_providers)
         generators = list(dict.fromkeys(generators))
     race_json["generator"] = generators
 
@@ -1169,9 +1158,7 @@ async def run_agent(
                 race_json,
                 on_log=on_log,
                 cheap_mode=cheap_mode,
-                claude_model=claude_model,
-                gemini_model=gemini_model,
-                grok_model=grok_model,
+                review_models=review_models,
                 review_providers=enabled_review_providers,
                 change_manifest=build_review_change_manifest(None, reviewed_packet),
                 semantic_packet=reviewed_packet,
@@ -1273,9 +1260,7 @@ async def run_agent(
                         race_json,
                         on_log=on_log,
                         cheap_mode=cheap_mode,
-                        claude_model=claude_model,
-                        gemini_model=gemini_model,
-                        grok_model=grok_model,
+                        review_models=review_models,
                         review_providers=enabled_review_providers,
                         change_manifest=build_review_change_manifest(reviewed_packet, updated_packet),
                         semantic_packet=updated_packet,

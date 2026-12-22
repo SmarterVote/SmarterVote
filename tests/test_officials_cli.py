@@ -70,11 +70,11 @@ def test_dry_run_is_the_default_and_leaves_nothing_behind(cli, monkeypatch):
 
 
 def test_dry_run_names_changed_prices_and_survives_without_them(cli, monkeypatch):
-    model = "deepseek/deepseek-v4.1-flash"
+    model = "deepseek/deepseek-v4.1-flash-1214"
     monkeypatch.setattr(
         live_prices, "_download", lambda: price_list(**{model: {"prompt": "0.000009", "completion": "0.000009"}})
     )
-    assert "price changed: deepseek/deepseek-v4.1-flash" in cli(*CITY)[1]
+    assert "price changed: deepseek/deepseek-v4.1-flash-1214" in cli(*CITY)[1]
 
     def down():
         raise httpx.ConnectError("down")
@@ -116,11 +116,11 @@ def test_execute_runs_with_the_guard_label_and_models(cli):
     with patch.object(engine, "research_official", fake):
         code, _ = cli(
             "research", "--slug", "terry-star", "--execute", "--max-usd", 1, "--output", cli.tmp / "out",
-            "--model-profile", "premium", "--model", "small=openai/gpt-6-sol", "--run-label", "strong",
+            "--model-profile", "premium", "--model", "small=mistralai/mistral-5-flash", "--run-label", "strong",
         )  # fmt: skip
     assert code == 0
     assert seen["store"].root == cli.tmp / "out" / "runs" / "strong"
-    assert seen["models"]["small"] == "openai/gpt-6-sol"
+    assert seen["models"]["small"] == "mistralai/mistral-5-flash"
     assert seen["guard"].batch_cap == 1_000_000 and seen["guard"].official_cap == 400_000
 
 
@@ -141,7 +141,7 @@ def test_batch_stops_when_the_shared_money_is_gone_but_not_when_one_person_is_do
 
 
 @pytest.mark.parametrize(
-    "args", [("--run-label", "../x"), ("--model", "review_grok=openai/gpt-6-sol"), ("--model", "small"), ("--city", "Nowhere")]
+    "args", [("--run-label", "../x"), ("--model", "review_grok=openai/gpt-6.2-sol"), ("--model", "small"), ("--city", "Nowhere")]
 )
 def test_bad_arguments(cli, args):
     assert cli("research", "--slug", "terry-star", *args)[0] == 2

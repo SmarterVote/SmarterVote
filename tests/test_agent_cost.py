@@ -47,8 +47,8 @@ def test_estimate_cost_uses_catalog_pricing_for_known_model():
     # change (see scripts/check_model_catalog.py).
     from shared.model_catalog import MODEL_CATALOG
 
-    spec = MODEL_CATALOG["openai/gpt-5.6-luna"]
-    cost = estimate_cost("openai/gpt-5.6-luna", 1000, 1000)
+    spec = MODEL_CATALOG["openai/gpt-6-luna"]
+    cost = estimate_cost("openai/gpt-6-luna", 1000, 1000)
     assert cost == pytest.approx(1000 / 1_000_000 * spec.input_per_m + 1000 / 1_000_000 * spec.output_per_m)
 
 
@@ -56,7 +56,7 @@ def test_estimate_cost_resolves_legacy_model_alias():
     # A legacy ID prices as the model it now resolves to, because that is the
     # model the call will actually run on.
     aliased = estimate_cost("gpt-5.6-luna", 2000, 500)
-    canonical = estimate_cost("openai/gpt-5.6-luna", 2000, 500)
+    canonical = estimate_cost("openai/gpt-6-luna", 2000, 500)
     assert aliased == pytest.approx(canonical)
 
 
