@@ -354,7 +354,9 @@ class _Run:
                     problem = "cite at least one page you searched up or fetched"
                 if problem:
                     return f"ERROR: actions[{index}]: {problem}."
-                actions.append({**action, "sources": sources})
+                # A tag outside the office's scope contradicts issues_not_applicable, so reviewers call it an error.
+                issue = action.get("issue") if action.get("issue") in self.issues else None
+                actions.append({**action, "issue": issue, "sources": sources})
             saved["actions"] = actions
             return "Saved."
 
