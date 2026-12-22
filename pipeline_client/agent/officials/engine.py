@@ -419,7 +419,7 @@ class _Run:
             try:
                 trace = await self._loop(
                     name=f"issue-{self.record.slug}-{issue}",
-                    prompt=issue_prompt(self.record, self.subject(), issue, feedback, prior),
+                    prompt=issue_prompt(self.record, self.subject(), issue, feedback, prior, self.draft.get("actions") or ()),
                     tool=ISSUE_TOOLS[0],
                     handler=save,
                     model=self.models["small"],

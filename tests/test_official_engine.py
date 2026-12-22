@@ -143,6 +143,21 @@ async def test_end_to_end(world, slug):
 
 
 @pytest.mark.asyncio
+async def test_issues_see_the_recorded_actions_and_out_of_scope_tags_are_dropped(world):
+    w = world("kim-board")
+    in_scope, *_ = issues_in_scope(w.record.office, w.record.branch)
+    source = [{"url": w.good, "type": "news", "title": "News"}]
+    w.actions = [
+        {"title": "Voted no on the budget", "description": "It passed 5-2.", "date": None, "issue": tag, "sources": source}
+        for tag in (in_scope.value, "Foreign Policy")
+    ]
+    draft = (await w.run()).draft
+    assert [action["issue"] for action in draft["actions"]] == [in_scope.value, None]
+    prompts = [r["messages"][1]["content"] for r in w.model.requests if "set_issue_stance" in tools_of(r)]
+    assert prompts and all("Voted no on the budget" in prompt and w.good in prompt for prompt in prompts)
+
+
+@pytest.mark.asyncio
 async def test_a_judge_is_never_asked_about_issues(world):
     w = world("pat-bench")
     await w.run()
