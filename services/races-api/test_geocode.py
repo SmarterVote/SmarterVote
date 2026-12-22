@@ -1,5 +1,7 @@
 """Tests for the public Census geocoding proxy used by My Ballot."""
 
+import json
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -35,6 +37,18 @@ CENSUS_MATCH = {
         ]
     }
 }
+
+
+NO_LOCAL_AREAS = {
+    "county": None,
+    "place": None,
+    "school_districts": [],
+    "state_senate_district": None,
+    "state_house_district": None,
+}
+
+# A real response for Fayetteville, Arkansas, city hall (layers=all).
+CITY_HALL = json.loads((Path(__file__).parent / "test_fixtures" / "census_city_hall.json").read_text(encoding="utf-8"))
 
 
 class _FakeAsyncClient:
@@ -95,15 +109,56 @@ def test_returns_state_and_raw_district_fields_only(client):
             "BASENAME": "10",
             "NAME": "Congressional District 10",
         },
+        **NO_LOCAL_AREAS,
     }
     assert resp.headers["Cache-Control"] == "no-store"
     assert "X-RateLimit-Limit" in resp.headers
     url, params = _FakeAsyncClient.calls[0]
     assert url == geocode.CENSUS_GEOGRAPHIES_URL
     assert params["format"] == "json"
+    assert params["layers"] == "all"
     assert "callback" not in params
     assert params["address"] == "123 Main St, Austin, TX"
     assert _FakeAsyncClient.init_kwargs["timeout"] == geocode.CENSUS_TIMEOUT_SECONDS
+
+
+def test_names_the_local_areas_of_a_real_address(client):
+    _FakeAsyncClient.response = _upstream(payload=CITY_HALL)
+    resp = client.post("/geocode/census", json={"address": "113 W Mountain St, Fayetteville, AR 72701"})
+    body = resp.json()
+    assert body.pop("state") == "Arkansas"
+    assert body.pop("congressional_district")["CD120"] == "03"
+    assert body == {
+        "county": {"geoid": "05143", "name": "Washington County", "basename": "Washington"},
+        "place": {"geoid": "0523290", "name": "Fayetteville city", "basename": "Fayetteville"},
+        "school_districts": [
+            {
+                "geoid": "0506120",
+                "name": "Fayetteville School District",
+                "basename": "Fayetteville School District",
+            }
+        ],
+        "state_senate_district": {"geoid": "05030", "name": "State Senate District 30", "basename": "30"},
+        "state_house_district": {"geoid": "05021", "name": "State House District 21", "basename": "21"},
+    }
+    # Nothing finer than a district: no block, tract, ZIP code or coordinates.
+    for private in ("MOUNTAIN", "Block", "Tract", "72701", "coordinates"):
+        assert private not in resp.text
+
+
+def test_separate_elementary_and_secondary_districts(client):
+    payload = json.loads(json.dumps(CENSUS_MATCH))
+    payload["result"]["addressMatches"][0]["geographies"].update(
+        {
+            "Elementary School Districts": [{"NAME": "Oak Elementary School District", "GEOID": "1"}],
+            "Secondary School Districts": [{"NAME": "Oak High School District", "GEOID": "2"}, "odd"],
+            "Counties": "odd",
+        }
+    )
+    _FakeAsyncClient.response = _upstream(payload=payload)
+    body = client.post("/geocode/census", json={"address": "123 Main St"}).json()
+    assert [d["geoid"] for d in body["school_districts"]] == ["1", "2"]
+    assert body["county"] is None
 
 
 def test_newer_congress_field_and_at_large_pass_through(client):

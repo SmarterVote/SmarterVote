@@ -111,7 +111,7 @@ try {
             Invoke-Python -m pip install -c requirements-constraints.txt -r pipeline_client/backend/requirements.txt
             Invoke-Python -m pip install -c requirements-constraints.txt -r services/races-api/requirements.txt
             Invoke-Python -m pip install -c requirements-constraints.txt -r requirements-mcp.txt
-            Invoke-Python -m pip install -c requirements-constraints.txt pytest pytest-asyncio pytest-cov httpx
+            Invoke-Python -m pip install -c requirements-constraints.txt pytest pytest-asyncio pytest-cov pytest-xdist httpx
             Invoke-Python -m pip install pip-audit==2.10.0
             Invoke-Python -m pip install black==23.11.0 isort==5.12.0 mypy==1.15.0
         }
@@ -156,6 +156,8 @@ try {
     Invoke-Step "Dependency audit" {
         Invoke-Python -m pip_audit -r pipeline_client/backend/requirements.txt
         Invoke-Python -m pip_audit -r services/races-api/requirements.txt
+        Invoke-Python -m pip_audit -r requirements.txt
+        Invoke-Python -m pip_audit -r requirements-mcp.txt
         Push-Location "web"
         try {
             npm audit --omit=dev --audit-level=high
@@ -178,24 +180,16 @@ try {
     Invoke-Step "Pipeline tests" {
         $env:PYTHONPATH = "."
         # Keep --cov-fail-under equal to the value in .github/workflows/ci.yaml.
-        # The floor is ratcheted upward over time, and a lower one here makes this
-        # script pass a branch that CI then rejects — which is the one thing a
-        # local mirror of CI must never do.
-        Invoke-Python -m pytest tests -v --ignore=tests/test_races_api_admin.py --cov=pipeline_client --cov=shared --cov=smartervote_mcp --cov-report=term-missing --cov-report=json:coverage.json --cov-fail-under=70
+        Invoke-Python -m pytest tests -v -n auto --ignore=tests/test_races_api_admin.py --cov=pipeline_client --cov=shared --cov=smartervote_mcp --cov-report=term-missing --cov-report=json:coverage.json --cov-fail-under=70
         Invoke-Python scripts/check_coverage_thresholds.py coverage.json
     }
 
-    Invoke-Step "Frontend/backend type sync" {
-        $env:PYTHONPATH = "."
-        Invoke-Python scripts/check_type_sync.py
-    }
-
     Invoke-Step "Python formatting" {
-        Invoke-Python -m black --check shared smartervote_mcp services/races-api tests pipeline_client scripts
-        Invoke-Python -m isort --check-only shared smartervote_mcp services/races-api tests pipeline_client scripts
+        Invoke-Python -m black --check shared smartervote_mcp services/races-api tests pipeline_client officials_discovery scripts
+        Invoke-Python -m isort --check-only shared smartervote_mcp services/races-api tests pipeline_client officials_discovery scripts
     }
 
-    Invoke-Step "Generated type and model catalog sync" {
+    Invoke-Step "Type sync, model catalog sync and mypy" {
         $env:PYTHONPATH = "."
         Invoke-Python scripts/check_type_sync.py
         Invoke-Python scripts/generate_model_catalog_ts.py --check
@@ -233,7 +227,7 @@ try {
         }
     }
 
-    Invoke-Step "Web build" {
+    Invoke-Step "Web build (crawl internal links)" {
         Push-Location "web"
         try {
             if (-not (Test-Path "static/summaries.json")) {
@@ -243,8 +237,7 @@ try {
             if (-not (Test-Path "static/chamber_forecasts.json")) {
                 Set-Content -Encoding UTF8 "static/chamber_forecasts.json" '{"schema_version":"chamber_forecasts.v2","house":"","senate":"","governors":"","chambers":{"house":{"projected_seats":{"Democratic":0,"Republican":0},"tossup_count":0,"competitive_race_count":0},"senate":{"projected_seats":{"Democratic":0,"Republican":0},"tossup_count":0,"competitive_race_count":0},"governors":{"projected_seats":{"Democratic":0,"Republican":0},"tossup_count":0,"competitive_race_count":0}}}'
             }
-            $env:FAST_BUILD = "true"
-            npm run build
+            npm run build:crawl
         }
         finally {
             Pop-Location
@@ -287,6 +280,13 @@ try {
 
     Invoke-Step "Build release containers" {
         docker build --pull -f services/races-api/Dockerfile -t smartervote/races-api:local-ci .
+        if ($LASTEXITCODE -ne 0) {
+            throw "Races API container build failed"
+        }
+        docker run --rm smartervote/races-api:local-ci python -c "import main"
+        if ($LASTEXITCODE -ne 0) {
+            throw "Races API container smoke test failed"
+        }
         docker build --pull -f pipeline_client/Dockerfile.worker -t smartervote/pipeline-worker:local-ci .
     }
 

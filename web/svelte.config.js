@@ -26,7 +26,7 @@ const appTemplate = readFileSync(
   "utf8",
 );
 const templateScriptHashes = [
-  ...appTemplate.matchAll(/<script>([\s\S]*?)<\/script>/g),
+  ...appTemplate.matchAll(/<script>([\s\S]*?)<\/script\s*>/gi),
 ].map(
   ([, body]) =>
     /** @type {`sha256-${string}`} */ (
@@ -46,6 +46,8 @@ const fixedPrerenderEntries = [
   "/",
   // Header search loads this prebuilt index instead of the 2 MB summaries.json.
   "/search-index.json",
+  // State and local officials, which header search fetches second.
+  "/search-index-local.json",
   "/about/",
   "/admin/",
   "/admin/pipeline/",
@@ -55,6 +57,7 @@ const fixedPrerenderEntries = [
   "/funding-and-editorial-independence/",
   "/methodology/",
   "/my-ballot/",
+  "/officials/",
   "/partners/",
   "/privacy/",
   "/results/",

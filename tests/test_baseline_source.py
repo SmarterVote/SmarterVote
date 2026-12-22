@@ -5,7 +5,7 @@ import pytest
 from pydantic import ValidationError
 
 from pipeline_client.backend.handlers.agent import AgentHandler
-from pipeline_client.backend.models import RunOptions
+from shared.pipeline_options import ResolvedPipelineRunOptions as RunOptions
 
 
 def test_pipeline_run_options_validate_baseline_source():

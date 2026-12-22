@@ -41,10 +41,6 @@ locals {
     service   = "race-processing"
   })
 
-  api_labels = merge(local.common_labels, {
-    component = "api"
-  })
-
   storage_labels = merge(local.common_labels, {
     component = "storage"
   })

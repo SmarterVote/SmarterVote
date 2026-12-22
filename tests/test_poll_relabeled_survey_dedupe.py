@@ -10,8 +10,8 @@ import copy
 
 import pytest
 
-from pipeline_client.agent.agent import _sanitize_polling
 from pipeline_client.agent.handlers import _make_editing_handlers
+from pipeline_client.agent.normalize import _sanitize_polling
 from pipeline_client.agent.polling_quality import (
     is_relabeled_same_survey,
     is_same_poll,

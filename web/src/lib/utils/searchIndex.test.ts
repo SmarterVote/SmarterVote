@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
+import type { Official } from "$lib/officials/types";
 import type { RaceSummary } from "$lib/types";
 import {
   buildSearchIndex,
+  officialSearchLabel,
+  officialSlug,
   parseSearchQuery,
   prepareSearchIndex,
   searchIndex,
@@ -131,5 +134,95 @@ describe("buildSearchIndex", () => {
     expect(entry.c).toBe("TX");
     expect(entry.o).toBe("S");
     expect(entry.p).toEqual([["A B", "Democratic"]]);
+  });
+});
+
+function official(
+  name: string,
+  office: Official["office"],
+  state: string | null,
+  district: number | null = null,
+  aliases: string[] = [],
+): Official {
+  return {
+    slug: name.toLowerCase().replace(/[^a-z]+/g, "-"),
+    name,
+    aliases,
+    party: "Independent",
+    office,
+    state,
+    district,
+    phone: "202-555-0100",
+  } as Official;
+}
+
+describe("officials in the search index", () => {
+  const officials = [
+    official("Pat President", "president", null),
+    official("Ann First", "us_house", "GA", 1),
+    official("Bea Fifth", "us_house", "GA", 5),
+    official("Gail Pennsylvania", "us_house", "PA", 5),
+    official("Bernard Sanders", "us_senate", "GA", null, ["Bernie Sanders"]),
+    official("Gus Governor", "governor", "GA"),
+    official("Wyatt Large", "us_house", "WY", 0),
+    official("Pilar Rico", "us_house", "PR", 0),
+  ];
+  const index = buildSearchIndex([], officials);
+  const names = (query: string) =>
+    searchIndex(prepareSearchIndex(index), query).officials.map((o) => o.n);
+
+  it("stores only what the header shows", () => {
+    expect(index.officials![2]).toEqual({
+      n: "Bea Fifth",
+      o: "H",
+      c: "GA-05",
+      p: "Independent",
+    });
+    expect(officialSlug(index.officials![2])).toBe("bea-fifth");
+    const [collision] = buildSearchIndex(
+      [],
+      [{ ...officials[2], slug: "bea-fifth-ga" }],
+    ).officials!;
+    expect(officialSlug(collision)).toBe("bea-fifth-ga");
+    expect(index.officials![4].w).toBe("bernie");
+    expect(index.officials!.map(officialSearchLabel)).toEqual([
+      "President of the United States",
+      "U.S. Representative, Georgia's 1st District",
+      "U.S. Representative, Georgia's 5th District",
+      "U.S. Representative, Pennsylvania's 5th District",
+      "U.S. Senator, Georgia",
+      "Governor of Georgia",
+      "U.S. Representative, Wyoming's At-Large District",
+      "Resident Commissioner, Puerto Rico",
+    ]);
+  });
+
+  it("finds the seat holder for a district, and nobody named like the state", () => {
+    expect(names("GA-5")).toEqual(["Bea Fifth"]);
+    expect(names("georgia 5th")).toEqual(["Bea Fifth"]);
+    expect(names("WY-AL")).toEqual(["Wyatt Large"]);
+  });
+
+  it("lists a state's statewide officials before its representatives", () => {
+    expect(names("Georgia")).toEqual([
+      "Bernard Sanders",
+      "Gus Governor",
+      "Ann First",
+      "Bea Fifth",
+    ]);
+    expect(names("georgia senator")).toEqual(["Bernard Sanders"]);
+    expect(names("Puerto Rico")).toContain("Pilar Rico");
+  });
+
+  it("matches names, aliases and national offices", () => {
+    expect(names("bernie")).toEqual(["Bernard Sanders"]);
+    expect(names("president")).toEqual(["Pat President"]);
+  });
+
+  it("works with an index that has no officials", () => {
+    const older = prepareSearchIndex(buildSearchIndex(catalog));
+    expect(buildSearchIndex(catalog)).not.toHaveProperty("officials");
+    expect(searchIndex(older, "Texas").officials).toEqual([]);
+    expect(searchIndex(older, "Texas").races).toHaveLength(5);
   });
 });

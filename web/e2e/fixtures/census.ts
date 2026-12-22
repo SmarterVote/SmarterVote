@@ -19,3 +19,32 @@ export const NO_RACES_CENSUS_RESPONSE = {
   state: "California",
   congressional_district: { CD120: "12", GEOID: "0612", BASENAME: "12" },
 };
+
+/** The whole answer for Fayetteville, Arkansas, city hall: every level. */
+export const FAYETTEVILLE_CENSUS_RESPONSE = {
+  state: "Arkansas",
+  congressional_district: { CD120: "03", GEOID: "0503", BASENAME: "3" },
+  county: { geoid: "05143", name: "Washington County", basename: "Washington" },
+  place: {
+    geoid: "0523290",
+    name: "Fayetteville city",
+    basename: "Fayetteville",
+  },
+  school_districts: [
+    {
+      geoid: "0506120",
+      name: "Fayetteville School District",
+      basename: "Fayetteville School District",
+    },
+  ],
+  state_senate_district: {
+    geoid: "05030",
+    name: "State Senate District 30",
+    basename: "30",
+  },
+  state_house_district: {
+    geoid: "05021",
+    name: "State House District 21",
+    basename: "21",
+  },
+};

@@ -41,9 +41,7 @@ services:
       - .env
     environment:
       PIPELINE_MODE: gcp
-      # Agent drafts already use GCS directly. The generic run-artifact backend
-      # must also be explicit or Settings defaults it to ephemeral container
-      # storage even though this worker has a cloud bucket configured.
+      # Drafts go to GCS whenever a bucket is set, but run artifacts only in this mode.
       STORAGE_MODE: gcp
       GOOGLE_APPLICATION_CREDENTIALS: /gcloud-config/application_default_credentials.json
       # Overridable via WORKER_CONCURRENCY in .env. Measured 2026-08-24: four

@@ -1,15 +1,12 @@
 <script lang="ts">
   import type { RaceResult, RaceSummary } from "$lib/types";
-  import { partyAbbr, partyRing } from "$lib/utils/party";
+  import CandidateAvatar from "$lib/components/CandidateAvatar.svelte";
+  import { nameWithParty, partyAbbr, partyRing } from "$lib/utils/party";
+  import { officeShortName } from "$lib/utils/office";
   import { raceShortLabel } from "$lib/utils/forecastPresentation";
   import { formatElectionDate } from "$lib/utils/electionDate";
   import { raceDisplayTitle } from "$lib/utils/raceTitle";
-  import {
-    candidateInitials,
-    neutralCandidateOrder,
-  } from "$lib/utils/candidates";
-  import { avatarSrc } from "$lib/utils/avatar";
-  import { headshotFallback } from "$lib/utils/racePageImage";
+  import { neutralCandidateOrder } from "$lib/utils/candidates";
   import {
     namesWinner,
     resultGroup,
@@ -31,18 +28,13 @@
     });
   }
 
-  /** Office badge text; one calm neutral style for every office. */
+  /** Unrecognised offices show their own text, truncated to fit the badge. */
   function getOfficeBadge(office: string | null | undefined): string {
     if (!office) return "Race";
-    const o = office.toLowerCase();
-    if (o.includes("senate")) return "Senate";
-    if (o.includes("governor") || o.includes("gubernatorial"))
-      return "Governor";
-    if (o.includes("house") || o.includes("representative")) return "House";
-    if (o.includes("secretary")) return "Sec. of State";
-    if (o.includes("attorney")) return "Atty. General";
-    // Truncate long office names
-    return office.length > 22 ? office.slice(0, 22) + "…" : office;
+    return (
+      officeShortName(office) ??
+      (office.length > 22 ? office.slice(0, 22) + "…" : office)
+    );
   }
 
   $: badge = getOfficeBadge(race.office);
@@ -55,18 +47,12 @@
     if (!row || resultGroup(row.status) === "awaiting") return null;
     const label = resultStatusLabel(row.status);
     if (namesWinner(row.status) && row.winner_name) {
-      const party = row.winner_party ? ` (${partyAbbr(row.winner_party)})` : "";
-      return `${label}: ${row.winner_name}${party}`;
+      return `${label}: ${nameWithParty(row.winner_name, row.winner_party)}`;
     }
     return label;
   }
 
   $: resultText = resultLine(result);
-
-  let imageErrors: Set<string> = new Set();
-  function handleImageError(name: string) {
-    imageErrors = new Set([...imageErrors, name]);
-  }
 </script>
 
 <a
@@ -105,37 +91,12 @@
     <ul class="grid grid-cols-2 gap-3">
       {#each candidates as candidate}
         <li class="flex min-w-0 items-center gap-2">
-          <!-- Avatar -->
-          <div class="relative shrink-0">
-            {#if avatarSrc(candidate.image_url) && !imageErrors.has(candidate.name)}
-              <!-- headshotFallback also catches images that failed before
-                   hydration, so a broken headshot still shows initials. -->
-              <img
-                src={avatarSrc(candidate.image_url)}
-                alt=""
-                class="h-9 w-9 rounded-full object-cover ring-2 {partyRing(
-                  candidate.party,
-                )}"
-                loading="lazy"
-                decoding="async"
-                referrerpolicy="no-referrer"
-                width="36"
-                height="36"
-                use:headshotFallback={() => handleImageError(candidate.name)}
-              />
-            {:else}
-              <!-- Same initials placeholder as the compare and candidate pages. -->
-              <div
-                class="flex h-9 w-9 items-center justify-center rounded-full bg-surface-alt text-xs font-bold text-content-muted ring-2 {partyRing(
-                  candidate.party,
-                )}"
-                aria-hidden="true"
-              >
-                {candidateInitials(candidate.name ?? "") || "?"}
-              </div>
-            {/if}
-          </div>
-          <!-- Name + party -->
+          <CandidateAvatar
+            name={candidate.name ?? ""}
+            imageUrl={candidate.image_url}
+            size={36}
+            class="border-0! text-xs! ring-2 {partyRing(candidate.party)}"
+          />
           <div class="min-w-0">
             <p class="text-xs font-medium leading-4 text-content line-clamp-2">
               {candidate.name}

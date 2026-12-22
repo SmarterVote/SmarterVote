@@ -1,23 +1,7 @@
 """Deterministic neutrality lint for text written in the site's own voice.
 
-Model reviewers miss loaded framing more often than factual errors, because a
-phrase like "far-right Republican" reads as description rather than opinion.
-Audit 4 found it on the live site in a voting summary and race overview
-(IL-15), a forecast ("fringe standing", CO-Sen) and a race description
-("radically reshaped", TN-05). Party-aligned labels ("Trump-aligned record",
-"a Democratic-aligned group") recurred in forecasts and summaries in October.
-
-The lint only looks at the site's own voice. Text inside quotation marks, and
-words a candidate or outlet is reported as using ("what he calls radical
-policies", "described as far-left"), are attributed speech and are skipped.
-Party names that contain a flagged word (Socialist Workers, Party for
-Socialism and Liberation) are allowlisted.
-
-Calibrated against the 506 published races of 2026-10-01: a broad keyword scan
-(radical, extremist, far-left/right, socialist, fringe, controversial, ...)
-hit 212 text fields, nearly all candidates' own positions ("deporting
-dangerous criminals") or quoted language; this lint keeps the handful written
-in the site's voice.
+Quoted spans, words attributed to someone in the same clause, and allowlisted party names
+are skipped. Kept narrow: broad keyword lists mostly hit candidates' own quoted positions.
 """
 
 from __future__ import annotations
@@ -47,14 +31,9 @@ _LOADED_TERMS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("uncompromising", re.compile(r"\buncompromising\b", re.I)),
     ("firebrand", re.compile(r"\bfirebrands?\b", re.I)),
     ("MAGA extremist", re.compile(r"\bMAGA[- ]extremists?\b", re.I)),
-    # "Trump-aligned record", "a Trump-aligned conservative": a partisan label pinned
-    # on a candidate or campaign instead of the endorsement or vote behind it.
-    # Recurred in forecasts and summaries through October 2026 (CA-06, NY-03, TX-35,
-    # AL-02, TX-26, WY-AL). Pollsters, poll sponsors and other groups are never
-    # labelled this way either. Describing outside money is accurate and allowed
-    # ("the Republican-aligned Senate Leadership Fund", "Democratic-aligned PACs",
-    # "GOP-aligned outside spending"): the lookahead skips up to four capitalized
-    # name words and then a money noun.
+    # A partisan label on a candidate, campaign, pollster or group. Describing outside money is
+    # allowed ("Democratic-aligned PACs"): the lookahead skips up to four capitalized name words
+    # and then a money noun.
     (
         "party-aligned label",
         re.compile(

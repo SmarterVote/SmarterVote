@@ -110,19 +110,18 @@ def _lifecycle(row: Dict[str, Any]) -> tuple[str, str]:
 
 
 def _cost_by_race(db: Any) -> tuple[Dict[str, Dict[str, Any]], Dict[str, float]]:
-    """Join deduplicated run/metric records into workflow-aware spend totals."""
-    from routers.pipeline import _load_summary_firestore_records, _merge_run_metric
+    """Sum pipeline spend by race and by workflow."""
+    from routers.pipeline import recent_cost_records
 
     try:
-        metric_records, run_records, _, _ = _load_summary_firestore_records(db)
+        records = recent_cost_records(db)
     except Exception as exc:
         logger.warning("Research status could not load pipeline costs: %s", exc)
         return {}, {}
 
     by_race: Dict[str, Dict[str, Any]] = {}
     by_workflow: Dict[str, float] = {}
-    for run_id in set(run_records) | set(metric_records):
-        record = _merge_run_metric(run_records.get(run_id, {}), metric_records.get(run_id, {}))
+    for record in records:
         race_id = str(record.get("race_id") or "")
         if not race_id:
             continue

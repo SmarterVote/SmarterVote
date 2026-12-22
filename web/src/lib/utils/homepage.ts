@@ -5,7 +5,16 @@ import type {
   RaceSummary,
   Source,
 } from "$lib/types";
+import { classifyOffice, type OfficeKind } from "./office";
 import { toDirectoryRaceSummaries } from "./publicRaceSummaries";
+
+const NATIONAL_OFFICES = new Set<OfficeKind>([
+  "president",
+  "senate",
+  "house",
+  "governor",
+  "lieutenant_governor",
+]);
 
 // Editorial order for the homepage. Keep this list explicit so publishing or
 // refreshing another race does not unexpectedly change the featured section.
@@ -17,17 +26,11 @@ export const featuredHomepageRaceIds = [
   "ia-senate-2026",
 ] as const;
 
+/** Federal and governor races: the contests every state's directory covers. */
 export function nationalElectionRaces(races: RaceSummary[]): RaceSummary[] {
-  return races.filter((race) => {
-    const office = race.office?.toLocaleLowerCase() ?? "";
-    return (
-      office.includes("united states") ||
-      office.includes("u.s.") ||
-      office.includes("president") ||
-      office.includes("governor") ||
-      office.includes("gubernatorial")
-    );
-  });
+  return races.filter((race) =>
+    NATIONAL_OFFICES.has(classifyOffice(race.office)),
+  );
 }
 
 /** National races trimmed to the fields the directory and ballot pages use. */
@@ -80,14 +83,7 @@ function compactCandidate(candidate: Candidate): Candidate {
   } as Candidate;
 }
 
-/**
- * A featured homepage race reduced to what the homepage comparison
- * (InteractiveRaceCompare -> CandidateComparison / MobileCandidateComparison)
- * renders: identity and grade, the forecast fields behind the per-candidate
- * win probability, and each candidate's photo, summary, stances with source
- * links, background and finance/voting summaries. Reviews, polling, pipeline
- * state, run audits and source metadata stay out of the serialized page.
- */
+/** A featured race cut to what the homepage comparison renders, to keep the page small. */
 export function toFeaturedComparisonRace(race: Race): Race {
   const forecast = race.forecast;
   return {

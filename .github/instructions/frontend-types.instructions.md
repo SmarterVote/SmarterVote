@@ -31,5 +31,6 @@ After changes, run:
 
 ```bash
 cd web && npm run check   # TypeScript type errors
-PYTHONPATH=. python -m pytest tests/test_pipeline.py -v   # Python model validation
+PYTHONPATH=. python scripts/check_type_sync.py
+PYTHONPATH=. python -m pytest tests/test_check_type_sync.py -v
 ```

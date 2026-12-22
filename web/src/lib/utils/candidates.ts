@@ -29,10 +29,7 @@ export function candidateLastName(name: string): string {
   return tokens.at(-1) ?? name.trim();
 }
 
-/**
- * Short display label for tight spaces (poll bars, chips). Uses the last name,
- * falling back to the full name when two candidates in the list share it.
- */
+/** Last name, or the full name when two candidates share it. */
 export function shortCandidateName(
   name: string,
   allNames: readonly string[] = [],
@@ -55,16 +52,7 @@ type OrderableCandidate = Pick<Candidate, "name" | "party"> & {
   incumbent?: boolean | null;
 };
 
-/**
- * Display order for candidates, applied identically everywhere a field is
- * listed:
- *
- * 1. Democratic and Republican candidates first, then every other party and
- *    independents.
- * 2. Within each of those two groups, the incumbent first.
- * 3. Then alphabetical by last name (suffixes like "Jr." ignored), then by
- *    full name, so the order never depends on the order research found them.
- */
+/** Major parties first, then incumbents, then last name: the same order everywhere a field is listed. */
 export function compareCandidatesForDisplay(
   a: OrderableCandidate,
   b: OrderableCandidate,
@@ -90,10 +78,7 @@ export function neutralCandidateOrder<T extends OrderableCandidate>(
   return [...(candidates ?? [])].sort(compareCandidatesForDisplay);
 }
 
-/**
- * The roster with exact-duplicate names removed (first entry wins). A
- * duplicated candidate would otherwise render twice and collide on its slug.
- */
+/** The roster without exact-duplicate names, which would collide on their slug. */
 export function uniqueCandidatesByName<T extends Pick<Candidate, "name">>(
   candidates: readonly T[] | null | undefined,
 ): T[] {
@@ -106,10 +91,16 @@ export function uniqueCandidatesByName<T extends Pick<Candidate, "name">>(
   });
 }
 
-/**
- * One or two initials for an avatar placeholder: first and last name, skipping
- * suffixes ("Robert F. Kennedy Jr." -> "RK") and leading punctuation.
- */
+/** Everyone still running, once each, in display order. */
+export function activeCandidates<
+  T extends OrderableCandidate & { withdrawn?: boolean },
+>(candidates: readonly T[] | null | undefined): T[] {
+  return neutralCandidateOrder(
+    uniqueCandidatesByName(candidates).filter((c) => !c.withdrawn),
+  );
+}
+
+/** First and last initials, skipping suffixes: "Robert F. Kennedy Jr." -> "RK". */
 export function candidateInitials(name: string): string {
   const tokens = nameTokens(name)
     .map((token) => token.replace(/^[^\p{L}\p{N}]+/u, ""))
@@ -135,10 +126,7 @@ export function hasPublicPosition(
   return hasStance(stance) && !isNoPositionStance(stance?.stance);
 }
 
-/**
- * True when a candidate has no researched positions to show: no issues at
- * all, only empty stances, or only "no public position found" markers.
- */
+/** True when every stance is missing, empty, or a "no public position found" marker. */
 export function hasNoResearchedPositions(
   candidate: Pick<Candidate, "issues"> | null | undefined,
 ): boolean {

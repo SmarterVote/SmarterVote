@@ -157,11 +157,7 @@ resource "google_monitoring_alert_policy" "races_api_latency" {
 # alert further below for that runner instead.
 # ---------------------------------------------------------------------------
 
-# Alert: any failed task attempt on the pipeline Cloud Run Job in a 15-minute
-# window. Each execution is a single task with max_retries = 0
-# (infra/pipeline-job.tf), so one failure means one race run failed outright
-# with no automatic retry — worth alerting on immediately rather than waiting
-# for a sustained rate.
+# max_retries = 0 (infra/pipeline-job.tf), so one failed attempt is one failed race run.
 resource "google_monitoring_alert_policy" "pipeline_job_failures" {
   count        = var.alert_email != "" ? 1 : 0
   project      = var.project_id
@@ -198,19 +194,9 @@ resource "google_monitoring_alert_policy" "pipeline_job_failures" {
 # ---------------------------------------------------------------------------
 # Cloud Monitoring — Firestore `pipeline_queue` backlog depth
 #
-# No native GCP metric exposes "how many pipeline_queue docs are pending", so
-# this alert is backed by a log-based metric parsing a line races-api already
-# logs on every `GET /api/queue` call (services/races-api/routers/queue.py,
-# get_queue()):
-#
-#   logger.info("pipeline_queue_depth pending=%d running=%d", pending, running)
-#
-# VERIFIED: that line was added alongside this Terraform change specifically
-# to back this metric (it did not previously exist — no other pipeline_queue
-# backlog signal was found anywhere in pipeline_client/ or services/races-api/).
-# That endpoint is otherwise only hit when the admin dashboard happens to be
-# open, so the Cloud Scheduler job below polls it every 5 minutes purely to
-# keep this signal flowing regardless of dashboard usage.
+# The metric parses the exact `pipeline_queue_depth pending=N running=N` line that
+# get_queue() logs in services/races-api/routers/queue.py; changing it breaks the
+# alert. The scheduler job below keeps the line flowing when no dashboard is open.
 # ---------------------------------------------------------------------------
 
 resource "google_logging_metric" "pipeline_queue_pending_depth" {
@@ -237,24 +223,9 @@ resource "google_logging_metric" "pipeline_queue_pending_depth" {
   }
 }
 
-# Cloud Scheduler -> races-api GET /api/queue, solely to keep the log line
-# above flowing on a fixed cadence.
-#
-# Authenticates with a Google-signed OIDC ID token minted for a dedicated,
-# role-less service account. This used to send the full admin key as a plain
-# `X-Admin-Key` header, which anyone with cloudscheduler.jobs.get could read
-# off the job definition. races-api accepts this token ONLY on GET /api/queue
-# (services/races-api/auth.py verify_token_or_scheduler): it verifies the
-# Google signature, the audience below, email == SCHEDULER_INVOKER_EMAIL, and
-# email_verified. Every other admin route still requires Auth0/X-Admin-Key.
-#
-# races-api is publicly invokable (allUsers run.invoker), so Cloud Run passes
-# the Authorization header through untouched and the app does the checking.
-# The audience is the service's deterministic run.app URL, computed rather than
-# read from google_cloud_run_v2_service.races_api.uri because races-api needs
-# the same value as an env var (reading .uri there would be a self-reference).
-# The service account is created unconditionally (it holds no roles) so the
-# races-api env var never depends on alert_email.
+# Polls GET /api/queue, the only route that accepts this OIDC token
+# (services/races-api/auth.py verify_token_or_scheduler). The audience is computed
+# because races-api needs it as an env var, and reading its own .uri would be a cycle.
 locals {
   races_api_oidc_audience = "https://races-api-${var.environment}-${data.google_project.project.number}.${var.region}.run.app"
 }
@@ -292,10 +263,7 @@ resource "google_cloud_scheduler_job" "queue_backlog_check" {
   depends_on = [google_project_service.apis, google_cloud_run_v2_service.races_api]
 }
 
-# Alert: pipeline_queue backlog (pending items) stays elevated for 30 minutes.
-# The threshold of 15 is a starting estimate for "more queued than either
-# runner can reasonably be draining promptly" — revisit once real backlog
-# data exists.
+# The threshold of 15 is an estimate, not derived from measured backlogs.
 resource "google_monitoring_alert_policy" "queue_backlog_elevated" {
   count        = var.alert_email != "" ? 1 : 0
   project      = var.project_id
@@ -332,33 +300,9 @@ resource "google_monitoring_alert_policy" "queue_backlog_elevated" {
 # ---------------------------------------------------------------------------
 # Cloud Monitoring — stale local Docker worker (runner="local")
 #
-# The local worker (docker-compose.worker.yml) has no Terraform resource and
-# does not auto-update or auto-restart as part of this project's deploy path
-# (see CLAUDE.md's "Priority Model" section). This alert fires when it stops
-# proving it's alive at all — it does NOT prove the worker is running current
-# code, only that the process is up and polling. It is backed by a heartbeat
-# log line the worker itself writes directly to Cloud Logging
-# (pipeline_client/worker.py, `_emit_heartbeat()`/`_get_cloud_logger()`),
-# fired on a fixed interval independent of whether any race is in flight:
-#
-#   cloud_logger.log_struct({"event": "pipeline_worker_heartbeat", ...})
-#
-# VERIFIED: no heartbeat/run-progress signal for the local worker previously
-# existed anywhere in pipeline_client/ — the only prior "heartbeat" was
-# queue_processor.py's per-item Firestore *lease* renewal
-# (_start_lease_heartbeat), which only runs while a race is actively being
-# processed and says nothing when the worker is simply idle between races.
-# This is new, minimal instrumentation added alongside this alert.
-#
-# CAVEAT: this requires the workstation's ADC identity to hold
-# roles/logging.logWriter (or broader) on the project. That IAM grant is
-# intentionally NOT provisioned by this Terraform, because the local worker
-# runs under the developer's own `gcloud auth application-default login`
-# identity rather than a dedicated service account (see the setup comment in
-# docker-compose.worker.yml) — Terraform has no service account of its own to
-# grant that role to here. If the role is missing, `_get_cloud_logger()` logs
-# a local warning once and the heartbeat silently stops shipping, which then
-# looks identical to a genuinely dead worker.
+# Backed by the heartbeat pipeline_client/worker.py writes to Cloud Logging. It shows
+# the process is polling, not that it runs current code. The workstation's ADC identity
+# needs roles/logging.logWriter, not granted here; without it a live worker looks dead.
 # ---------------------------------------------------------------------------
 
 resource "google_logging_metric" "pipeline_worker_heartbeat" {
@@ -375,10 +319,7 @@ resource "google_logging_metric" "pipeline_worker_heartbeat" {
   }
 }
 
-# Alert: no local-worker heartbeat for 1 hour. Default heartbeat interval is
-# 5 minutes (WORKER_HEARTBEAT_SECONDS in pipeline_client/worker.py), so an
-# hour of silence means the container is stopped, crashed, or was never
-# started/rebuilt after a fix — not just a slow poll cycle.
+# The heartbeat interval defaults to 5 minutes (WORKER_HEARTBEAT_SECONDS).
 resource "google_monitoring_alert_policy" "local_worker_stale" {
   count        = var.alert_email != "" ? 1 : 0
   project      = var.project_id

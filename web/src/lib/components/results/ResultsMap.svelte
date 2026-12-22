@@ -1,6 +1,6 @@
 <script lang="ts" context="module">
   import type { PublicRaceResult } from "$lib/types";
-  import { partyAbbr, partyKey } from "$lib/utils/party";
+  import { nameWithParty, partyKey } from "$lib/utils/party";
   import {
     formatPctReporting,
     resultGroup,
@@ -32,10 +32,6 @@
     return key === "dem" ? "D" : key === "rep" ? "R" : "O";
   }
 
-  function named(name: string, party: string | null | undefined): string {
-    return party ? `${name} (${partyAbbr(party)})` : name;
-  }
-
   /** Where one race stands for the map: called, someone leading, or awaiting. */
   export function mapCall(result: PublicRaceResult | null): MapCall {
     const counted = formatPctReporting(result?.pct_reporting);
@@ -51,7 +47,7 @@
         return {
           stage: "called",
           side: sideOf(party),
-          who: name ? named(name, party) : (party ?? ""),
+          who: name ? nameWithParty(name, party) : (party ?? ""),
           margin: null,
           counted,
         };
@@ -70,14 +66,14 @@
         return {
           stage: "rcv",
           side: null,
-          who: named(top.name, top.party),
+          who: nameWithParty(top.name, top.party),
           margin,
           counted,
         };
       return {
         stage: "leading",
         side: sideOf(top.party),
-        who: named(top.name, top.party),
+        who: nameWithParty(top.name, top.party),
         margin,
         counted,
       };
@@ -207,12 +203,7 @@
 
   const SIDES: MapSide[] = ["D", "R", "O"];
 
-  /**
-   * One state's House delegation shade: solid when every seat is called for
-   * one party; the lighter Lean shade when every seat is called but split;
-   * hatched in the party called or leading in more seats while counts
-   * continue; the split pattern on a tie; grey hatch before any report.
-   */
+  /** House delegation shade: solid if swept, light if split, hatched while counting, grey before. */
   export function houseFill(tally: HouseTally): string {
     if (tally.awaiting >= tally.total) return AWAITING_FILL;
     if ((tally.rcv ?? 0) + tally.awaiting >= tally.total) return RCV_FILL;

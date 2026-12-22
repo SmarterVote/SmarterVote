@@ -7,7 +7,7 @@ export function WithAction() {
       <EmptyState
         message="We haven't found any voting record information for this candidate yet. This could mean the candidate hasn't held public office or records aren't available."
         helpText="Know a reliable source? Submit a link and help make voter information more complete."
-        action={{ label: "Help improve this data", href: "https://github.com/loukotaj/SmarterVote/issues/new" }}
+        action={{ label: "Help improve this data", href: "https://github.com/SmarterVote/SmarterVote/issues/new" }}
       />
     </div>
   );

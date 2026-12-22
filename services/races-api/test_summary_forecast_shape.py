@@ -1,12 +1,6 @@
-"""Every races/summaries.json writer must emit the same forecast shape.
-
-Two of them used to carry their own hand-copied field lists, which silently
-dropped takeaway, key_reasons, uncertainty and the forecast panel from the
-index the forecast page is built from.
-"""
+"""The summaries index must keep every forecast field the forecast page shows."""
 
 import gcs_helpers
-from simple_publish_service import SimplePublishService
 
 from shared.race_catalog import build_forecast_summary
 
@@ -35,10 +29,9 @@ RACE = {
 }
 
 
-def test_summary_writers_share_the_catalog_forecast_shape():
+def test_the_index_uses_the_catalog_forecast_shape():
     expected = build_forecast_summary(RACE)
     assert gcs_helpers._summary_from_race_data("nh-senate-2026", RACE)["forecast"] == expected
-    assert SimplePublishService._summary_from_race_data("nh-senate-2026", RACE)["forecast"] == expected
 
 
 def test_summary_forecast_keeps_the_fields_the_forecast_page_shows():

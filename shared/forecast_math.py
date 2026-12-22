@@ -14,21 +14,13 @@ from typing import Dict, List, Mapping, Optional, Sequence
 
 MAJOR_PARTIES = ("Democratic", "Republican")
 
-#: Rating bands keyed on the leading major party's win probability. They mirror
-#: the bands the forecast prompt describes. The rating is *derived* from the
-#: probability rather than chosen alongside it, so the two can never disagree —
-#: a model once published "tilt_d" beside a 67% probability, which the bands
-#: call "lean".
+#: Rating bands on the leading major party's win probability, as the forecast prompt describes
+#: them. The rating is derived from the probability so the two cannot disagree.
 RATING_BANDS = ((0.95, "safe"), (0.80, "likely"), (0.65, "lean"), (0.55, "tilt"))
 
-#: Standard deviation, in log-odds, of the shared national shift applied to
-#: every race in a chamber. Polling misses are not independent from race to
-#: race: a year that breaks toward one party breaks that way almost everywhere.
-#: Treating races as independent coin flips (a plain Poisson binomial) made the
-#: tails of the seat distribution far too thin and chamber control far too
-#: certain. 0.6 moves a 50/50 race to roughly 35/65 at one standard deviation —
-#: in line with a national environment missing by a few points — while every
-#: race keeps its own published probability (see `_base_logit`).
+#: Standard deviation, in log-odds, of the national shift shared by every race in a chamber.
+#: Polling misses are correlated; independent races would make chamber control far too certain.
+#: 0.6 moves a 50/50 race to roughly 35/65 at one standard deviation.
 NATIONAL_SWING_LOGIT_SD = 0.6
 
 # Trapezoid grid over +/-4 standard deviations. The integrand is a smooth
@@ -36,12 +28,8 @@ NATIONAL_SWING_LOGIT_SD = 0.6
 _GRID_STEP = 0.4
 _GRID_Z = [i * _GRID_STEP for i in range(-10, 11)]
 
-# One major-party vocabulary for the pipeline and the chamber roll-up
-# (`shared.forecast_summary.classify_party`), mirrored by `partyFromLabel` in
-# web/src/lib/utils/forecast.ts. State affiliates of the two major parties
-# ("Democratic-Farmer-Labor", "Democratic-NPL", "Republican Party") are the
-# national party: kept as labels of their own they split a race's probability
-# mass and rate the Democratic nominee "other" (MN Senate 2026).
+# Mirrored by `partyFromLabel` in web/src/lib/utils/forecast.ts. State affiliates
+# ("Democratic-Farmer-Labor") are the national party, or they split a race's probability.
 DEMOCRATIC_PARTY_LABELS = frozenset({"d", "dem", "dfl"})
 REPUBLICAN_PARTY_LABELS = frozenset({"r", "rep", "gop"})
 
@@ -146,12 +134,8 @@ def rating_for(probs: Mapping[str, float]) -> str:
     return "tossup"
 
 
-#: How far past a band edge a rerun's probability must land before the rating
-#: leaves the baseline's band. Panel jitter near an edge used to flip ratings
-#: against the new evidence: FL-Gov went Lean R 0.794 -> Likely R 0.800 after a
-#: tighter-than-average poll, WI-Gov Lean D 0.79 -> Likely D 0.82, SD-AL Safe R
-#: -> Likely R despite a +28 poll. The probability still updates; only the label
-#: is sticky, and never more than this far from its own band.
+#: How far past a band edge a rerun's probability must land before the rating leaves the
+#: baseline's band, so panel jitter near an edge cannot flip the label.
 RATING_HYSTERESIS = 0.025
 
 
@@ -234,10 +218,8 @@ def consensus_margin(
     return round(max(0.0, statistics.median(signed)), 1)
 
 
-#: Largest move in the reference party's win probability a rerun may make when
-#: nothing it reads has changed. Reruns on an identical poll set moved AR-02 from
-#: 58% to 66% and CA-06 from 60% to 77.5% purely by re-reasoning; the panel's
-#: run-to-run noise is real, but publishing it as a shift in the race is not.
+#: Largest move in the reference party's win probability a rerun may make when nothing it
+#: reads has changed; panel run-to-run noise is not a shift in the race.
 STABILITY_MAX_SHIFT = 0.04
 
 
@@ -344,9 +326,8 @@ def cap_probability_shift(
     With *keep_band*, the prior leader's probability is also held inside the
     prior's rating band, so a small move cannot change the rating by itself.
     Pass the prior's published *prior_rating* when there is one: stored
-    probabilities are rounded, so renormalizing them can nudge a value on a band
-    edge into the band below (FL-25: Lean D at 0.65 summed to 1.0001, read as
-    0.64994, and the guard let a no-new-poll rerun fall to Tilt D).
+    probabilities are rounded, so renormalizing can nudge a value on a band edge
+    into the band below.
     Returns None when no cap is needed (the move is already within the limits)
     or either side is unusable. Other parties are rescaled proportionally so the
     result still sums to 1.
@@ -464,32 +445,20 @@ def correlated_seat_distribution(
 # Learning the national swing from called races (election night)
 # ---------------------------------------------------------------------------
 #
-# The shared national shift above is a prior: before any votes are counted it
-# is N(0, NATIONAL_SWING_LOGIT_SD) on the quadrature grid. A called race is a
-# noisy observation of that shift. Conditional on shift z, the winning party
-# had probability sigmoid(b + s*z) of winning, where b is the race's base logit
-# for that party (solved on the prior grid, exactly as in the seat math) and s
-# is +1 for Republicans, -1 for Democrats (positive z is a Republican-ward
-# shift). Multiplying the prior grid weights by those likelihoods and
-# normalizing gives the posterior over the same grid, which the chamber math
-# then uses for every uncalled race.
+# The national shift z has prior N(0, NATIONAL_SWING_LOGIT_SD) on the quadrature grid. A called
+# race is a noisy observation of it: given z, the winning party had probability
+# sigmoid(b + s*z), where b is its base logit solved on the prior grid and s is +1 for
+# Republicans, -1 for Democrats. Prior weights times those likelihoods give the posterior.
 
 #: Below this many informative calls the posterior is not used at all.
 SWING_MIN_INFORMATIVE_CALLS = 5
 #: A call is informative when the winner's pre-election probability was below this.
 SWING_INFORMATIVE_MAX_PROBABILITY = 0.97
-#: Power applied to the log-likelihood. Calls are not independent draws given
-#: the national shift: neighbouring races share regional and demographic
-#: swings the one-factor model leaves out, so treating each call as a full
-#: observation would overstate the evidence. 0.5 counts each call as half an
-#: independent race, so one or two surprises (or one region reporting first)
-#: cannot swing everything.
+#: Power applied to the log-likelihood. Called races share regional and demographic swings the
+#: one-factor model omits, so 0.5 counts each call as half an independent race.
 SWING_LIKELIHOOD_POWER = 0.5
-#: Floor on the posterior standard deviation of the shift, in log-odds. Early
-#: calls are biased toward easy, lopsided races and toward the states that
-#: count first, so the evidence is never allowed to pin the national shift
-#: down more tightly than this. When the tempered posterior is narrower, the
-#: likelihood power is lowered further (by bisection) until it is not.
+#: Floor on the posterior standard deviation of the shift, in log-odds. Early calls skew toward
+#: lopsided races and fast-counting states, so power is lowered (by bisection) to respect it.
 SWING_POSTERIOR_MIN_SD = 0.15
 
 

@@ -7,6 +7,9 @@ describe("SiteFooter", () => {
     render(SiteFooter);
 
     expect(
+      screen.getByRole("link", { name: "Officials" }).getAttribute("href"),
+    ).toBe("/officials/");
+    expect(
       screen.getByRole("link", { name: "Partners" }).getAttribute("href"),
     ).toBe("/partners/");
     expect(

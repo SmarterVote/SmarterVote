@@ -1,9 +1,7 @@
 import { LEGACY_MODEL_ALIASES, MODEL_LABELS } from "$lib/config/modelCatalog";
 
-// Bare-name and pre-catalog IDs that only ever appear in historical run
-// records. Anything with a provider prefix belongs in shared/model_catalog.py,
-// not here -- this map is display-only rescue for records older than the
-// catalog itself.
+// Display names for IDs in run records older than the catalog. IDs with a
+// provider prefix belong in shared/model_catalog.py, not here.
 const ARCHIVED_MODEL_NAMES: Record<string, string> = {
   "gpt-4o": "GPT-4o",
   "gpt-4o-mini": "GPT-4o Mini",
@@ -18,13 +16,7 @@ const ARCHIVED_MODEL_NAMES: Record<string, string> = {
   "pipeline-v2-agent": "GPT-4o Mini",
 };
 
-/**
- * Display-friendly name for an AI model identifier.
- *
- * A run is labelled with the model it actually used, never with whatever
- * replaced it — so retired IDs resolve to their own name first, and the
- * alias table is only consulted for bare names that were always shorthand.
- */
+/** Display name for the model a run used; a retired ID keeps its own name, never its successor's. */
 export function formatModelName(raw: string): string {
   if (!raw) return raw;
   const direct = MODEL_LABELS[raw] ?? ARCHIVED_MODEL_NAMES[raw];
@@ -42,11 +34,7 @@ function slugify(value: string): string {
     .replace(/^-|-$/g, "");
 }
 
-/**
- * Latin letters that Unicode decomposition does not reduce to a base letter
- * plus accent ("ø", "ł", "æ", "ß"), folded to their usual ASCII spelling.
- * Keep in sync with scripts/generate-sitemap.mjs.
- */
+/** Letters Unicode does not decompose. Keep in sync with scripts/generate-sitemap.mjs. */
 const LETTER_FOLDS: Record<string, string> = {
   ø: "o",
   Ø: "O",
@@ -68,10 +56,8 @@ const LETTER_FOLDS: Record<string, string> = {
 const LETTER_FOLD_PATTERN = /[øØđĐðÐæÆœŒłŁßþÞı]/g;
 
 /**
- * Turn a candidate name into a URL-safe slug. Accents are folded first
- * ("José Peña" -> "jose-pena", "Søren Łukasz" -> "soren-lukasz"); names with
- * no Latin letters fall back to a stable hex encoding so the URL is never
- * empty. Keep in sync with scripts/generate-sitemap.mjs.
+ * URL slug with accents folded; a name with no Latin letters gets a stable hex
+ * one. Keep in sync with scripts/generate-sitemap.mjs.
  */
 export function candidateSlug(name: string): string {
   const folded = slugify(
@@ -87,10 +73,7 @@ export function candidateSlug(name: string): string {
   return hex ? `c-${hex}` : "candidate";
 }
 
-/**
- * The pre-accent-folding slug ("José Peña" -> "jos-pe-a"). Published URLs
- * used it, so pages still accept it and redirect/canonicalise to candidateSlug.
- */
+/** The slug older published URLs used ("José Peña" -> "jos-pe-a"); still accepted. */
 export function legacyCandidateSlug(name: string): string {
   return slugify(name);
 }
@@ -101,10 +84,17 @@ export function matchesCandidateSlug(name: string, slug: string): boolean {
 }
 
 /**
- * Year range for a career entry: "2010 – 2020", "2010 – Present" (no end
- * year), "Until 2020" (no start year), or "" when neither is known. Years are
- * nullable in RaceJSON, so a missing start must never render as "– 2020".
+ * A win probability as a whole percent that never claims certainty: 0.996
+ * must read ">99%", never "100%", and 0.004 "<1%", never "0%".
  */
+export function formatWinProbability(value: number | null | undefined): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "n/a";
+  if (value >= 0.995) return ">99%";
+  if (value < 0.005) return "<1%";
+  return `${Math.round(value * 100)}%`;
+}
+
+/** "2010 – 2020", "2010 – Present", "Until 2020", or "" when neither year is known. */
 export function careerYears(entry: {
   start_year?: number | null;
   end_year?: number | null;

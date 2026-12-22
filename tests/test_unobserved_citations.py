@@ -1,8 +1,8 @@
 """Stance citations the run never observed are flagged (not blocked)."""
 
 from pipeline_client.agent import cost
-from pipeline_client.agent.agent import _build_run_audit
 from pipeline_client.agent.handlers import _make_editing_handlers
+from pipeline_client.agent.run_audit import build_run_audit
 
 
 def _race():
@@ -33,7 +33,7 @@ def test_unobserved_citation_is_recorded_but_stance_is_still_set():
         assert not result.startswith("ERROR")
         assert race["candidates"][0]["issues"]["Healthcare"]["stance"] == "Supports a stated policy."
         assert cost.unobserved_citations() == ["Alice / Healthcare: https://planted.example/fake"]
-        audit = _build_run_audit(None, race)
+        audit = build_run_audit(None, race)
         assert any("never fetched or seen" in note for note in audit["publish_attention"])
     finally:
         cost._cost_ctx.reset(token)

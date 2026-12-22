@@ -78,13 +78,8 @@ export const SENATE_HOLDOVERS: Record<string, ("Democratic" | "Republican")[]> =
   };
 
 /**
- * Each chamber's composition going into this election, used as the baseline the
- * projection is compared against ("net change: D +3").
- *
- * This is cycle data and it moves with the holdover tables above: seats not up
- * this cycle carry over, so `composition − holdovers` is exactly the set of
- * seats on the ballot. Rolling the site to a new cycle means editing both, and
- * `holdovers.test.ts` fails if only one of them is updated.
+ * Each chamber's composition going into this election: the baseline for "net
+ * change". Update it together with the holdover tables above.
  */
 export const CURRENT_CHAMBER_COMPOSITION: Record<
   "house" | "senate" | "governors",
@@ -105,16 +100,48 @@ export const CHAMBER_SEAT_TOTALS: Record<
   governors: 50,
 };
 
+/** Seats (or governorships) that make a majority in each chamber. */
+export const CHAMBER_MAJORITY: Record<
+  "house" | "senate" | "governors",
+  number
+> = {
+  house: 218,
+  senate: 51,
+  governors: 26,
+};
+
+export interface Holdover {
+  state: string;
+  party: "Democratic" | "Republican" | "Other";
+  count: number;
+}
+
 /**
- * Seats currently held by nobody, so that `CURRENT_CHAMBER_COMPOSITION` plus
- * these adds up to `CHAMBER_SEAT_TOTALS`.
- *
- * Recorded explicitly rather than left as the difference: a composition that
- * silently falls short of the chamber total looks identical to one where
- * somebody mistyped a party count, and the forecast page renders either without
- * complaint. Vacancies do move between elections — update this alongside the
- * composition above.
+ * Seats not on this cycle's ballot. The House has none; a state with a Senate
+ * race on the ballot (`activeStates`) keeps only its first listed seat.
  */
+export function chamberHoldovers(
+  chamber: "house" | "senate" | "governors",
+  activeStates: ReadonlySet<string | null>,
+): Holdover[] {
+  if (chamber === "house") return [];
+  if (chamber === "governors")
+    return Object.entries(GOVERNOR_HOLDOVERS).map(([state, party]) => ({
+      state,
+      party,
+      count: 1,
+    }));
+  return Object.entries(SENATE_HOLDOVERS).flatMap(([state, parties]) => {
+    const seats = activeStates.has(state) ? parties.slice(0, 1) : parties;
+    return [...new Set(seats)].map((party) => ({
+      state,
+      party,
+      count: seats.filter((seat) => seat === party).length,
+    }));
+  });
+}
+
+/** Seats held by nobody: composition plus vacancies must equal the chamber total. */
 export const CHAMBER_VACANCIES: Record<
   "house" | "senate" | "governors",
   number

@@ -66,9 +66,9 @@ def test_admin_queue_failure_retry_and_publish_is_local_only(monkeypatch):
         patch("firestore_helpers._fs_update_race", side_effect=update_race),
         patch("firestore_helpers._fs_build_published_catalog_fields", return_value={"published_candidate_count": 1}),
         patch("gcs_helpers._gcs_get_race_json", return_value=draft),
-        patch("gcs_helpers._publish_race_gcs") as publish,
+        patch("gcs_helpers.publish_race_to_gcs") as publish,
         patch("gcs_helpers.update_gcs_summaries_json") as update_summaries,
-        patch("routers.races_admin._assert_publishable_race"),
+        patch("routers.races_admin.drafts._assert_publishable_race"),
     ):
         client = TestClient(app_module.app)
 

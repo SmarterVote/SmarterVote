@@ -10,6 +10,11 @@
 import type { Race, RaceSummary } from "./types";
 import { logger } from "./utils/logger";
 import { publicDataBase, racesApiBase } from "$lib/config/api";
+import {
+  LOCAL_INDEX_PATH,
+  LOCAL_INDEX_VERSION,
+  type LocalSearchIndex,
+} from "$lib/officials/localSearch";
 import { fetchPublishedRaceSummaries } from "./prerenderData";
 import {
   buildSearchIndex,
@@ -112,21 +117,44 @@ export async function getRaceSummaries(
 export async function getSearchIndex(
   fetchFn: typeof fetch = fetch,
 ): Promise<SearchIndex> {
+  let index: SearchIndex | null = null;
   try {
     const response = await fetchFn("/search-index.json");
     if (response.ok) {
-      const index = (await response.json()) as SearchIndex;
-      if (
-        index?.v === SEARCH_INDEX_VERSION &&
-        Array.isArray(index.races) &&
-        index.races.length > 0
-      )
-        return index;
+      const loaded = (await response.json()) as SearchIndex;
+      if (loaded?.v === SEARCH_INDEX_VERSION && Array.isArray(loaded.races))
+        index = loaded;
     }
   } catch {
     // Fall through to the summaries.
   }
-  return buildSearchIndex(await getRaceSummaries(fetchFn));
+  if (index && index.races.length > 0) return index;
+  // The build had no races; it may still have listed the officials.
+  return { ...index, ...buildSearchIndex(await getRaceSummaries(fetchFn)) };
+}
+
+let localIndexRequest: Promise<LocalSearchIndex> | null = null;
+
+/**
+ * State and local officials for search. Its own file, fetched once and only
+ * when the main index says it exists.
+ */
+export function getLocalSearchIndex(
+  fetchFn: typeof fetch = fetch,
+): Promise<LocalSearchIndex> {
+  localIndexRequest ??= (async () => {
+    const response = await fetchFn(LOCAL_INDEX_PATH);
+    if (!response.ok)
+      throw new Error(`Local officials request failed: ${response.status}`);
+    const index = (await response.json()) as LocalSearchIndex;
+    if (index?.v !== LOCAL_INDEX_VERSION)
+      throw new Error("Local officials index is from another version");
+    return index;
+  })();
+  localIndexRequest.catch(() => {
+    localIndexRequest = null;
+  });
+  return localIndexRequest;
 }
 
 /**

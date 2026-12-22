@@ -192,6 +192,7 @@ describe("RacesTab preview and render flow", () => {
       expect(mockFetchWithAuth).toHaveBeenCalledWith(
         expect.stringMatching(/\/api\/races\/queue$/),
         expect.objectContaining({ method: "POST" }),
+        undefined,
       ),
     );
     const queueCall = mockFetchWithAuth.mock.calls.find((c: unknown[]) =>

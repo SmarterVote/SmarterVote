@@ -1,9 +1,10 @@
 """Token cost accounting for the agent pipeline."""
 
+import copy
 import logging
 import os
 import re
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from typing import Any, Dict, Optional
 
 from shared.pipeline_config import PipelineRuntimeConfig
@@ -17,11 +18,8 @@ from .run_budget import RunBudgetExceeded
 #          "model_breakdown": {model: {"prompt_tokens": int, "completion_tokens": int}}}
 _cost_ctx: ContextVar[Optional[Dict[str, Any]]] = ContextVar("_cost_ctx", default=None)
 _phase_ctx: ContextVar[str] = ContextVar("_phase_ctx", default="unattributed")
-# Cost *attribution* buckets by phase family; cost *budgeting* keys on the
-# unabbreviated label, which is unique per unit of work. Each issue unit runs in
-# its own asyncio task, so the ContextVar copy is already unit-scoped — budgeting
-# by family made all 84 candidate/issue pairs in a large House race share one
-# allowance, and whichever candidate ran last was starved into empty verdicts.
+# Cost *attribution* uses the phase family; *budgeting* uses the full label, so issue units do not share one
+# allowance.
 _unit_ctx: ContextVar[str] = ContextVar("_unit_ctx", default="unattributed")
 
 _DEFAULT_INPUT_PER_M = 2.50
@@ -29,11 +27,8 @@ _DEFAULT_OUTPUT_PER_M = 10.00
 
 # Paid web-search pricing, per call.
 SERPER_COST_PER_CALL_USD = 0.001
-# Searlo is the primary search provider. Web and image search each cost one
-# credit (https://searlo.tech/docs); credit packs run $0.20-$0.80 per 1,000
-# (https://searlo.tech/pricing). The default is the headline $0.40/1K rate
-# (Builder pack: $29.99 / 75,000 credits); set SEARLO_COST_PER_CALL_USD to
-# match the pack actually purchased.
+# One credit per web or image search, at the Builder pack rate (https://searlo.tech/pricing). Set
+# SEARLO_COST_PER_CALL_USD to match the pack bought.
 DEFAULT_SEARLO_COST_PER_CALL_USD = 0.0004
 _SEARLO_COST_ENV = "SEARLO_COST_PER_CALL_USD"
 
@@ -257,19 +252,14 @@ def total_token_budget_reached() -> bool:
     return used >= config.max_total_tokens or unit_used >= config.max_unit_tokens
 
 
-# The run token ceiling is soft at first: the agent loop nudges the model to
-# finalize. Some calls (reviews, forced finalization turns, other phases) keep
-# spending after the nudge, so past this multiple of the ceiling every further
-# model call is refused outright.
+# The token ceiling only nudges the model to finish; past this multiple of it every further model call is refused.
 TOKEN_HARD_LIMIT_MULTIPLIER = 1.25
 
 
 class TokenBudgetExceeded(RunBudgetExceeded):
     """Raised when a run has spent well past its token ceiling.
 
-    Subclasses ``RunBudgetExceeded`` so every phase that already lets budget
-    exhaustion propagate does so here too. Unlike a deadline, waiting does not
-    help, so the handler fails the run instead of handing off a continuation.
+    Waiting does not help, so the handler fails the run instead of handing off a continuation.
     """
 
 
@@ -313,12 +303,7 @@ def record_token_budget_nudge() -> None:
 
 
 def mark_search_provider_exhausted(provider: str) -> None:
-    """Record that *provider* has reported exhausted credits for this run.
-
-    Run-scoped rather than process-global so a later run re-probes the provider
-    if its account is topped up, and so tests cannot leak the flag into one
-    another through a module-level global.
-    """
+    """Record that *provider* is out of credits. Run-scoped, so a later run tries it again."""
     acc = _cost_ctx.get()
     if acc is None:
         return
@@ -332,3 +317,89 @@ def search_provider_exhausted(provider: str) -> bool:
     if acc is None:
         return False
     return provider in (acc.get("exhausted_search_providers") or set())
+
+
+#: Counters a continuation carries over from the segment before it, and that every run reports.
+_REPORTED_COUNTERS = (
+    "search_budget_blocked",
+    "token_budget_nudges",
+    "page_fetches",
+    "fetched_chars",
+    "page_budget_blocked",
+    "context_requests",
+    "max_estimated_context_tokens",
+    "max_context_window_tokens",
+    "context_deduplicated_results",
+    "context_compacted_results",
+    "context_truncated_results",
+    "context_dropped_tool_turns",
+    "retry_rate_limits",
+    "retry_provider_failures",
+    "retry_deadline_exits",
+)
+_CARRIED_COUNTERS = (
+    "prompt_tokens",
+    "completion_tokens",
+    "priced_calls",
+    "unpriced_calls",
+    "serper_calls",
+    "searlo_calls",
+    *_REPORTED_COUNTERS,
+)
+_REPORTED_LIMITS = (
+    "max_search_calls",
+    "max_total_tokens",
+    "max_unit_search_calls",
+    "max_unit_tokens",
+    "max_page_fetches",
+    "max_fetched_chars",
+)
+
+
+def start_run_costs(prior: Optional[Dict[str, Any]]) -> tuple[Dict[str, Any], Token]:
+    """Open this run's accumulator, continuing from the *prior* segment's metrics."""
+    prior = prior or {}
+    acc: Dict[str, Any] = {key: int(prior.get(key, 0) or 0) for key in _CARRIED_COUNTERS}
+    acc["provider_cost_usd"] = float(prior.get("provider_cost_usd", 0.0) or 0.0)
+    acc["prior_duration_s"] = float(prior.get("duration_s", 0.0) or 0.0)
+    for key in ("model_breakdown", "phase_breakdown", "unit_budget"):
+        acc[key] = copy.deepcopy(prior.get(key) or {})
+    return acc, _cost_ctx.set(acc)
+
+
+def run_metrics(acc: Dict[str, Any], *, model: str, profile: str, elapsed: float) -> Dict[str, Any]:
+    """The ``agent_metrics`` of a finished run: provider-billed cost when every call was priced, else an estimate."""
+    prompt_tokens, completion_tokens = acc["prompt_tokens"], acc["completion_tokens"]
+    # Without a breakdown (a prior segment that recorded none), price every token at the primary model.
+    breakdown = acc["model_breakdown"]
+    by_model = breakdown or {model: {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens}}
+    estimated_llm_cost = sum(
+        estimate_cost(name, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0))
+        for name, usage in by_model.items()
+    )
+    search_cost = search_cost_usd(acc["serper_calls"], acc["searlo_calls"])
+    is_billed = acc["priced_calls"] > 0 and acc["unpriced_calls"] == 0
+    llm_cost = acc["provider_cost_usd"]
+    config = PipelineRuntimeConfig.from_env()
+    return {
+        "model": model,
+        "model_profile": profile,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": prompt_tokens + completion_tokens,
+        "llm_cost_usd": llm_cost if is_billed else None,
+        "search_cost_usd": search_cost,
+        "cost_usd": llm_cost + search_cost if is_billed else None,
+        "cost_source": "provider" if is_billed else "estimated",
+        "estimated_usd": round(estimated_llm_cost + search_cost, 6),
+        "model_breakdown": breakdown,
+        "phase_breakdown": acc["phase_breakdown"],
+        "duration_s": round(acc["prior_duration_s"] + elapsed, 1),
+        "segment_duration_s": round(elapsed, 1),
+        "serper_calls": acc["serper_calls"],
+        "searlo_calls": acc["searlo_calls"],
+        "search_calls": acc["serper_calls"] + acc["searlo_calls"],
+        "max_context_utilization": round(acc["max_estimated_context_tokens"] / max(acc["max_context_window_tokens"], 1), 4),
+        **{key: getattr(config, key) for key in _REPORTED_LIMITS},
+        **{key: acc[key] for key in _REPORTED_COUNTERS},
+    }

@@ -4,7 +4,7 @@
     type ForecastDetails,
   } from "$lib/prerenderData";
   import type { RaceForecast } from "$lib/types";
-  import { isExternalUrl } from "$lib/utils/url";
+  import { hostname, isExternalUrl } from "$lib/utils/url";
   import type { ForecastRace } from "$lib/utils/forecast";
   import { raceDisplayTitle } from "$lib/utils/raceTitle";
   import {
@@ -14,14 +14,13 @@
     raceHref,
   } from "$lib/utils/forecast";
   import {
-    getHostname,
     marketAsOf,
     marketSignalTarget,
     marketSpread,
-    probability,
     probabilityOneDecimal,
     ratingClass,
   } from "$lib/utils/forecastPresentation";
+  import { formatWinProbability } from "$lib/utils/format";
   import { partyAbbr, partyBadgeClass } from "$lib/utils/party";
   import type { PublicRaceResult } from "$lib/types";
   import { resultGroup } from "$lib/utils/results";
@@ -48,7 +47,6 @@
   $: party = normalizeForecastParty(
     race.forecast.predicted_winner_party,
     race.forecast.party_probabilities,
-    race.candidates,
   );
   $: rating = race.forecast.rating;
   $: title = raceDisplayTitle(race);
@@ -63,13 +61,7 @@
   // One candidate on the ballot: no rating or odds to show.
   $: uncontested = isUncontestedForecastRace(race);
 
-  /*
-   * The forecast page embeds only the fields the collapsed card, map and
-   * aggregates need (see toForecastRaceSummaries). The analysis drawer's
-   * longer fields are loaded the first time the card is expanded, from the
-   * small per-race forecast payload written at deploy (falling back to the
-   * full published race file); fetchForecastDetails caches that per race.
-   */
+  // The page embeds only what the collapsed card needs; the rest loads on first expand.
   let details: ForecastDetails | null = null;
   let detailsState: "idle" | "loading" | "error" | "ready" = "idle";
   let detailsFor = race.id;
@@ -185,7 +177,9 @@
           {reported ? "Pre-election odds" : "Win probability"}
         </dt>
         <dd class={metricClass} data-testid="forecast-card-win-probability">
-          {uncontested ? "n/a" : probability(race.forecast.win_probability)}
+          {uncontested
+            ? "n/a"
+            : formatWinProbability(race.forecast.win_probability)}
         </dd>
       </div>
       <div>
@@ -208,10 +202,14 @@
     {#if race.forecast.party_probabilities && !uncontested}
       <div class="flex justify-between px-1 text-xs font-semibold tabular-nums">
         <span class="text-blue-700 dark:text-blue-300">
-          Democratic {probability(race.forecast.party_probabilities.Democratic)}
+          Democratic {formatWinProbability(
+            race.forecast.party_probabilities.Democratic,
+          )}
         </span>
         <span class="text-red-700 dark:text-red-300">
-          Republican {probability(race.forecast.party_probabilities.Republican)}
+          Republican {formatWinProbability(
+            race.forecast.party_probabilities.Republican,
+          )}
         </span>
       </div>
     {/if}
@@ -412,7 +410,7 @@
                   rel="noopener noreferrer"
                   class="inline-flex items-center gap-1 text-xs text-primary-700 dark:text-primary-300 hover:underline bg-surface border border-stroke px-2 py-0.5 rounded-md truncate max-w-[180px]"
                 >
-                  {getHostname(url)}
+                  {hostname(url, "Source Link")}
                   <UiIcon name="external" size="sm" />
                 </a>
               {/each}

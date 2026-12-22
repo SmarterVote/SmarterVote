@@ -350,6 +350,14 @@
     @apply text-lg font-semibold text-content;
   }
 
+  /* Links inside body text, and buttons that read as links. */
+  .inline-link {
+    @apply font-medium text-primary underline hover:no-underline;
+  }
+  .link-button {
+    @apply inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-primary hover:underline;
+  }
+
   /* Inline alerts */
   .alert-error {
     @apply rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800

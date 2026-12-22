@@ -186,7 +186,7 @@ def test_a_first_count_or_a_report_without_counts_is_not_a_drop():
 def test_handler_never_stores_a_rejected_result():
     race = {**RACE, "candidates": list(RACE["candidates"])}
     handler = _make_results_handlers(race, lambda *_: None)["record_race_result"]
-    with patch("pipeline_client.agent.handlers.validate_race_result", return_value=["bad"]):
+    with patch("pipeline_client.agent.handlers.results.validate_race_result", return_value=["bad"]):
         assert handler(called()).startswith("Rejected")
     assert "result" not in race
 
@@ -194,7 +194,7 @@ def test_handler_never_stores_a_rejected_result():
 def test_handler_output_matches_the_public_schema():
     race = {**RACE}
     handler = _make_results_handlers(race, lambda *_: None)["record_race_result"]
-    with patch("pipeline_client.agent.handlers.validate_race_result", return_value=[]):
+    with patch("pipeline_client.agent.handlers.results.validate_race_result", return_value=[]):
         assert handler(called()).startswith("Recorded")
     model = RaceResult.model_validate({**race["result"], "sources": [{**s, "last_accessed": AFTER_CLOSE} for s in SOURCES]})
     assert model.winner_party == "Democratic"
@@ -204,7 +204,7 @@ def test_handler_output_matches_the_public_schema():
 def test_handler_drops_a_correction_note_when_nothing_was_recorded():
     race = {**RACE}
     handler = _make_results_handlers(race, lambda *_: None)["record_race_result"]
-    with patch("pipeline_client.agent.handlers.validate_race_result", return_value=[]):
+    with patch("pipeline_client.agent.handlers.results.validate_race_result", return_value=[]):
         handler(called(correction_note="Corrects an earlier entry"))
     assert race["result"]["correction_note"] is None
 
@@ -212,7 +212,7 @@ def test_handler_drops_a_correction_note_when_nothing_was_recorded():
 def test_handler_keeps_a_correction_note_on_a_recorded_result():
     race = {**RACE, "result": called()}
     handler = _make_results_handlers(race, lambda *_: None)["record_race_result"]
-    with patch("pipeline_client.agent.handlers.validate_race_result", return_value=[]):
+    with patch("pipeline_client.agent.handlers.results.validate_race_result", return_value=[]):
         handler(called(correction_note="AP retracted its call"))
     assert race["result"]["correction_note"] == "AP retracted its call"
 
@@ -273,7 +273,7 @@ def test_handler_drops_placeholder_zero_votes():
         pct_reporting=92.8,
         candidates=[{"name": "Ann Lee", "votes": 0, "pct": 49.5}, {"name": "Bob Ray", "votes": 0, "pct": 49.3}],
     )
-    with patch("pipeline_client.agent.handlers.validate_race_result", return_value=[]):
+    with patch("pipeline_client.agent.handlers.results.validate_race_result", return_value=[]):
         assert handler(shares).startswith("Recorded")
     assert [row["votes"] for row in race["result"]["candidates"]] == [None, None]
     assert [row["pct"] for row in race["result"]["candidates"]] == [49.5, 49.3]
@@ -284,7 +284,7 @@ def test_handler_drops_placeholder_zero_votes():
         pct_reporting=33.2,
         candidates=[{"name": "Ann Lee", "votes": 0}, {"name": "Bob Ray", "votes": 0}],
     )
-    with patch("pipeline_client.agent.handlers.validate_race_result", return_value=[]):
+    with patch("pipeline_client.agent.handlers.results.validate_race_result", return_value=[]):
         handler(blank)
     assert [row["votes"] for row in race["result"]["candidates"]] == [None, None]
 
@@ -295,7 +295,7 @@ def test_handler_drops_placeholder_zero_votes():
         pct_reporting=10.0,
         candidates=[{"name": "Ann Lee", "votes": 120, "pct": 100.0}, {"name": "Bob Ray", "votes": 0, "pct": 0.0}],
     )
-    with patch("pipeline_client.agent.handlers.validate_race_result", return_value=[]):
+    with patch("pipeline_client.agent.handlers.results.validate_race_result", return_value=[]):
         handler(real)
     assert [row["votes"] for row in race["result"]["candidates"]] == [120, 0]
 
@@ -313,7 +313,7 @@ def test_blank_counts_fail_the_counted_status_check():
 def test_handler_rejects_counts_it_never_read():
     race = {**RACE}
     handler = _make_results_handlers(race, lambda *_: None)["record_race_result"]
-    with fresh_web_reads() as texts, patch("pipeline_client.agent.handlers.validate_race_result", return_value=[]):
+    with fresh_web_reads() as texts, patch("pipeline_client.agent.handlers.results.validate_race_result", return_value=[]):
         texts.append("Ann Lee 55% Bob Ray 45%")
         assert "appear in no page" in handler(called())
         assert "result" not in race

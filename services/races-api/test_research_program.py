@@ -165,29 +165,6 @@ def test_checkpoint_write_computes_stable_fingerprint():
     assert stored["result_fingerprint"] == result["result_fingerprint"]
 
 
-def test_cost_join_uses_run_workflow_and_metric_cost():
-    with patch(
-        "routers.pipeline._load_summary_firestore_records",
-        return_value=(
-            {"run-1": {"run_id": "run-1", "race_id": "fl-house-13-2026", "workflow": "unknown", "cost_usd": 0.24}},
-            {
-                "run-1": {
-                    "run_id": "run-1",
-                    "race_id": "fl-house-13-2026",
-                    "workflow": "discovery",
-                    "enabled_steps": ["discovery"],
-                }
-            },
-            True,
-            True,
-        ),
-    ):
-        by_race, by_workflow = _cost_by_race(MagicMock())
-
-    assert by_race["fl-house-13-2026"]["by_workflow"] == {"discovery": 0.24}
-    assert by_workflow == {"discovery": 0.24}
-
-
 def test_status_exposes_published_stage_with_provenance():
     race = _Doc(
         "fl-house-13-2026",

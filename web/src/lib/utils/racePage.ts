@@ -1,10 +1,6 @@
-/**
- * Pure helpers for the race, candidate, and compare pages. Kept out of the
- * Svelte files so the behaviour (poll ordering, forecast wording, slug
- * resolution, structured data) is unit-testable.
- */
 import type { Candidate, PollEntry, Race, RaceForecast } from "$lib/types";
 import {
+  activeCandidates,
   neutralCandidateOrder,
   uniqueCandidatesByName,
 } from "$lib/utils/candidates";
@@ -14,14 +10,16 @@ import {
 } from "$lib/utils/electionDate";
 import {
   candidateSlug,
+  formatWinProbability,
   legacyCandidateSlug,
   matchesCandidateSlug,
 } from "$lib/utils/format";
 import { avatarSrc } from "$lib/utils/avatar";
+import { classifyOffice, isFederalOffice } from "$lib/utils/office";
 import { partyKey, type PartyKey } from "$lib/utils/party";
 import { raceDisplayTitle } from "$lib/utils/raceTitle";
 import { canonicalRaceState } from "$lib/utils/states";
-import { isExternalUrl } from "$lib/utils/url";
+import { hostname, isExternalUrl } from "$lib/utils/url";
 import { splitSentences } from "$lib/utils/stance";
 
 export {
@@ -31,10 +29,6 @@ export {
 } from "$lib/utils/stance";
 
 export const SITE_ORIGIN = "https://smarter.vote";
-
-// ---------------------------------------------------------------------------
-// Polls
-// ---------------------------------------------------------------------------
 
 const ISO_DATE = /\d{4}-\d{2}-\d{2}/g;
 /** "2026-09-12 to 2026-09-15", "Sep 12 – Sep 15, 2026", "Sep 12 through 15". */
@@ -51,11 +45,7 @@ function localCalendarDate(value: string): ElectionCalendarDate | null {
   };
 }
 
-/**
- * The calendar day a poll date names. ISO dates are read as-is; a fieldwork
- * range ("2026-09-12 to 2026-09-15") counts as its end date, and other
- * readable dates ("Sep 14, 2026") are parsed as written.
- */
+/** The calendar day a poll date names; a fieldwork range counts as its end date. */
 export function pollCalendarDate(
   value: string | null | undefined,
 ): ElectionCalendarDate | null {
@@ -79,11 +69,7 @@ function pollDateOrdinal(value: string | null | undefined): number | null {
   return date ? Date.UTC(date.year, date.month - 1, date.day) : null;
 }
 
-/**
- * Polls newest first; undated polls go last. Pipeline order is not a
- * reliable recency signal, so "latest poll" must never just be `polls[0]`.
- * The sort is stable, so polls on the same day keep their published order.
- */
+/** Newest first, undated last: the published order says nothing about recency. */
 export function sortPollsByDate<T extends Pick<PollEntry, "date">>(
   polls: readonly T[] | null | undefined,
 ): T[] {
@@ -102,11 +88,7 @@ export function sortPollsByDate<T extends Pick<PollEntry, "date">>(
     .map(({ poll }) => poll);
 }
 
-/**
- * Format a poll field date as the calendar day it names. Date-only strings
- * ("2026-09-14") must not shift to the previous day in US time zones, which is
- * what `new Date("2026-09-14").toLocaleDateString()` does.
- */
+/** The calendar day as written; `new Date("2026-09-14")` would shift it a day in US time zones. */
 export function formatPollDate(
   value: string | null | undefined,
   options: Intl.DateTimeFormatOptions = {
@@ -123,11 +105,7 @@ export function formatPollDate(
   }).format(new Date(Date.UTC(date.year, date.month - 1, date.day, 12)));
 }
 
-/**
- * Date label for a poll card: the formatted calendar day when the value is
- * readable, otherwise the raw text (so an unusual date is never silently
- * dropped). Empty only when there is no date at all.
- */
+/** Date label for a poll card, or the raw text when it is not a readable date. */
 export function pollDateLabel(value: string | null | undefined): string {
   const formatted = formatPollDate(value);
   if (formatted) return formatted;
@@ -163,11 +141,7 @@ export function pollAgeLabel(
   return years === 1 ? "over a year old" : `over ${years} years old`;
 }
 
-/**
- * True when a poll was fielded more than PREVIOUS_CYCLE_MONTHS before the
- * race's Election Day, i.e. it measured an earlier campaign. Such a poll is
- * never the race's "latest poll".
- */
+/** True for a poll of an earlier campaign, which is never the "latest poll". */
 export function isPreviousCyclePoll(
   value: string | null | undefined,
   electionDate: string | null | undefined,
@@ -182,10 +156,6 @@ export function isPreviousCyclePoll(
   );
   return utcDay(poll) < cutoff;
 }
-
-// ---------------------------------------------------------------------------
-// Contest stage
-// ---------------------------------------------------------------------------
 
 export interface ContestStageNotice {
   kind: "uncontested" | "primary" | "ranked_choice" | "top_two" | "runoff";
@@ -204,16 +174,7 @@ export function isUncontestedRace(
   );
 }
 
-/** Federal offices that Maine elects by ranked choice in the general election. */
-function isFederalOffice(office: string | null | undefined): boolean {
-  return /senate|house|representative|congress/i.test(office ?? "");
-}
-
-/**
- * What a voter needs to know when this contest is not an ordinary two-way
- * general election, or null when it is. Wording depends only on the
- * published `contest_stage`, the state, and the office.
- */
+/** What a voter needs to know when this is not an ordinary two-way general election, or null. */
 export function contestStageNotice(
   race: Pick<
     Race,
@@ -248,6 +209,7 @@ export function contestStageNotice(
   if (
     race.contest_stage === "top_four_rcv" ||
     state === "Alaska" ||
+    // Maine uses ranked choice for federal generals only, not state offices.
     (state === "Maine" && isFederalOffice(race.office))
   ) {
     return {
@@ -273,17 +235,9 @@ export function contestStageNotice(
   return null;
 }
 
-// ---------------------------------------------------------------------------
-// Senate seat class
-// ---------------------------------------------------------------------------
-
 /**
- * Senate seat classes on the ballot in 2026. Source: U.S. Senate, "Senators
- * by class" (senate.gov/senators/Class_II.htm) — the 33 Class II seats whose
- * terms end January 3, 2027 — plus the two 2026 special elections for Class
- * III seats: Ohio (vacated by JD Vance, appointed Jon Husted) and Florida
- * (vacated by Marco Rubio, appointed Ashley Moody), both terms ending
- * January 3, 2029.
+ * 2026 Senate seats: the 33 Class II seats (senate.gov/senators/Class_II.htm)
+ * plus the Class III special elections in Ohio and Florida.
  */
 const SENATE_CLASS_2026: Readonly<Record<string, 2 | 3>> = {
   Alabama: 2,
@@ -327,16 +281,12 @@ const SENATE_SPECIALS_2026: Readonly<Record<string, 3>> = {
 
 const ROMAN_CLASS = { 1: "I", 2: "II", 3: "III" } as const;
 
-/**
- * "Class II seat" / "Class III seat (special election)" for a Senate race,
- * from the table above rather than the research text, or null when the seat
- * is not in the table (another cycle, or not a Senate race).
- */
+/** "Class II seat" / "Class III seat (special election)", or null when not in the table. */
 export function senateSeatLabel(
   race: Pick<Race, "id" | "office" | "state" | "jurisdiction"> &
     Partial<Pick<Race, "election_date">>,
 ): string | null {
-  if (!/senate/i.test(race.office ?? "")) return null;
+  if (classifyOffice(race.office) !== "senate") return null;
   const year =
     race.id.match(/\b(20\d{2})\b/)?.[1] ?? race.election_date?.slice(0, 4);
   if (year !== "2026") return null;
@@ -350,10 +300,6 @@ export function senateSeatLabel(
   return `Class ${ROMAN_CLASS[seatClass]} seat${special ? " (special election)" : ""}`;
 }
 
-// ---------------------------------------------------------------------------
-// Loading errors
-// ---------------------------------------------------------------------------
-
 /** True when a fetch error means the race/candidate does not exist (or was retired). */
 export function isNotFoundError(error: unknown): boolean {
   const message =
@@ -365,10 +311,6 @@ export function isNotFoundError(error: unknown): boolean {
   return /\b(404|410)\b/.test(message) || /not found/i.test(message);
 }
 
-// ---------------------------------------------------------------------------
-// Forecast
-// ---------------------------------------------------------------------------
-
 export interface ForecastHeadline {
   /** Heading text, e.g. "Toss-up", "Jane Doe favored", "No clear favorite". */
   title: string;
@@ -376,11 +318,7 @@ export interface ForecastHeadline {
   leader: string | null;
 }
 
-/**
- * Heading text for a race forecast. It only uses what the forecast states —
- * the named winner, then the named party — and never infers a party from the
- * incumbent or from D/R probabilities.
- */
+/** Forecast heading from the named winner, then the named party; never inferred. */
 export function forecastHeadline(
   forecast: Pick<
     RaceForecast,
@@ -396,18 +334,6 @@ export function forecastHeadline(
   return { title: "No clear favorite", leader: null };
 }
 
-/**
- * A win probability as a whole percent that never overstates certainty:
- * anything that would round to 100% reads ">99%" and anything that would
- * round to 0% reads "<1%". Used by the race page and both comparisons.
- */
-export function formatWinProbability(value: number | null | undefined): string {
-  if (typeof value !== "number" || !Number.isFinite(value)) return "n/a";
-  if (value >= 0.995) return ">99%";
-  if (value < 0.005) return "<1%";
-  return `${Math.round(value * 100)}%`;
-}
-
 export interface PartyProbabilitySegment {
   party: string;
   key: PartyKey;
@@ -415,11 +341,7 @@ export interface PartyProbabilitySegment {
   label: string;
 }
 
-/**
- * Whole percents that sum to exactly 100 (largest-remainder rounding), so a
- * complete distribution never reads 101%. Ties go to the larger value, then
- * the earlier entry.
- */
+/** Whole percents that sum to exactly 100 (largest-remainder rounding). */
 function allocateWholePercents(values: readonly number[]): number[] {
   const scaled = values.map((value) => value * 100);
   const allocations = scaled.map((value) => Math.floor(value + 1e-9));
@@ -440,11 +362,7 @@ function allocateWholePercents(values: readonly number[]): number[] {
   return allocations;
 }
 
-/**
- * Labels for a set of win probabilities, in input order. A complete
- * distribution (every value a number, summing to ~1) gets whole percents that
- * sum to 100; partial data can't, so each value is labelled on its own.
- */
+/** Win-probability labels in input order; only a complete distribution is made to sum to 100. */
 export function formatProbabilitySet(
   values: readonly (number | null | undefined)[],
 ): string[] {
@@ -510,10 +428,8 @@ function partyBucket(party: string | null | undefined): string | null {
 }
 
 /**
- * Win probability for one candidate in a comparison. The named predicted
- * winner gets the headline probability; anyone else only gets a party
- * probability when their party is unambiguous — exactly one active candidate
- * from that party — because a party's chance is not any one member's chance.
+ * Win probability for one candidate. A party's chance is used only when they
+ * are its one active candidate.
  */
 export function candidateForecastProbability(
   candidate: Pick<Candidate, "name" | "party">,
@@ -538,10 +454,6 @@ export function candidateForecastProbability(
   );
   return typeof match?.[1] === "number" ? match[1] : undefined;
 }
-
-// ---------------------------------------------------------------------------
-// Candidate slugs
-// ---------------------------------------------------------------------------
 
 export interface ResolvedCandidate {
   candidate: Candidate | null;
@@ -576,17 +488,12 @@ export function resolveCandidate(
   };
 }
 
-/**
- * Active candidates named in a `?candidates=` list (current or legacy slugs),
- * in neutral order. Falls back to every active candidate when none match.
- */
+/** Active candidates in a `?candidates=` list (current or legacy slugs), or all when none match. */
 export function selectComparedCandidates(
   race: Pick<Race, "candidates"> | null | undefined,
   param: string | null | undefined,
 ): Candidate[] {
-  const active = neutralCandidateOrder(
-    uniqueCandidatesByName(race?.candidates).filter((c) => !c.withdrawn),
-  );
+  const active = activeCandidates(race?.candidates);
   const slugs = (param ?? "")
     .split(",")
     .map((value) => value.trim())
@@ -604,10 +511,6 @@ export function selectComparedCandidates(
   );
   return selected.length > 0 ? selected : active;
 }
-
-// ---------------------------------------------------------------------------
-// Structured data
-// ---------------------------------------------------------------------------
 
 const ELECTIONS_CRUMB = { name: "Elections", url: `${SITE_ORIGIN}/elections/` };
 
@@ -633,11 +536,7 @@ const SITE_ENTITY = {
   url: `${SITE_ORIGIN}/`,
 };
 
-/**
- * schema.org JSON-LD for a race page: a WebPage with an
- * Elections › Race breadcrumb. Deliberately factual — no ratings, forecasts,
- * or candidate ordering.
- */
+/** JSON-LD for a race page. Deliberately factual: no ratings, forecasts or candidate ordering. */
 export function raceJsonLd(race: Race): Record<string, unknown> {
   const url = `${SITE_ORIGIN}/races/${race.id}/`;
   const name = raceDisplayTitle(race);
@@ -673,10 +572,7 @@ export function politicalPartyName(
   return /\bparty\b/i.test(trimmed) ? trimmed : `${trimmed} Party`;
 }
 
-/**
- * schema.org JSON-LD for a candidate page: a ProfilePage whose main entity is
- * the candidate (Person), with an Elections › Race › Candidate breadcrumb.
- */
+/** JSON-LD for a candidate page: a ProfilePage about the Person, with breadcrumbs. */
 export function candidateJsonLd(
   race: Race,
   candidate: Candidate,
@@ -722,18 +618,9 @@ export function candidateJsonLd(
   };
 }
 
-// ---------------------------------------------------------------------------
-// Social share image
-// ---------------------------------------------------------------------------
-
 export const SITE_SHARE_IMAGE = `${SITE_ORIGIN}/og-image.png`;
 
-/**
- * Headshot hosts that reliably serve a real portrait to link-preview
- * crawlers: Ballotpedia's S3 bucket, Wikimedia (via its thumbnail service),
- * and Congress's official bioguide photos. Anything else (campaign sites,
- * CDNs that block hotlinking, partisan guides) falls back to the site image.
- */
+/** Hosts that reliably serve a portrait to link-preview crawlers; others use the site image. */
 function isKnownGoodHeadshot(url: string): boolean {
   try {
     const parsed = new URL(url);
@@ -750,11 +637,7 @@ function isKnownGoodHeadshot(url: string): boolean {
   }
 }
 
-/**
- * og:image / twitter:card for a candidate page. A headshot is small and
- * portrait-shaped, so it uses the compact "summary" card; without a reliable
- * headshot the page shares the site image as a large card.
- */
+/** og:image and twitter:card: a small headshot takes the "summary" card, the site image the large one. */
 export function candidateShareImage(
   candidate: Pick<Candidate, "image_url"> | null | undefined,
 ): { image: string; card: "summary" | "summary_large_image" } {
@@ -772,17 +655,9 @@ export function jsonLdScript(data: unknown): string {
   )}</script>`;
 }
 
-// ---------------------------------------------------------------------------
-// Display text
-// ---------------------------------------------------------------------------
-
-// Research prose cites sources inline: "(https://a.gov/x; https://b.com/y)",
-// "[Source: https://…]", "(Official campaign policy page: https://…)" or a
-// trailing "Sources: https://a and https://b". The page shows those as links
-// instead of printing them. This is a hand-written scanner rather than one big
-// regex: every step consumes input, and a URL or label that runs past its cap
-// abandons the attempt, so the work is linear in the text length (an earlier
-// regex here was flagged for catastrophic backtracking).
+// Inline citations like "(https://a.gov/x; https://b.com/y)" or "Sources: …" are
+// shown as links. This is a hand-written scanner because a regex here
+// backtracked catastrophically; every step consumes input, so it stays linear.
 
 /** Longest URL the scanner will read; anything longer is not a citation. */
 const MAX_URL_LENGTH = 2048;
@@ -807,10 +682,8 @@ function isUrlStart(text: string, index: number): boolean {
 }
 
 /**
- * End index (exclusive) of the URL starting at `start`, -1 when it is not a
- * usable URL, or URL_TOO_LONG when no terminator appears within the cap. URL bodies may contain commas ("election,_2026") and balanced
- * parentheses ("Name_(politician)"); a closing bracket with no opener ends the
- * URL, and trailing sentence punctuation is not part of it.
+ * End index (exclusive) of the URL at `start`, -1 when unusable, or
+ * URL_TOO_LONG. Commas and balanced parentheses belong to the URL.
  */
 function readUrl(text: string, start: number): number {
   let parens = 0;
@@ -845,10 +718,7 @@ function skipSpaces(text: string, index: number): number {
   return i;
 }
 
-/**
- * Index of the URL after an optional short "Label:" at `index` (e.g.
- * "Source:", "campaign homepage content recovered from that page:"), or -1.
- */
+/** Index of the URL after an optional short "Label:" at `index`, or -1. */
 function urlAfterLabel(text: string, index: number): number {
   if (isUrlStart(text, index)) return index;
   const limit = Math.min(text.length, index + MAX_LABEL_LENGTH);
@@ -864,11 +734,7 @@ function urlAfterLabel(text: string, index: number): number {
   return -1;
 }
 
-/**
- * Parse a run of cited URLs starting at `index`: URL, then any number of
- * separators (";", ",", "and") each followed by an optionally labelled URL.
- * Returns the URLs and where the run ends (after its last URL).
- */
+/** The URLs of a citation run at `index` ("url; label: url and url") and where it ends. */
 function readUrlList(
   text: string,
   index: number,
@@ -915,10 +781,8 @@ function extractCitations(text: string): Citations {
   const urls: string[] = [];
   let prose = "";
   let copied = 0;
-  // 1. Bracketed groups holding nothing but (optionally labelled) URLs.
-  // After a URL runs past the length cap, brackets inside that same unbroken
-  // run are not retried: thousands of characters with no space are not prose,
-  // and retrying each one would make "(http://(http://…" quadratic-ish.
+  // 1. Bracketed groups holding nothing but URLs. Brackets inside an over-long
+  // URL are not retried, which would make "(http://(http://…" quadratic.
   let skipUntil = 0;
   for (let i = 0; i < text.length; i += 1) {
     const open = text[i];
@@ -962,10 +826,8 @@ function extractCitations(text: string): Citations {
 }
 
 /**
- * Undo JSON escapes that leaked into stored prose (`\"`, `\'`, `\u2019`,
- * `\n`). A backslash-letter pair only counts as a leaked `\n`/`\t`/`\r` when
- * the text shows other JSON-escape evidence or the backslash does not follow a
- * word character or colon — so a path like "C:\new" survives.
+ * Undo JSON escapes that leaked into stored prose. A backslash-letter pair
+ * needs other evidence of escaping, so a path like "C:\new" survives.
  */
 export function unescapeLeakedJson(text: string): string {
   const evidence = /\\["']|\\u[0-9a-fA-F]{4}|\\n\\n|[.!?]\\[nrt]/.test(text);
@@ -980,11 +842,7 @@ export function unescapeLeakedJson(text: string): string {
     });
 }
 
-/**
- * Collapse runs of spaces and remove a space left before punctuation by a
- * removed citation ("seat (https://…)." → "seat."). Punctuation that starts
- * an emoticon or another bracket (":)", ";(") keeps its space.
- */
+/** Tidy the spaces a removed citation leaves ("seat ." -> "seat."), sparing emoticons like ":)". */
 export function tidySpacing(text: string): string {
   return text
     .replace(/[ \t\u00a0]{2,}/g, " ")
@@ -992,23 +850,12 @@ export function tidySpacing(text: string): string {
     .trim();
 }
 
-/**
- * Prose as it should be read on the page: leaked JSON escapes undone and
- * URL-only citations removed (render those with `splitSourcedText`).
- */
+/** Prose for display: JSON escapes undone and URL-only citations removed. */
 export function cleanDisplayText(text: string | null | undefined): string {
   if (typeof text !== "string") return "";
   return tidySpacing(extractCitations(unescapeLeakedJson(text)).prose);
 }
 
-/** Hostname without a leading "www.", or the input when it is not a URL. */
-export function sourceHostname(url: string): string {
-  try {
-    return new URL(url).hostname.replace(/^www\./, "");
-  } catch {
-    return url;
-  }
-}
 export interface SourcedText {
   /** Readable paragraphs with inline URL citations removed. */
   paragraphs: string[];
@@ -1016,11 +863,7 @@ export interface SourcedText {
   sources: { url: string; label: string }[];
 }
 
-/**
- * Turn one long research paragraph with inline "(https://…)" citations into
- * short paragraphs plus a deduplicated source list. Paragraphs break at
- * sentence boundaries once they pass `targetLength` characters.
- */
+/** Split a long cited paragraph into short ones plus a deduplicated source list. */
 export function splitSourcedText(
   text: string | null | undefined,
   targetLength = 320,
@@ -1033,7 +876,7 @@ export function splitSourcedText(
   for (const url of urls) {
     if (seen.has(url)) continue;
     seen.add(url);
-    sources.push({ url, label: sourceHostname(url) });
+    sources.push({ url, label: hostname(url, url) });
   }
   const prose = tidySpacing(raw);
   const blocks = prose
@@ -1066,19 +909,14 @@ export function splitSourcedText(
 /** Placeholder strings research data sometimes carries instead of a null. */
 const PLACEHOLDER_TEXT = new Set(["null", "none", "undefined", "n/a"]);
 
-/**
- * "Office · District · Jurisdiction" without repeating a place (for Senate
- * races the district is the seat class from `senateSeatLabel`): a part that
- * another part already contains ("10th Congressional District" inside
- * "Florida's 10th Congressional District") is dropped.
- */
+/** "Office · District · Jurisdiction", dropping a part another part already contains. */
 export function raceLocationLabel(
   race: Pick<Race, "office" | "district" | "jurisdiction"> &
     Partial<Pick<Race, "id" | "state" | "election_date">>,
 ): string {
   // Senate "districts" are free research text ("Statewide (Class 1 seat)",
   // sometimes wrong); the seat class comes from a fixed table instead.
-  const isSenate = /senate/i.test(race.office ?? "");
+  const isSenate = classifyOffice(race.office) === "senate";
   const district = isSenate
     ? race.id
       ? senateSeatLabel({ ...race, id: race.id })
@@ -1099,26 +937,14 @@ export function raceLocationLabel(
   return kept.join(" · ");
 }
 
-// ---------------------------------------------------------------------------
-// Build-time page payloads
-// ---------------------------------------------------------------------------
-
-/** Pipeline bookkeeping no public page reads. */
-function withoutPipelineFields(race: Race): Race {
+/** The race as the race page embeds it: everything shown, minus pipeline internals. */
+export function raceDetailPayload(race: Race): Race {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const { pipeline_state, run_audit, agent_metrics, ...rest } = race;
   return rest as Race;
 }
 
-/** The race as the race page embeds it: everything shown, minus pipeline internals. */
-export function raceDetailPayload(race: Race): Race {
-  return withoutPipelineFields(race);
-}
-
-/**
- * The race as a candidate page embeds it: the race header fields, the one
- * candidate in full, and only name/party/photo/status for everyone else.
- */
+/** What a candidate page embeds: the race header and that one candidate in full. */
 export function candidatePagePayload(race: Race, slug: string): Race {
   const { candidate } = resolveCandidate(race, slug);
   const {
@@ -1129,7 +955,7 @@ export function candidatePagePayload(race: Race, slug: string): Race {
     reviews,
     validation_grade,
     ...header
-  } = withoutPipelineFields(race);
+  } = raceDetailPayload(race);
   void description;
   void polling;
   void polling_note;
@@ -1154,13 +980,9 @@ export function candidatePagePayload(race: Race, slug: string): Race {
   } as Race;
 }
 
-/**
- * The race as the compare page embeds it: the fields the comparison shows
- * (positions with their sources, background, donor and voting summaries,
- * the forecast headline) without the race overview, polls, or reviews.
- */
+/** What the compare page embeds: no race overview, polls or reviews. */
 export function comparePagePayload(race: Race): Race {
-  const base = withoutPipelineFields(race);
+  const base = raceDetailPayload(race);
   return {
     id: base.id,
     schema_version: base.schema_version,
