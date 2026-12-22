@@ -35,6 +35,8 @@ COPY services/races-api/rate_limit.py .
 COPY services/races-api/live_feeds.py .
 COPY services/races-api/routers ./routers
 COPY shared /app/shared
+# Directory of sitting officials, to check and price research requests.
+COPY web/src/lib/officials /app/officials_data
 COPY pipeline_client/__init__.py /app/pipeline_client/__init__.py
 COPY pipeline_client/logging_utils.py /app/pipeline_client/logging_utils.py
 COPY pipeline_client/backend/__init__.py /app/pipeline_client/backend/__init__.py
@@ -49,7 +51,8 @@ RUN useradd --create-home --shell /usr/sbin/nologin app \
 USER app
 
 ENV PYTHONUNBUFFERED=1 \
-    DATA_DIR=/app/data/published/
+    DATA_DIR=/app/data/published/ \
+    OFFICIALS_DATA_DIR=/app/officials_data
 
 EXPOSE 8080
 

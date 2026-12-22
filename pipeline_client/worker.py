@@ -31,7 +31,7 @@ from typing import Any, Optional, Set
 
 from dotenv import load_dotenv
 
-from shared.config import FIRESTORE_QUEUE_COLLECTION
+from shared.config import FIRESTORE_QUEUE_COLLECTION, OFFICIALS_RUNNER
 
 load_dotenv(dotenv_path=Path(__file__).resolve().parents[1] / ".env")
 
@@ -432,6 +432,14 @@ def _pending_items(db: Any, runner: str, limit: int = 50):
     return items[:limit]
 
 
+def _next_items(db: Any, capacity: int) -> list:
+    """Races first, then officials research, which only the long-lived local worker runs."""
+    items = _pending_items(db, _RUNNER, limit=_poll_window(capacity))[:capacity]
+    if _RUNNER == "local" and not _ONCE and len(items) < capacity:
+        items += _pending_items(db, OFFICIALS_RUNNER, limit=_poll_window(capacity))[: capacity - len(items)]
+    return items
+
+
 async def _process_one(
     db: Any,
     gcs: Any,
@@ -450,7 +458,7 @@ async def _process_one(
         claimed = await asyncio.to_thread(claim_item, db, item_ref, lease_owner, runner)
         if not claimed:
             return  # lost the race / already terminal
-        race_id = claimed.get("race_id", "?")
+        race_id = claimed.get("race_id") or claimed.get("slug", "?")
         logger.info("Worker leased %s (race %s)", item_id, race_id)
         try:
             reason = await process_claimed_item(db, gcs, bucket, item_id, claimed, lease_owner, runner=runner)
@@ -523,7 +531,7 @@ async def run_worker() -> None:
                 data = doc.to_dict() if getattr(doc, "exists", False) else None
                 items = [(queue_item_id, data)] if isinstance(data, dict) and capacity > 0 else []
             else:
-                items = _pending_items(db, _RUNNER, limit=_poll_window(capacity))[:capacity] if capacity > 0 else []
+                items = _next_items(db, capacity) if capacity > 0 else []
         except Exception:  # noqa: BLE001
             logger.exception("Failed to poll pipeline_queue")
             items = []
@@ -535,9 +543,8 @@ async def run_worker() -> None:
                 break
             if item_id in seen_ids:
                 continue
-            task = asyncio.create_task(
-                _process_one(db, gcs, bucket, item_id, item_data, sem, _RUNNER, auth_gate), name=item_id
-            )
+            runner = OFFICIALS_RUNNER if item_data.get("runner") == OFFICIALS_RUNNER else _RUNNER
+            task = asyncio.create_task(_process_one(db, gcs, bucket, item_id, item_data, sem, runner, auth_gate), name=item_id)
             in_flight.add(task)
             task.add_done_callback(in_flight.discard)
             started = True

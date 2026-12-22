@@ -274,6 +274,7 @@ web/screenshots/
 web/static/sitemap.xml
 web/static/forecast/
 web/static/races/
+web/static/official_research/
 
 # Mac/Linux
 web/.DS_Store

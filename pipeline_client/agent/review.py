@@ -322,9 +322,15 @@ async def _run_single_review(
     research_effort_context_text: str = "",
     correction_goal: str = "No correction goal was supplied.",
     failure_sink: Optional[List[Dict[str, Any]]] = None,
+    prompts: Optional[tuple[str, str]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Run a single review agent role (see REVIEW_PROVIDERS)."""
+    """Run a single review agent role (see REVIEW_PROVIDERS).
+
+    ``prompts`` is a (system, user) pair that replaces the race review prompts;
+    the officials pipeline uses it to review one sitting official.
+    """
     log = make_logger(on_log)
+    system_prompt = REVIEW_SYSTEM
     user_prompt = REVIEW_USER.format(
         race_id=race_id,
         profile_json=profile_json,
@@ -334,6 +340,8 @@ async def _run_single_review(
         correction_goal=correction_goal,
         max_flags=REVIEW_MAX_FLAGS,
     )
+    if prompts:
+        system_prompt, user_prompt = prompts
     if provider not in _REVIEW_ROLES:
         return None
     model_name = normalize_model_id(model_override) or _review_model_for(provider, cheap_mode=False)
@@ -343,7 +351,7 @@ async def _run_single_review(
         problem = ""
         for attempt in range(2):
             prompt = user_prompt if attempt == 0 else user_prompt + _review_retry_instruction(problem)
-            call_result = await _call_review_model(REVIEW_SYSTEM, prompt, model=model_name, run_budget=run_budget)
+            call_result = await _call_review_model(system_prompt, prompt, model=model_name, run_budget=run_budget)
             if isinstance(call_result, tuple):
                 raw, usage = call_result
             else:

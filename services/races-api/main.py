@@ -35,6 +35,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from rate_limit import limiter, offload_rate_limit_check
 from routers import geocode as geocode_router_module
+from routers import officials as officials_router_module
 from routers import payments as payments_router_module
 from routers import pipeline as pipeline_router_module
 from routers import queue as queue_router_module
@@ -126,6 +127,7 @@ app.include_router(race_versions_router_module.router)
 app.include_router(pipeline_router_module.router)
 app.include_router(research_program_router_module.router)
 app.include_router(results_router_module.router)
+app.include_router(officials_router_module.router)
 
 app.include_router(payments_router_module.router)
 

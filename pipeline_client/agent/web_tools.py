@@ -26,6 +26,7 @@ from .cost import (
     search_provider_exhausted,
 )
 from .run_budget import RunBudget
+from .spend_guard import active_spend_guard
 
 logger = logging.getLogger("pipeline")
 # Wikimedia API policy requires an identifying User-Agent with contact details.
@@ -1114,6 +1115,9 @@ async def _searlo_search(
             if run_budget
             else _SEARLO_ATTEMPT_TIMEOUT_SECONDS
         )
+        guard = active_spend_guard()
+        if guard is not None:
+            await guard.charge_search()
         try:
             resp = await _get_search_client().get(
                 f"https://api.searlo.tech/api/v1/search/{endpoint}",

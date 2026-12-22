@@ -337,7 +337,7 @@ _TIMEOUT_CODES = {"provider_unavailable", "connection_failed", "timeout", "reque
 #: A rename on the pipeline side would otherwise be invisible here: the match
 #: simply stops hitting and the run is filed as UNKNOWN_ERROR, which is exactly
 #: the verdict the taxonomy exists to avoid.
-BUDGET_EXCEPTION_NAMES = frozenset({"RunBudgetExceeded", "TokenBudgetExceeded"})
+BUDGET_EXCEPTION_NAMES = frozenset({"RunBudgetExceeded", "TokenBudgetExceeded", "SpendCapExceeded"})
 CANCELLED_EXCEPTION_NAMES = frozenset({"AgentCancelled"})
 
 

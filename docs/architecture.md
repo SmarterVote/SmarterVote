@@ -162,6 +162,12 @@ an official source, reason, and approver. Known exclusions always return the
 specific audited reason. Read, delete, cancel, and reconciliation routes are not
 subject to admission, so the guard cannot strand an existing record.
 
+Research on sitting officials has its own admin routes, described in
+[pipeline-operations.md](pipeline-operations.md#research-on-sitting-officials):
+`GET /api/officials/budget`, `POST /api/officials/queue`,
+`GET /api/officials/drafts[/{slug}]` and
+`POST /api/officials/{slug}/publish|unpublish`.
+
 ## Published-data API Surface
 
 | Method | Path                       | Purpose                                                   |
@@ -231,6 +237,8 @@ Update/rerun mode adds roster and metadata synchronization before re-researching
 | GCS `drafts/`                         | Agent output awaiting admin review                                           |
 | GCS `races/`                          | Authoritative published race JSON and central `summaries.json` build input  |
 | GCS `retired/`                        | Archived previous versions                                                   |
+| GCS `official_drafts/`, `officials/`  | Drafts and published research on sitting officials                           |
+| Firestore `official_spend`            | Spend ledger and total cap for officials research                            |
 | Firestore `pipeline_queue`            | Durable work routing, leases, dispatch state, and terminal status            |
 | Firestore `pipeline_runs`             | Run status, progress, and logs                                               |
 | Firestore `rate_limits`               | Shared transactional API throttling counters with TTL cleanup                |
@@ -239,8 +247,8 @@ Update/rerun mode adds roster and metadata synchronization before re-researching
 
 GCS `checkpoints/` (continuation handoff) and `artifacts/` (run artifacts) are
 also worker-written. The `pipeline-job-<env>` service account can read the whole
-data bucket but can write only `drafts/`, `retired/`, `checkpoints/`, and
-`artifacts/` (an IAM-conditioned `roles/storage.objectAdmin`,
+data bucket but can write only `drafts/`, `official_drafts/`, `retired/`,
+`checkpoints/`, and `artifacts/` (an IAM-conditioned `roles/storage.objectAdmin`,
 `infra/pipeline-job.tf`). Publishing to `races/` and maintaining
 `races/summaries.json` is done only by races-api. The local Docker worker uses
 the workstation's ADC and is not bound by this.
