@@ -9,73 +9,47 @@ import gcs_helpers
 from auth import verify_token
 from fastapi import APIRouter, Depends, HTTPException, Request
 from request_models import BatchPublishRequest, validate_race_id
-
-# Imported as the package (not `from .helpers import _assert_publishable_race`) so that
-# `unittest.mock.patch("routers.races_admin._assert_publishable_race", ...)` -- used by
-# existing tests -- still takes effect here. Safe under circular import: this submodule
-# is only loaded from `routers/races_admin/__init__.py`, which registers the package in
-# `sys.modules` before executing its body, and the attribute is only read below at call
-# time (never at import time).
 from routers import races_admin as _races_admin_pkg
 from routers.research_program import assert_race_admitted
 
-from .helpers import _clear_public_race_cache, _published_race_update, _update_summaries_index
+from .helpers import NO_DRAFT_FIELDS, NO_PUBLISHED_FIELDS, _clear_public_race_cache, _update_summaries_index
 
 router = APIRouter()
 logger = logging.getLogger("races_api")
 
 
-def _assert_publishable_race(data: Dict[str, Any], race_id: str | None = None) -> None:
-    """Block publishing drafts that the review gate explicitly failed.
-
-    Delegates through the package namespace (see import comment above) so it
-    remains patchable at ``routers.races_admin._assert_publishable_race``.
-    """
-    _races_admin_pkg._assert_publishable_race(data, race_id)
-
-
 def _published_catalog_update(race_id: str, data: Dict[str, Any], draft_removed: bool) -> Dict[str, Any]:
-    """Firestore catalog fields after publishing; keeps draft fields when a newer draft survived."""
-    update: Dict[str, Any] = {
-        **_published_race_update(),
+    """Catalog fields after publishing; keeps the draft fields when a newer draft survived."""
+    return {
+        "status": "published",
+        "current_run_id": None,
         **firestore_helpers._fs_build_published_catalog_fields(race_id, data),
+        **(NO_DRAFT_FIELDS if draft_removed else {}),
     }
-    if draft_removed:
-        update.update(
-            {
-                "draft_updated_utc": None,
-                "draft_contest_stage": None,
-                "draft_candidate_count": None,
-                "draft_quality_grade": None,
-                "draft_catalog_health": None,
-            }
-        )
-    else:
-        update.pop("draft_updated_at", None)
-    return update
+
+
+def _archive_or_503(race_id: str, prefix: str, label: str) -> None:
+    try:
+        gcs_helpers._gcs_archive_active_if_present(race_id, prefix, label)
+    except RuntimeError as exc:
+        logger.exception("Archiving %s/%s failed; delete aborted", prefix, race_id)
+        raise HTTPException(status_code=503, detail=f"Could not archive the {label} copy; nothing was deleted") from exc
 
 
 @router.delete("/api/races/{race_id}/draft", dependencies=[Depends(verify_token)])
 def delete_draft_race(race_id: str) -> Dict[str, Any]:
-    """Delete a draft race from GCS and update Firestore record."""
+    """Archive and delete a race's draft, then update its catalog record."""
     validate_race_id(race_id)
-    deleted = gcs_helpers._gcs_delete_race_json(race_id, "drafts")
-    if not deleted:
+    _archive_or_503(race_id, "drafts", "draft")
+    if not gcs_helpers._gcs_delete_race_json(race_id, "drafts"):
         raise HTTPException(status_code=404, detail="Draft not found")
-    has_published = gcs_helpers._gcs_get_race_json(race_id, "races") is not None
+    published = gcs_helpers._gcs_get_race_json(race_id, "races")
     update: Dict[str, Any] = {
-        "status": "published" if has_published else "empty",
-        "draft_updated_at": None,
-        "draft_updated_utc": None,
-        "draft_contest_stage": None,
-        "draft_candidate_count": None,
-        "draft_quality_grade": None,
-        "draft_catalog_health": None,
+        "status": "empty" if published is None else "published",
+        **NO_DRAFT_FIELDS,
     }
-    if has_published:
-        published_data = gcs_helpers._gcs_get_race_json(race_id, "races")
-        if isinstance(published_data, dict):
-            update.update(firestore_helpers._fs_build_published_catalog_fields(race_id, published_data))
+    if published is not None:
+        update.update(firestore_helpers._fs_build_published_catalog_fields(race_id, published))
     firestore_helpers._fs_update_race(race_id, update)
     return {"message": f"Draft {race_id} deleted", "id": race_id}
 
@@ -88,8 +62,8 @@ def publish_race(request: Request, race_id: str) -> Dict[str, Any]:
     data = gcs_helpers._gcs_get_race_json(race_id, "drafts")
     if data is None:
         raise HTTPException(status_code=404, detail="Draft not found")
-    _assert_publishable_race(data, race_id)
-    draft_removed = gcs_helpers._publish_race_gcs(race_id, data) is not False
+    _races_admin_pkg._assert_publishable_race(data, race_id)
+    draft_removed = gcs_helpers.publish_race_to_gcs(race_id, data)
     firestore_helpers._fs_update_race(race_id, _published_catalog_update(race_id, data, draft_removed))
     summaries_error = _update_summaries_index({race_id: data})
     _clear_public_race_cache(request)
@@ -107,38 +81,32 @@ def publish_race(request: Request, race_id: str) -> Dict[str, Any]:
 
 @router.post("/api/races/{race_id}/unpublish", dependencies=[Depends(verify_token)])
 def unpublish_race(request: Request, race_id: str) -> Dict[str, Any]:
-    """Remove a race from published (keeps draft).
+    """Take a race off the public site, leaving its draft, or the published copy as the draft.
 
-    Idempotent with respect to the summaries index: when the published blob is
-    already gone (e.g. a previous attempt deleted it and then failed to update
-    races/summaries.json) the index entry is still removed before the 404, so
-    a retry repairs the index instead of leaving the race listed forever.
+    A retry after the blob is gone still removes the index entry before the 404,
+    so a failed index update can be repaired.
     """
     validate_race_id(race_id)
-    has_draft = gcs_helpers._gcs_get_race_json(race_id, "drafts") is not None
-    deleted = gcs_helpers._gcs_delete_race_json(race_id, "races")
-    if not deleted:
+    draft = gcs_helpers._gcs_get_race_json(race_id, "drafts")
+    _archive_or_503(race_id, "races", "published")
+    if draft is None:
+        draft = gcs_helpers._gcs_get_race_json(race_id, "races")
+        if draft is not None and not gcs_helpers._gcs_put_race_json(race_id, "drafts", draft):
+            raise HTTPException(status_code=503, detail="Could not keep the published copy as a draft; nothing was deleted")
+    if not gcs_helpers._gcs_delete_race_json(race_id, "races"):
         summaries_error = _update_summaries_index({race_id: None})
         if summaries_error is None:
             _clear_public_race_cache(request)
         raise HTTPException(status_code=404, detail="Published race not found")
     update: Dict[str, Any] = {
-        "status": "draft" if has_draft else "empty",
-        "published_at": None,
-        "published_updated_utc": None,
-        "published_contest_stage": None,
-        "published_candidate_count": None,
-        "published_quality_grade": None,
-        "published_catalog_health": None,
-        "draft_updated_at": datetime.now(timezone.utc).isoformat() if has_draft else None,
+        "status": "empty" if draft is None else "draft",
+        **NO_PUBLISHED_FIELDS,
+        "draft_updated_at": None,
     }
-    if has_draft:
-        draft_data = gcs_helpers._gcs_get_race_json(race_id, "drafts")
-        if isinstance(draft_data, dict):
-            update.update(firestore_helpers._fs_build_draft_catalog_fields(race_id, draft_data))
+    if draft is not None:
+        update.update(firestore_helpers._fs_build_draft_catalog_fields(race_id, draft))
+        update["draft_updated_at"] = update["draft_updated_at"] or datetime.now(timezone.utc).isoformat()
     firestore_helpers._fs_update_race(race_id, update)
-    # The blob is already gone, so an index failure must not skip the catalog
-    # and cache updates above/below (mirrors publish).
     summaries_error = _update_summaries_index({race_id: None})
     _clear_public_race_cache(request)
     if summaries_error:
@@ -167,17 +135,15 @@ def batch_publish_races(request: Request, payload: BatchPublishRequest) -> Dict[
             if data is None:
                 errors.append({"race_id": race_id, "error": "Draft not found"})
                 continue
-            _assert_publishable_race(data, race_id)
-            draft_removed = gcs_helpers._publish_race_gcs(race_id, data) is not False
+            _races_admin_pkg._assert_publishable_race(data, race_id)
+            draft_removed = gcs_helpers.publish_race_to_gcs(race_id, data)
             updates_for_gcs[race_id] = data
             firestore_helpers._fs_update_race(race_id, _published_catalog_update(race_id, data, draft_removed))
             published.append(race_id)
         except HTTPException as exc:
             errors.append({"race_id": race_id, "error": exc.detail})
         except ValueError:
-            # The publish gate already ran above and reports its message as an
-            # HTTPException; a ValueError here comes from storage, so keep its
-            # text server-side rather than echoing exception strings to the client.
+            # The publish gate reports through HTTPException; this came from storage, so keep its text server-side.
             logger.exception("Batch publish validation failed for %s", race_id)
             errors.append({"race_id": race_id, "error": "Publish validation failed; see server logs"})
         except Exception:

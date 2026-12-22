@@ -30,18 +30,19 @@ import gcs_helpers  # noqa: E402
 
 
 def test_cloud_run_queue_dispatch_records_operation():
-    from routers.queue import _dispatch_if_cloud_run
+    import run_service
 
     db = MagicMock()
-    item_ref = MagicMock()
-    db.collection.return_value.document.return_value = item_ref
-    item = {"id": "item-1", "race_id": "az-senate-2026", "runner": "cloud_run"}
+    item_ref = db.collection.return_value.document.return_value
 
-    with patch(
-        "routers.queue.dispatch_pipeline_job",
-        return_value={"operation_name": "operations/job-1", "metadata": {}},
+    with (
+        patch("firestore_helpers._claim_race_for_run", return_value=None),
+        patch(
+            "run_service.dispatch_pipeline_job",
+            return_value={"operation_name": "operations/job-1", "metadata": {}},
+        ),
     ):
-        result = _dispatch_if_cloud_run(db, item)
+        result = run_service.enqueue_race(db, "az-senate-2026", {"runner": "cloud_run"})["dispatch"]
 
     assert result["dispatch_status"] == "submitted"
     assert result["operation_name"] == "operations/job-1"
@@ -356,6 +357,12 @@ def _build_empty_firestore_mock() -> MagicMock:
 
     db.collection.side_effect = _make_coll
     return db
+
+
+def _assert_marked_cancelled(run_ref: MagicMock) -> None:
+    update = dict(run_ref.update.call_args.args[0])
+    assert update.pop("completed_at") and update.pop("activity_at")
+    assert update == {"status": "cancelled"}
 
 
 def _make_missing_doc_ref() -> MagicMock:
@@ -857,10 +864,10 @@ def test_live_queue_lease_protects_quiet_run_from_stale_reconciliation():
 
 
 def test_race_recheck_treats_unexpired_queue_lease_as_fresh():
-    from routers import races_admin
+    from shared.run_status import has_live_lease
 
     now = datetime.now(timezone.utc)
-    assert races_admin._active_doc_is_fresh(
+    assert has_live_lease(
         {
             "status": "running",
             "progress_updated_at": now - timedelta(hours=3),
@@ -1432,9 +1439,8 @@ def test_queue_allows_requeue_when_running_status_is_stale_terminal_run():
     body = resp.json()
     assert len(body["added"]) == 1
     assert body["errors"] == []
-    updates = [c.args for c in mock_update.call_args_list]
-    assert any(args[0] == "ar-senate-2026" and args[1].get("status") == "draft" for args in updates)
-    # The queued claim is a conditional (last_update_time) write on the race doc.
+    # The dead run is replaced by one conditional (last_update_time) write on the race doc.
+    mock_update.assert_not_called()
     claim = running_ref.update.call_args
     assert claim.args[0]["status"] == "queued"
     assert "option" in claim.kwargs
@@ -1551,9 +1557,8 @@ def test_single_race_run_allows_when_running_status_is_stale_terminal_run():
 
     assert resp.status_code == 200
     assert resp.json()["status"] == "queued"
-    updates = [c.args for c in mock_update.call_args_list]
-    assert any(args[0] == "ar-senate-2026" and args[1].get("status") == "draft" for args in updates)
-    # The queued claim is a conditional (last_update_time) write on the race doc.
+    # The dead run is replaced by one conditional (last_update_time) write on the race doc.
+    mock_update.assert_not_called()
     claim = running_ref.update.call_args
     assert claim.args[0]["status"] == "queued"
     assert "option" in claim.kwargs
@@ -2007,75 +2012,6 @@ def test_list_races_exposes_public_and_draft_quality_separately():
     assert race["has_unpublished_changes"] is True
 
 
-def test_list_races_derives_run_counts_from_pipeline_runs():
-    """The races table run count should reflect canonical pipeline_runs docs, not stale race metadata."""
-    os.environ["SKIP_AUTH"] = "true"
-    os.environ["ADMIN_API_KEY"] = "test-key"
-
-    import main as app_module
-
-    firestore_helpers._fs_db = None
-
-    race_doc = _make_existing_doc(
-        {
-            "race_id": "nh-senate-2026",
-            "status": "published",
-            "total_runs": 0,
-            "last_run_status": None,
-        }
-    )
-    races_coll = MagicMock()
-    races_coll.limit.return_value = races_coll
-    races_coll.stream.return_value = iter([race_doc])
-
-    run_docs = [
-        _make_existing_doc(
-            {
-                "run_id": "run-old",
-                "race_id": "nh-senate-2026",
-                "status": "failed",
-                "completed_at": "2026-05-17T01:00:00+00:00",
-            }
-        ),
-        _make_existing_doc(
-            {
-                "run_id": "run-new",
-                "race_id": "nh-senate-2026",
-                "status": "completed",
-                "completed_at": "2026-05-17T02:00:00+00:00",
-            }
-        ),
-    ]
-    runs_coll = MagicMock()
-    runs_coll.stream.return_value = iter(run_docs)
-
-    db = _build_empty_firestore_mock()
-
-    def _collection(name):
-        if name == "races":
-            return races_coll
-        if name == "pipeline_runs":
-            return runs_coll
-        return MagicMock()
-
-    db.collection.side_effect = _collection
-
-    from fastapi.testclient import TestClient
-
-    with (
-        patch("firestore_helpers._get_fs", return_value=db),
-        patch("gcs_helpers._gcs_list_race_ids", side_effect=lambda prefix: ["nh-senate-2026"] if prefix == "races" else []),
-    ):
-        tc = TestClient(app_module.app)
-        resp = tc.get("/api/races")
-
-    assert resp.status_code == 200
-    race = resp.json()["races"][0]
-    assert race["total_runs"] == 2
-    assert race["last_run_id"] == "run-new"
-    assert race["last_run_status"] == "completed"
-
-
 def test_explicit_recheck_reconciles_stale_running_metadata():
     """The mutation endpoint should reconcile stale running metadata."""
     os.environ["SKIP_AUTH"] = "true"
@@ -2101,6 +2037,7 @@ def test_explicit_recheck_reconciles_stale_running_metadata():
 
     races_coll = MagicMock()
     races_coll.limit.return_value = races_coll
+    races_coll.order_by.return_value = races_coll
     races_coll.stream.return_value = iter([race_doc])
     races_coll.document.return_value = race_ref
 
@@ -2138,7 +2075,10 @@ def test_explicit_recheck_reconciles_stale_running_metadata():
     with (
         patch("firestore_helpers._get_fs", return_value=db),
         patch("gcs_helpers._gcs_get_race_json", side_effect=_gcs_get),
-        patch("gcs_helpers._gcs_list_race_ids", side_effect=lambda prefix: ["ar-senate-2026"] if prefix == "drafts" else []),
+        patch(
+            "gcs_helpers._gcs_list_race_ids",
+            side_effect=lambda prefix, after=None: ["ar-senate-2026"] if prefix == "drafts" else [],
+        ),
         patch("firestore_helpers._fs_update_race") as mock_update,
     ):
         tc = TestClient(app_module.app)
@@ -2374,6 +2314,7 @@ def test_recheck_all_marks_stale_running_races_failed():
 
     races_coll = MagicMock()
     races_coll.limit.return_value = races_coll
+    races_coll.order_by.return_value = races_coll
     races_coll.stream.return_value = iter(race_docs)
     races_coll.document.side_effect = _race_document
 
@@ -2516,6 +2457,7 @@ def test_recheck_all_clears_stale_current_run_for_inactive_race():
 
     races_coll = MagicMock()
     races_coll.limit.return_value = races_coll
+    races_coll.order_by.return_value = races_coll
     races_coll.stream.return_value = iter(race_docs)
     races_coll.document.side_effect = _race_document
 
@@ -2570,7 +2512,7 @@ def test_recheck_all_uses_bounded_cursor_pages():
         doc.id = race_id
         docs.append(doc)
     races_coll = MagicMock()
-    races_coll.limit.return_value.stream.return_value = iter(docs)
+    races_coll.order_by.return_value.limit.return_value.stream.return_value = iter(docs)
     db = _build_empty_firestore_mock()
     db.collection.side_effect = lambda name: races_coll if name == "races" else MagicMock()
 
@@ -2677,6 +2619,7 @@ def test_recheck_all_reconciles_empty_to_draft_from_storage():
 
     races_coll = MagicMock()
     races_coll.limit.return_value = races_coll
+    races_coll.order_by.return_value = races_coll
     races_coll.stream.return_value = iter(race_docs)
     races_coll.document.side_effect = _race_document
 
@@ -2721,6 +2664,7 @@ def test_recheck_all_backfills_catalog_for_gcs_only_race():
 
     races_coll = MagicMock()
     races_coll.limit.return_value = races_coll
+    races_coll.order_by.return_value = races_coll
     races_coll.stream.return_value = iter([])
 
     db = _build_empty_firestore_mock()
@@ -2746,7 +2690,10 @@ def test_recheck_all_backfills_catalog_for_gcs_only_race():
 
     with (
         patch("firestore_helpers._get_fs", return_value=db),
-        patch("gcs_helpers._gcs_list_race_ids", side_effect=lambda prefix: ["az-senate-2026"] if prefix == "races" else []),
+        patch(
+            "gcs_helpers._gcs_list_race_ids",
+            side_effect=lambda prefix, after=None: ["az-senate-2026"] if prefix == "races" else [],
+        ),
         patch("gcs_helpers._gcs_get_race_json", side_effect=_gcs_get),
         patch("firestore_helpers._fs_update_race") as mock_update,
     ):
@@ -2834,7 +2781,7 @@ def test_publish_race_clears_draft_timestamp():
     with (
         patch("firestore_helpers._get_fs", return_value=_build_empty_firestore_mock()),
         patch("gcs_helpers._gcs_get_race_json", return_value=draft_json),
-        patch("gcs_helpers._publish_race_gcs"),
+        patch("gcs_helpers.publish_race_to_gcs"),
         patch("firestore_helpers._fs_update_race") as mock_update,
     ):
         tc = TestClient(app_module.app)
@@ -2868,7 +2815,7 @@ def test_publish_race_rejects_failed_validation_grade():
     with (
         patch("firestore_helpers._get_fs", return_value=_build_empty_firestore_mock()),
         patch("gcs_helpers._gcs_get_race_json", return_value=draft_json),
-        patch("gcs_helpers._publish_race_gcs") as mock_publish,
+        patch("gcs_helpers.publish_race_to_gcs") as mock_publish,
         patch("firestore_helpers._fs_update_race") as mock_update,
     ):
         tc = TestClient(app_module.app)
@@ -3016,7 +2963,7 @@ def test_batch_publish_skips_failed_validation_grade():
     with (
         patch("firestore_helpers._get_fs", return_value=_build_empty_firestore_mock()),
         patch("gcs_helpers._gcs_get_race_json", side_effect=fake_get),
-        patch("gcs_helpers._publish_race_gcs") as mock_publish,
+        patch("gcs_helpers.publish_race_to_gcs") as mock_publish,
     ):
         tc = TestClient(app_module.app)
         resp = tc.post("/api/races/publish", json={"race_ids": ["ar-senate-2026", "nh-senate-2026"]})
@@ -3241,7 +3188,7 @@ def test_delete_active_run_cancels_matching_queue_item():
 
     assert resp.status_code == 200
     assert resp.json()["message"] == "Run cancelled"
-    assert run_ref.update.call_args.args[0] == {"status": "cancelled"}
+    _assert_marked_cancelled(run_ref)
     queue_update = queue_doc.reference.update.call_args.args[0]
     assert queue_update["status"] == "cancelled"
     assert queue_update["lease_owner"] is None
@@ -3313,7 +3260,7 @@ def test_cancel_run_endpoint_cancels_active_run():
     resp = _call_run_endpoint(db, "post", "/runs/run-x/cancel")
     assert resp.status_code == 200
     assert resp.json()["message"] == "Run cancelled"
-    assert run_ref.update.call_args.args[0] == {"status": "cancelled"}
+    _assert_marked_cancelled(run_ref)
     assert queue_doc.reference.update.call_args.args[0]["status"] == "cancelled"
     db.batch.assert_not_called()
 
@@ -3347,7 +3294,7 @@ def test_delete_run_cancel_only_still_cancels_active_run():
     resp = _call_run_endpoint(db, "delete", "/runs/run-x?cancel_only=true")
     assert resp.status_code == 200
     assert resp.json()["message"] == "Run cancelled"
-    assert run_ref.update.call_args.args[0] == {"status": "cancelled"}
+    _assert_marked_cancelled(run_ref)
 
 
 def test_delete_finished_run_without_cancel_only_still_deletes():
@@ -3414,7 +3361,7 @@ def test_delete_superseded_active_run_does_not_cancel_published_race():
 
     assert resp.status_code == 200
     assert resp.json()["message"] == "Run cancelled"
-    assert run_ref.update.call_args.args[0] == {"status": "cancelled"}
+    _assert_marked_cancelled(run_ref)
     queue_update = queue_doc.reference.update.call_args.args[0]
     assert queue_update["status"] == "cancelled"
     assert queue_update["lease_owner"] is None
@@ -3479,7 +3426,7 @@ def test_delete_race_scoped_active_run_cancels_matching_queue_item():
 
     assert resp.status_code == 200
     assert resp.json()["message"] == "Run cancelled"
-    assert run_ref.update.call_args.args[0] == {"status": "cancelled"}
+    _assert_marked_cancelled(run_ref)
     queue_update = queue_doc.reference.update.call_args.args[0]
     assert queue_update["status"] == "cancelled"
     assert queue_update["lease_owner"] is None
@@ -3740,7 +3687,8 @@ def test_cancel_race_cancels_active_queue_item_and_run():
     assert queue_update["lease_expires_at"] is None
     assert queue_update["ttl_at"] > datetime.now(timezone.utc)
 
-    assert run_ref.update.call_count == 1 and run_ref.update.call_args.args[0] == {"status": "cancelled"}
+    assert run_ref.update.call_count == 1
+    _assert_marked_cancelled(run_ref)
     mock_update.assert_not_called()
     race_update = race_ref.update.call_args.args[0]
     assert race_update["status"] == "cancelled"
@@ -4368,7 +4316,7 @@ def test_cancel_run_retries_precondition_while_run_still_active():
 
     assert resp.status_code == 200
     assert run_ref.update.call_count == 2
-    assert run_ref.update.call_args.args[0] == {"status": "cancelled"}
+    _assert_marked_cancelled(run_ref)
 
 
 @pytest.mark.parametrize(
@@ -4476,7 +4424,7 @@ def test_cancel_race_restores_draft_status():
     resp = _call_run_endpoint(db, "post", "/api/races/az-senate-2026/cancel")
 
     assert resp.status_code == 200
-    assert run_ref.update.call_args.args[0] == {"status": "cancelled"}
+    _assert_marked_cancelled(run_ref)
     assert race_ref.update.call_args.args[0]["status"] == "draft"
 
 
@@ -4706,7 +4654,7 @@ def test_batch_publish_hides_storage_value_error_text():
     with (
         patch("firestore_helpers._get_fs", return_value=_build_empty_firestore_mock()),
         patch("gcs_helpers._gcs_get_race_json", return_value=draft_json),
-        patch("gcs_helpers._publish_race_gcs", side_effect=ValueError("secret internals at /srv/app")),
+        patch("gcs_helpers.publish_race_to_gcs", side_effect=ValueError("secret internals at /srv/app")),
     ):
         resp = TestClient(app_module.app).post("/api/races/publish", json={"race_ids": ["ar-senate-2026"]})
 
@@ -4730,7 +4678,7 @@ def test_publish_still_updates_catalog_when_summaries_index_fails():
     with (
         patch("firestore_helpers._get_fs", return_value=_build_empty_firestore_mock()),
         patch("gcs_helpers._gcs_get_race_json", return_value=draft_json),
-        patch("gcs_helpers._publish_race_gcs", return_value=True),
+        patch("gcs_helpers.publish_race_to_gcs", return_value=True),
         patch("gcs_helpers.update_gcs_summaries_json", side_effect=RuntimeError("index conflict")),
         patch("firestore_helpers._fs_update_race") as mock_update,
         patch("routers.races_admin.drafts._clear_public_race_cache") as mock_clear,
@@ -4943,27 +4891,6 @@ def test_delete_race_index_failure_still_deletes_catalog_and_reports_502():
     race_ref.delete.assert_called_once()
 
 
-def test_queue_heals_stale_queued_race_doc():
-    """Race docs use `queued`, not the queue-item `pending`; a stuck `queued` race must heal."""
-    from routers import queue
-    from routers.races_admin import helpers
-
-    assert queue._self_heal_stale_active_race is helpers._self_heal_stale_active_race
-
-    db = MagicMock()
-    run_ref = MagicMock()
-    run_ref.get.return_value = _make_missing_doc_ref().get()
-    db.collection.return_value.document.return_value = run_ref
-    stale = {"status": "queued", "current_run_id": "run-dead", "published_at": "2026-01-01T00:00:00Z"}
-
-    with patch("firestore_helpers._fs_update_race") as fs_update:
-        healed = queue._self_heal_stale_active_race(db, "ga-senate-2026", stale)
-
-    assert healed["status"] == "published"
-    assert healed["current_run_id"] is None
-    fs_update.assert_called_once_with("ga-senate-2026", {"status": "published", "current_run_id": None})
-
-
 def test_queue_hides_unexpected_exception_text():
     with (
         patch("firestore_helpers._get_fs", return_value=_build_empty_firestore_mock()),
@@ -5013,7 +4940,7 @@ def test_publish_rejects_draft_whose_id_differs_from_race_id():
     with (
         patch("firestore_helpers._get_fs", return_value=_build_empty_firestore_mock()),
         patch("gcs_helpers._gcs_get_race_json", return_value=race),
-        patch("gcs_helpers._publish_race_gcs") as publish,
+        patch("gcs_helpers.publish_race_to_gcs") as publish,
     ):
         resp = _admin_test_client().post("/api/races/ga-senate-2026/publish")
     assert resp.status_code == 409
@@ -5133,8 +5060,8 @@ def test_run_race_cloud_run_dispatch_failure_hides_exception_text(caplog):
         patch("firestore_helpers._get_fs", return_value=db),
         patch("routers.races_admin.records.assert_race_admitted"),
         patch("firestore_helpers._claim_race_for_run", return_value=None),
-        patch("routers.races_admin.records.dispatch_pipeline_job", side_effect=RuntimeError(sentinel)),
-        patch("firestore_helpers._fs_update_race") as fs_update,
+        patch("run_service.dispatch_pipeline_job", side_effect=RuntimeError(sentinel)),
+        patch("firestore_helpers._settle_race_after_run_stop") as settle,
         caplog.at_level(logging.ERROR, logger="races_api"),
     ):
         resp = _admin_test_client().post("/api/races/ga-senate-2026/run", json={"runner": "cloud_run"})
@@ -5148,9 +5075,7 @@ def test_run_race_cloud_run_dispatch_failure_hides_exception_text(caplog):
     assert queue_update["error"] == "Cloud Run Job dispatch failed"
     assert "ttl_at" in queue_update
     assert sentinel not in json.dumps(queue_update, default=str)
-    fs_update.assert_called_once_with(
-        "ga-senate-2026", {"status": "failed", "current_run_id": None, "last_run_status": "failed"}
-    )
+    settle.assert_called_once_with(db, "ga-senate-2026", queue_ref.set.call_args.args[0]["run_id"], "failed")
     assert sentinel in caplog.text
 
 

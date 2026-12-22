@@ -17,11 +17,8 @@ from .run_budget import RunBudgetExceeded
 #          "model_breakdown": {model: {"prompt_tokens": int, "completion_tokens": int}}}
 _cost_ctx: ContextVar[Optional[Dict[str, Any]]] = ContextVar("_cost_ctx", default=None)
 _phase_ctx: ContextVar[str] = ContextVar("_phase_ctx", default="unattributed")
-# Cost *attribution* buckets by phase family; cost *budgeting* keys on the
-# unabbreviated label, which is unique per unit of work. Each issue unit runs in
-# its own asyncio task, so the ContextVar copy is already unit-scoped — budgeting
-# by family made all 84 candidate/issue pairs in a large House race share one
-# allowance, and whichever candidate ran last was starved into empty verdicts.
+# Cost *attribution* uses the phase family; *budgeting* uses the full label, so issue units do not share one
+# allowance.
 _unit_ctx: ContextVar[str] = ContextVar("_unit_ctx", default="unattributed")
 
 _DEFAULT_INPUT_PER_M = 2.50
@@ -29,11 +26,8 @@ _DEFAULT_OUTPUT_PER_M = 10.00
 
 # Paid web-search pricing, per call.
 SERPER_COST_PER_CALL_USD = 0.001
-# Searlo is the primary search provider. Web and image search each cost one
-# credit (https://searlo.tech/docs); credit packs run $0.20-$0.80 per 1,000
-# (https://searlo.tech/pricing). The default is the headline $0.40/1K rate
-# (Builder pack: $29.99 / 75,000 credits); set SEARLO_COST_PER_CALL_USD to
-# match the pack actually purchased.
+# One credit per web or image search, at the Builder pack rate (https://searlo.tech/pricing). Set
+# SEARLO_COST_PER_CALL_USD to match the pack bought.
 DEFAULT_SEARLO_COST_PER_CALL_USD = 0.0004
 _SEARLO_COST_ENV = "SEARLO_COST_PER_CALL_USD"
 
@@ -257,19 +251,14 @@ def total_token_budget_reached() -> bool:
     return used >= config.max_total_tokens or unit_used >= config.max_unit_tokens
 
 
-# The run token ceiling is soft at first: the agent loop nudges the model to
-# finalize. Some calls (reviews, forced finalization turns, other phases) keep
-# spending after the nudge, so past this multiple of the ceiling every further
-# model call is refused outright.
+# The token ceiling only nudges the model to finish; past this multiple of it every further model call is refused.
 TOKEN_HARD_LIMIT_MULTIPLIER = 1.25
 
 
 class TokenBudgetExceeded(RunBudgetExceeded):
     """Raised when a run has spent well past its token ceiling.
 
-    Subclasses ``RunBudgetExceeded`` so every phase that already lets budget
-    exhaustion propagate does so here too. Unlike a deadline, waiting does not
-    help, so the handler fails the run instead of handing off a continuation.
+    Waiting does not help, so the handler fails the run instead of handing off a continuation.
     """
 
 
@@ -313,12 +302,7 @@ def record_token_budget_nudge() -> None:
 
 
 def mark_search_provider_exhausted(provider: str) -> None:
-    """Record that *provider* has reported exhausted credits for this run.
-
-    Run-scoped rather than process-global so a later run re-probes the provider
-    if its account is topped up, and so tests cannot leak the flag into one
-    another through a module-level global.
-    """
+    """Record that *provider* is out of credits. Run-scoped, so a later run tries it again."""
     acc = _cost_ctx.get()
     if acc is None:
         return

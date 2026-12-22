@@ -1,9 +1,4 @@
-"""Typed failures for external pipeline services.
-
-These errors let orchestration distinguish work that should be retried by a
-later invocation from permanent request or policy failures. They deliberately
-carry no provider response body so API and queue logs do not leak secrets.
-"""
+"""Typed pipeline failures. They carry no provider response body, so logs do not leak secrets."""
 
 from __future__ import annotations
 
@@ -27,3 +22,18 @@ class RetryableProviderError(ProviderError):
 
 class PermanentProviderError(ProviderError):
     """Request or policy failure that retrying unchanged will not fix."""
+
+
+# Matched by name because two of these are defined in the backend, which imports the agent.
+_CONTROL_FLOW_EXCEPTION_NAMES = {
+    "AgentCancelled",
+    "HandoffFailed",
+    "HandoffTriggered",
+    "PipelineWorkRemaining",
+    "RunBudgetExceeded",
+}
+
+
+def is_control_flow_exception(exc: BaseException) -> bool:
+    """True for exceptions that steer the run (cancel, handoff, budget), subclasses included."""
+    return any(cls.__name__ in _CONTROL_FLOW_EXCEPTION_NAMES for cls in type(exc).__mro__)

@@ -17,8 +17,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  security:
-    name: Secret Scan
+  static-checks:
+    name: Static Checks
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -39,12 +39,45 @@ jobs:
             exit 1
           fi
 
+      # Runs before any install or terraform init, so only the checkout is scanned.
       - name: Scan repository for secrets
         run: |
           docker run --rm \
             -v "$PWD:/repo" \
             ghcr.io/gitleaks/gitleaks:v8.29.0@sha256:71d3ee5990f2176f763b438298453fc37e87b119122045e176ca9d44ff00b08b \
             dir --redact --no-banner /repo
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
+        with:
+          terraform_version: 1.9.0
+
+      - name: Terraform Format Check
+        run: |
+          cd infra
+          terraform fmt -check -recursive
+
+      - name: Terraform Validate
+        run: |
+          cd infra
+          terraform init -backend=false
+          terraform validate
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: design-system/package-lock.json
+
+      - name: Install design-system dependencies
+        run: cd design-system && npm ci
+
+      - name: Type check design system
+        run: cd design-system && npm run typecheck
+
+      - name: Build design system
+        run: cd design-system && npm run build
 
   dependency-audit:
     name: Dependency Audit
@@ -92,6 +125,12 @@ jobs:
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements-constraints.txt
+            requirements-mcp.txt
+            pipeline_client/backend/requirements.txt
+            services/races-api/requirements.txt
 
       - name: Install dependencies
         run: |
@@ -99,11 +138,17 @@ jobs:
           pip install -c requirements-constraints.txt -r pipeline_client/backend/requirements.txt
           pip install -c requirements-constraints.txt -r services/races-api/requirements.txt
           pip install -c requirements-constraints.txt -r requirements-mcp.txt
-          pip install -c requirements-constraints.txt pytest pytest-asyncio pytest-cov httpx "mypy==1.15.0"
+          pip install -c requirements-constraints.txt pytest pytest-asyncio pytest-cov pytest-xdist httpx "mypy==1.15.0"
+
+      - name: Check web/src/lib/types.ts mirrors shared/models.py and shared/pipeline_options.py
+        run: PYTHONPATH=. python scripts/check_type_sync.py
+
+      - name: Check web/src/lib/config/modelCatalog.ts is regenerated
+        run: PYTHONPATH=. python scripts/generate_model_catalog_ts.py --check
 
       - name: Run pipeline tests
         run: |
-          PYTHONPATH=. python -m pytest tests -v \
+          PYTHONPATH=. python -m pytest tests -v -n auto \
             --ignore=tests/test_races_api_admin.py \
             --cov=pipeline_client --cov=shared --cov=smartervote_mcp \
             --cov-report=term-missing --cov-report=json:coverage.json --cov-fail-under=70
@@ -122,12 +167,7 @@ jobs:
           python -m black --check shared smartervote_mcp services/races-api tests pipeline_client officials_discovery scripts
           python -m isort --check-only shared smartervote_mcp services/races-api tests pipeline_client officials_discovery scripts
 
-  # The release containers (services/races-api/Dockerfile and
-  # pipeline_client/Dockerfile.worker) run python:3.14-slim, while the gated
-  # test jobs above run 3.11. This job runs the same suites on the production
-  # interpreter so a 3.14-only break (stdlib/typing changes, wheels) fails CI
-  # instead of the deployed image. Coverage, formatting and mypy stay on the
-  # 3.11 jobs.
+  # The release containers run python:3.14-slim, so the suites must pass there as well as on 3.11.
   test-runtime-python:
     name: Test on Runtime Python (3.14)
     runs-on: ubuntu-latest
@@ -140,6 +180,13 @@ jobs:
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.14"
+          cache: pip
+          cache-dependency-path: |
+            requirements-constraints.txt
+            requirements-mcp.txt
+            pipeline_client/backend/requirements.txt
+            services/races-api/requirements.txt
+            services/races-api/test-requirements.txt
 
       - name: Install dependencies
         run: |
@@ -148,43 +195,16 @@ jobs:
           pip install -c requirements-constraints.txt -r services/races-api/requirements.txt
           pip install -c requirements-constraints.txt -r services/races-api/test-requirements.txt
           pip install -c requirements-constraints.txt -r requirements-mcp.txt
-          pip install -c requirements-constraints.txt pytest pytest-asyncio httpx
+          pip install -c requirements-constraints.txt pytest pytest-asyncio pytest-xdist httpx
 
       - name: Run pipeline tests
         run: |
-          PYTHONPATH=. python -m pytest tests -q --ignore=tests/test_races_api_admin.py
+          PYTHONPATH=. python -m pytest tests -q -n auto --ignore=tests/test_races_api_admin.py
 
       - name: Run races API tests
         run: |
           cd services/races-api
           PYTHONPATH=../.. python -m pytest . ../../tests/test_races_api_admin.py -q
-
-  type-sync:
-    name: Frontend/Backend Type Sync
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: "3.11"
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -c requirements-constraints.txt -r pipeline_client/backend/requirements.txt
-
-      - name: Check web/src/lib/types.ts mirrors shared/models.py and shared/pipeline_options.py
-        run: PYTHONPATH=. python scripts/check_type_sync.py
-
-      # The frontend's model catalog is generated from shared/model_catalog.py.
-      # Before it was, the admin model picker silently drifted onto models the
-      # pipeline had already retired.
-      - name: Check web/src/lib/config/modelCatalog.ts is regenerated
-        run: PYTHONPATH=. python scripts/generate_model_catalog_ts.py --check
 
   test-apis:
     name: Test API Services
@@ -196,6 +216,11 @@ jobs:
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements-constraints.txt
+            services/races-api/requirements.txt
+            services/races-api/test-requirements.txt
 
       - name: Test Races API
         run: |
@@ -237,9 +262,7 @@ jobs:
           echo "[]" > web/static/summaries.json
           echo '{"schema_version":"chamber_forecasts.v2","house":"","senate":"","governors":"","chambers":{"house":{"projected_seats":{"Democratic":0,"Republican":0},"tossup_count":0,"competitive_race_count":0},"senate":{"projected_seats":{"Democratic":0,"Republican":0},"tossup_count":0,"competitive_race_count":0},"governors":{"projected_seats":{"Democratic":0,"Republican":0},"tossup_count":0,"competitive_race_count":0}}}' > web/static/chamber_forecasts.json
 
-      # Crawling build: the prerenderer follows every internal link from the
-      # fixed entries and fails on broken links or missing #anchors. It runs
-      # offline against the fixtures above (generate:sitemap reads them).
+      # Fails on broken internal links and missing #anchors, unlike the plain build.
       - name: Build SvelteKit (crawl internal links)
         run: |
           cd web && npm run build:crawl
@@ -255,57 +278,6 @@ jobs:
       - name: Run unit tests
         run: |
           cd web && npm run test:coverage -- --run
-
-  # design-system/ is a standalone React library published for import into
-  # claude.ai/design; the production SvelteKit app does not consume it. That
-  # made it easy to leave ungated — 51 source files with a `typecheck` script
-  # nothing ever ran, while Dependabot kept bumping its dependencies. A break
-  # would only have surfaced the next time someone opened the library by hand.
-  design-system:
-    name: Typecheck Design System
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: "22"
-          cache: "npm"
-          cache-dependency-path: design-system/package-lock.json
-
-      - name: Install dependencies
-        run: cd design-system && npm ci
-
-      - name: Type check
-        run: cd design-system && npm run typecheck
-
-      - name: Build
-        run: cd design-system && npm run build
-
-  terraform-validate:
-    name: Validate Terraform
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Terraform
-        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
-        with:
-          terraform_version: 1.9.0
-
-      - name: Terraform Format Check
-        run: |
-          cd infra
-          terraform fmt -check -recursive
-
-      - name: Terraform Validate
-        run: |
-          cd infra
-          terraform init -backend=false
-          terraform validate
 
   codeql:
     name: CodeQL (${{ matrix.language }})
@@ -363,49 +335,17 @@ jobs:
   quality-summary:
     name: CI Summary
     runs-on: ubuntu-latest
-    needs:
-      [
-        security,
-        dependency-audit,
-        test-pipeline,
-        test-runtime-python,
-        type-sync,
-        test-apis,
-        test-web,
-        design-system,
-        terraform-validate,
-        codeql,
-        release-artifacts,
-      ]
+    needs: [static-checks, dependency-audit, test-pipeline, test-runtime-python, test-apis, test-web, codeql, release-artifacts]
     if: always()
 
     steps:
       - name: Check all gates
         env:
-          SECURITY_RESULT: ${{ needs.security.result }}
-          DEPENDENCY_RESULT: ${{ needs.dependency-audit.result }}
-          PIPELINE_RESULT: ${{ needs.test-pipeline.result }}
-          RUNTIME_PYTHON_RESULT: ${{ needs.test-runtime-python.result }}
-          TYPE_SYNC_RESULT: ${{ needs.type-sync.result }}
-          APIS_RESULT: ${{ needs.test-apis.result }}
-          WEB_RESULT: ${{ needs.test-web.result }}
-          DESIGN_SYSTEM_RESULT: ${{ needs.design-system.result }}
-          TERRAFORM_RESULT: ${{ needs.terraform-validate.result }}
-          CODEQL_RESULT: ${{ needs.codeql.result }}
-          ARTIFACT_RESULT: ${{ needs.release-artifacts.result }}
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          echo "security:            $SECURITY_RESULT"
-          echo "dependency-audit:    $DEPENDENCY_RESULT"
-          echo "test-pipeline:       $PIPELINE_RESULT"
-          echo "runtime-python:      $RUNTIME_PYTHON_RESULT"
-          echo "type-sync:           $TYPE_SYNC_RESULT"
-          echo "test-apis:           $APIS_RESULT"
-          echo "test-web:            $WEB_RESULT"
-          echo "design-system:       $DESIGN_SYSTEM_RESULT"
-          echo "terraform-validate:  $TERRAFORM_RESULT"
-          echo "codeql:              $CODEQL_RESULT"
-          echo "release-artifacts:   $ARTIFACT_RESULT"
-          if [[ "$SECURITY_RESULT" != "success" || "$DEPENDENCY_RESULT" != "success" || "$PIPELINE_RESULT" != "success" || "$RUNTIME_PYTHON_RESULT" != "success" || "$TYPE_SYNC_RESULT" != "success" || "$APIS_RESULT" != "success" || "$WEB_RESULT" != "success" || "$DESIGN_SYSTEM_RESULT" != "success" || "$TERRAFORM_RESULT" != "success" || "$CODEQL_RESULT" != "success" || "$ARTIFACT_RESULT" != "success" ]]; then
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          # Skipped and cancelled jobs count as failures.
+          if ! jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$NEEDS" >/dev/null; then
             echo "❌ One or more CI gates failed"
             exit 1
           fi

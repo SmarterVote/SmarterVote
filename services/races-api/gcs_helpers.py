@@ -38,8 +38,8 @@ def _get_gcs_admin() -> Any:
         return None
 
 
-def _gcs_list_race_ids(prefix: str) -> Optional[List[str]]:
-    """List race IDs (JSON filename stems) under the given GCS prefix."""
+def _gcs_list_race_ids(prefix: str, after: Optional[str] = None) -> Optional[List[str]]:
+    """List every race ID (JSON filename stem) under a GCS prefix, or only those sorting after ``after``."""
     if not _GCS_BUCKET:
         return None
     client = _get_gcs_admin()
@@ -47,15 +47,15 @@ def _gcs_list_race_ids(prefix: str) -> Optional[List[str]]:
         return None
     try:
         bucket = client.bucket(_GCS_BUCKET)
-        # No max_results: the iterator pages through every blob. A fixed cap
-        # silently truncated the listing once the catalog passed 500 contests.
         ids = []
-        for blob in bucket.list_blobs(prefix=f"{prefix}/"):
+        for blob in bucket.list_blobs(prefix=f"{prefix}/", start_offset=f"{prefix}/{after or ''}"):
             filename = blob.name.split("/")[-1]
             if not filename.endswith(".json"):
                 continue
             race_id = filename[:-5]
             if (prefix == "races" and filename == "summaries.json") or race_id in NON_RACE_CATALOG_IDS:
+                continue
+            if after and race_id <= after:
                 continue
             ids.append(race_id)
         return ids
@@ -106,41 +106,16 @@ def _gcs_put_race_json(race_id: str, prefix: str, data: Dict[str, Any]) -> bool:
 
 
 def _gcs_delete_race_json(race_id: str, prefix: str) -> bool:
-    """Delete a race JSON blob from GCS. Returns True if it existed."""
+    """Delete a race JSON blob. Returns False only when it was absent; provider errors propagate."""
     if not _GCS_BUCKET:
         return False
     client = _get_gcs_admin()
     if client is None:
-        return False
+        raise RuntimeError("GCS client is unavailable while deleting race data")
     try:
-        bucket = client.bucket(_GCS_BUCKET)
-        blob = bucket.blob(f"{prefix}/{race_id}.json")
-        if blob.exists():
-            blob.delete()
-            return True
-        return False
-    except Exception as exc:
-        logging.warning("GCS delete %s/%s failed: %s", prefix, race_id, exc)
-        return False
-
-
-def _gcs_archive_race(race_id: str, src_prefix: str, source_label: str) -> bool:
-    """Copy current blob to retired/{race_id}/<ts>-{source_label}.json."""
-    if not _GCS_BUCKET:
-        return False
-    client = _get_gcs_admin()
-    if client is None:
-        return False
-    try:
-        bucket = client.bucket(_GCS_BUCKET)
-        src_blob = bucket.blob(f"{src_prefix}/{race_id}.json")
-        if not src_blob.exists():
-            return False
-        ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        bucket.copy_blob(src_blob, bucket, f"retired/{race_id}/{ts}-{source_label}.json")
+        client.bucket(_GCS_BUCKET).blob(f"{prefix}/{race_id}.json").delete()
         return True
-    except Exception as exc:
-        logging.warning("GCS archive %s/%s failed: %s", src_prefix, race_id, exc)
+    except NotFound:
         return False
 
 
@@ -198,10 +173,7 @@ def _gcs_list_versions(race_id: str) -> List[Dict[str, Any]]:
 def _summary_from_race_data(race_id: str, race_data: Dict[str, Any]) -> Dict[str, Any]:
     """Build one races/summaries.json entry; the single builder every index writer uses.
 
-    ``id`` is always the storage key ``race_id`` -- never the blob's own
-    ``id`` field -- so the entry added on publish is the same one removed on
-    unpublish/delete (both keyed by the URL race_id). A draft whose ``id``
-    disagreed used to leave an orphaned index entry that nothing could remove.
+    ``id`` is the storage key, never the blob's own ``id``, so unpublish and delete find the entry.
     """
     return {
         "id": race_id,
@@ -215,9 +187,6 @@ def _summary_from_race_data(race_id: str, race_data: Dict[str, Any]) -> Dict[str
         "candidates": build_candidate_summaries(race_data),
         "quality_grade": extract_quality_grade(race_data),
         "agent_metrics": build_agent_metrics_summary(race_data),
-        # One shape for every summary writer: this used to be a third hand-copied
-        # field list that silently dropped takeaway, key_reasons, uncertainty and
-        # the forecast panel from summaries.json, which the forecast page reads.
         "forecast": build_forecast_summary(race_data),
     }
 
@@ -323,12 +292,7 @@ def _assert_publishable_race(data: Dict[str, Any], race_id: Optional[str] = None
             detail = f" Remaining steps: {', '.join(str(step) for step in remaining)}." if remaining else ""
             raise ValueError(f"Race draft is operationally incomplete and cannot be published.{detail}")
 
-    # A flag marked `stale` was written against a roster this race no longer
-    # has: reviewer flags address candidates positionally, so once the roster
-    # changes `candidates[N].image_url` points at a different person entirely.
-    # Such a flag is kept in the draft for the audit trail but must not block,
-    # or a refresh that corrects a roster permanently inherits the previous
-    # run's flags and can never be published.
+    # Flags address candidates by position, so a `stale` one (from an earlier roster) may point at someone else.
     error_flags = [
         flag
         for review in data.get("reviews") or []
@@ -342,9 +306,7 @@ def _assert_publishable_race(data: Dict[str, Any], race_id: Optional[str] = None
     validation_grade = data.get("validation_grade")
     if not isinstance(validation_grade, dict):
         return
-    # A grade computed only from reviews of a superseded roster is not a check
-    # of the roster being published, whatever its `passed` value says (grades
-    # stored before the pipeline enforced this can read passed=True).
+    # A grade built only from reviews of an earlier roster says nothing about this one, even with passed=True.
     current_reviews = validation_grade.get("current_review_count")
     stale_reviews = validation_grade.get("stale_review_count")
     if current_reviews == 0 and isinstance(stale_reviews, int) and stale_reviews > 0:
@@ -363,12 +325,9 @@ def _assert_publishable_race(data: Dict[str, Any], race_id: Optional[str] = None
 
 
 def _gcs_delete_published_draft(race_id: str, data: Dict[str, Any]) -> bool:
-    """Delete drafts/{race_id}.json only if it still holds the content just published.
+    """Delete drafts/{race_id}.json only while it still holds ``data``, the draft just published.
 
-    The draft generation is pinned when re-read and the delete uses
-    ``if_generation_match``, so a newer draft written concurrently (e.g. by a
-    worker finishing a run) is left in place instead of being destroyed.
-    Returns True when no draft remains, False when a newer draft was kept.
+    Returns True when no draft remains, False when a newer one (e.g. from a finishing run) was kept.
     Provider errors propagate so the publish is reported as failed.
     """
     if not _GCS_BUCKET:
@@ -402,23 +361,22 @@ def _gcs_delete_published_draft(race_id: str, data: Dict[str, Any]) -> bool:
 
 
 def publish_race_to_gcs(race_id: str, data: Dict[str, Any]) -> bool:
-    """Archive existing blobs, write new published blob, delete draft, update Firestore.
+    """Archive the current copies, write the published blob, delete the draft and update the catalog.
 
-    Returns True when the published draft was removed, False when a newer
-    draft written during the publish was preserved.
+    Adds the live result to ``data`` when the draft's is older. Returns False when a newer draft,
+    written during the publish, was kept.
     """
     import firestore_helpers  # avoid circular at module load
 
     _assert_publishable_race(data, race_id)
+    draft = dict(data)  # as stored: the carried-forward result must not make it look like a newer draft
     _carry_forward_published_result(race_id, data)
-    # Strict archive: a provider failure aborts the publish rather than
-    # overwriting races/{id}.json with no retired copy of the previous version.
     _gcs_archive_active_if_present(race_id, "races", "published")
     _gcs_archive_active_if_present(race_id, "drafts", "draft")
     if not _gcs_put_race_json(race_id, "races", data):
         raise RuntimeError(f"Failed to write published race blob for {race_id}")
 
-    draft_removed = _gcs_delete_published_draft(race_id, data)
+    draft_removed = _gcs_delete_published_draft(race_id, draft)
 
     update: Dict[str, Any] = {
         "status": "published",
@@ -429,10 +387,6 @@ def publish_race_to_gcs(race_id: str, data: Dict[str, Any]) -> bool:
         update["draft_updated_at"] = None
     firestore_helpers._fs_update_race(race_id, update)
     return draft_removed
-
-
-# Alias used by races_admin router
-_publish_race_gcs = publish_race_to_gcs
 
 
 def _carry_forward_published_result(race_id: str, data: Dict[str, Any]) -> None:
@@ -446,25 +400,32 @@ def _carry_forward_published_result(race_id: str, data: Dict[str, Any]) -> None:
         data["result"] = live
 
 
-def publish_race_result(race_id: str) -> Dict[str, Any]:
+def publish_race_result(race_id: str, max_attempts: int = 5) -> Dict[str, Any]:
     """Copy only the checked ``result`` block from the draft onto the published race.
 
-    Everything else on the draft stays unpublished, and ``updated_utc`` stays put
-    because the forecast drawer uses it to match its deploy-time payload.
+    ``updated_utc`` stays put: the forecast drawer uses it to match its deploy-time payload.
     """
     draft = _gcs_get_race_json(race_id, "drafts")
     if not draft or not isinstance(draft.get("result"), dict):
         raise ValueError("The draft has no result to publish")
-    published = _gcs_get_race_json(race_id, "races")
-    if not published:
-        raise ValueError("Results can only be added to a published race")
-    errors = validate_race_result(draft["result"], published, previous=published.get("result"))
-    if errors:
-        raise ValueError("; ".join(errors))
-    published["result"] = draft["result"]
-    if not _gcs_put_race_json(race_id, "races", published):
-        raise RuntimeError(f"Failed to write published race blob for {race_id}")
-    return published
+    blob = _get_gcs_admin().bucket(_GCS_BUCKET).blob(f"races/{race_id}.json")
+    for _attempt in range(max_attempts):
+        try:
+            blob.reload()
+            published = json.loads(blob.download_as_text(if_generation_match=blob.generation))
+            errors = validate_race_result(draft["result"], published, previous=published.get("result"))
+            if errors:
+                raise ValueError("; ".join(errors))
+            published["result"] = draft["result"]
+            blob.upload_from_string(
+                json.dumps(published, indent=2), content_type="application/json", if_generation_match=blob.generation
+            )
+            return published
+        except NotFound as exc:
+            raise ValueError("Results can only be added to a published race") from exc
+        except PreconditionFailed:
+            logging.info("races/%s.json changed concurrently; retrying", race_id)
+    raise RuntimeError(f"races/{race_id}.json kept changing during the result publish")
 
 
 def set_draft_race_result(race_id: str, result: Dict[str, Any]) -> Dict[str, Any]:

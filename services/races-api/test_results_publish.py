@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import gcs_helpers
 import pytest
+from fakes import FakeBucket
 
 SOURCES = [
     {"url": "https://www.cleveland.com/results", "type": "news"},
@@ -26,20 +27,17 @@ def _race(**overrides):
 
 
 def _publish(draft, published):
-    stores = {"drafts": draft, "races": published}
-    written = {}
-
-    def put(_race_id, prefix, data):
-        written[prefix] = data
-        return True
-
+    before = {"drafts/oh-governor-2026.json": draft, "races/oh-governor-2026.json": published}
+    bucket = FakeBucket()
+    for name, race in before.items():
+        bucket.put(name, race)
     with (
-        patch.object(gcs_helpers, "_gcs_get_race_json", side_effect=lambda _id, prefix: stores[prefix]),
-        patch.object(gcs_helpers, "_gcs_put_race_json", side_effect=put),
+        patch.object(gcs_helpers, "_GCS_BUCKET", "bucket"),
+        patch.object(gcs_helpers, "_get_gcs_admin", return_value=bucket.client),
         patch("gcs_helpers.validate_race_result", return_value=[]),
     ):
         gcs_helpers.publish_race_result("oh-governor-2026")
-    return written
+    return {name.split("/")[0]: bucket.get(name) for name in bucket.blobs if bucket.get(name) != before.get(name)}
 
 
 def test_only_the_result_leaves_the_draft():
@@ -54,14 +52,16 @@ def test_only_the_result_leaves_the_draft():
 
 
 def test_a_result_failing_the_checks_is_not_written():
-    stores = {"drafts": _race(result={**RESULT, "winner_name": "Cal Poe"}), "races": _race()}
+    bucket = FakeBucket()
+    bucket.put("drafts/oh-governor-2026.json", _race(result={**RESULT, "winner_name": "Cal Poe"}))
+    bucket.put("races/oh-governor-2026.json", _race())
     with (
-        patch.object(gcs_helpers, "_gcs_get_race_json", side_effect=lambda _id, prefix: stores[prefix]),
-        patch.object(gcs_helpers, "_gcs_put_race_json") as put,
-        pytest.raises(ValueError),
+        patch.object(gcs_helpers, "_GCS_BUCKET", "bucket"),
+        patch.object(gcs_helpers, "_get_gcs_admin", return_value=bucket.client),
+        pytest.raises(ValueError, match="not on the race roster"),
     ):
         gcs_helpers.publish_race_result("oh-governor-2026")
-    put.assert_not_called()
+    assert bucket.get("races/oh-governor-2026.json") == _race()
 
 
 def test_a_draft_without_a_result_is_refused():

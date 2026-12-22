@@ -1,14 +1,8 @@
 """Triage community race issues against the live races API.
 
-Runs hourly from .github/workflows/race-issue-triage.yaml. Read-only with respect to the
-pipeline: it never queues a run and never spends LLM or search credits. It reads the admin
-race record for each reported race and posts at most two comments per issue:
-
-1. ``auto-triaged`` -- the initial verdict (does the race exist, is the reported gap real,
-   what run *would* fix it). Posted once, then the label prevents repeats.
-2. ``draft-ready``  -- posted later if a publishable draft appears for that race.
-
-Queueing the recommended run stays a human (or durable-agent) decision.
+Run by .github/workflows/race-issue-triage.yaml. Posts at most two comments per issue, each
+guarded by a label: ``auto-triaged`` (the initial verdict) and ``draft-ready`` (a publishable
+draft appeared). Never queues a pipeline run, so it spends no LLM or search credits.
 """
 
 from __future__ import annotations
@@ -305,7 +299,7 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="print comments instead of posting them")
     args = parser.parse_args()
 
-    # Comments contain emoji; a cp1252 console (Windows dry runs) would otherwise crash on print.
+    # The run summary contains emoji, which would crash a cp1252 console on Windows dry runs.
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")

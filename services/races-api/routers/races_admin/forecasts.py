@@ -14,10 +14,6 @@ from shared.model_catalog import DEFAULT_CHAMBER_FORECAST_MODEL, MODEL_CATALOG, 
 
 router = APIRouter()
 
-# Re-exported so existing importers keep working. The value itself belongs to
-# `shared.model_catalog` — this endpoint, the MCP tool, and the admin UI had
-# each grown their own copy of the literal, and two of them had already drifted
-# onto a model that was both older and dearer on output.
 __all__ = ["DEFAULT_CHAMBER_FORECAST_MODEL", "GenerateForecastsRequest", "router"]
 
 
@@ -57,8 +53,7 @@ class GenerateForecastsRequest(BaseModel):
     @field_validator("model")
     @classmethod
     def _model_must_be_catalogued(cls, value: str) -> str:
-        # Every model choice lives in shared.model_catalog; an arbitrary slug
-        # here would bill an uncatalogued (unpriced, unchecked) model.
+        # An uncatalogued model has no checked price.
         normalized = normalize_model_id(value)
         if not normalized or normalized not in MODEL_CATALOG:
             raise ValueError("model must be a model listed in shared/model_catalog.py")
@@ -90,10 +85,7 @@ async def generate_chamber_forecasts_endpoint(
     from shared.forecast_summary import build_chamber_forecasts
 
     service = request.app.state.publish_service
-    # Read the index fresh: the per-instance summaries cache can be up to
-    # CACHE_TTL_SECONDS old (1h in production), and a forecast generated right
-    # after publishing must see the races just published. The storage clients
-    # are synchronous, so the read runs in the threadpool.
+    # Bypass the per-instance cache: a forecast made right after a publish must see that race.
     fetch_fresh = getattr(service, "get_race_summaries_fresh", None) or service.get_race_summaries
     summaries = await run_in_threadpool(fetch_fresh)
 
@@ -221,7 +213,6 @@ def publish_chamber_forecasts_endpoint(request: Request) -> Dict[str, Any]:
         logging.exception("Failed to publish chamber forecasts")
         raise HTTPException(status_code=500, detail="Failed to publish chamber forecasts; see server logs") from exc
 
-    # Clear memory cache on simple publish service
     service = request.app.state.publish_service
     if service:
         service.clear_cache()

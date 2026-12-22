@@ -1,13 +1,4 @@
-"""Ballotpedia HTML scraping helpers.
-
-Provides structured lookups against ``ballotpedia.org`` candidate pages.  Used
-both by the image-resolution pipeline (images.py) and exposed as a first-class
-agent tool so the LLM can retrieve clean candidate data without burning Serper
-quota.
-
-Note: The Ballotpedia MediaWiki API (``/w/api.php``) was disabled; this module
-now scrapes the public HTML pages directly.
-"""
+"""Ballotpedia lookups by HTML scraping; its MediaWiki API is disabled."""
 
 import logging
 import re
@@ -18,6 +9,7 @@ from urllib.parse import quote, quote_plus
 import httpx
 
 from pipeline_client.agent.web_tools import ssrf_request_hook, text_proxy_headers, text_proxy_url
+from shared.us_states import STATE_NAMES
 
 logger = logging.getLogger("pipeline")
 # Validate every request (redirect hops included) against the SSRF guard.
@@ -32,20 +24,14 @@ _UNUSABLE_MARKERS = (
     "access denied",
 )
 
-# Containers that only appear on a real Ballotpedia article / election page.
-# Normal pages embed a hidden reCAPTCHA widget (``g-recaptcha``) and a
-# ``<noscript>`` fallback, so the bare markers above false-positive on fully
-# usable content. We only treat a page as a bot challenge when none of these
-# real-content containers are present.
+# Containers only a real page has. Normal pages embed a hidden reCAPTCHA, so the markers above are not enough alone.
 _CONTENT_MARKERS = (
     "mw-parser-output",
     "votebox",
     'class="infobox',
 )
 
-# External-link prefixes that are useful for electoral research.
-# We filter the full extlinks list down to these so the agent isn't buried in
-# social-sharing trackers and other noise.
+# External links worth showing the agent; the rest are trackers and social sharing.
 _USEFUL_LINK_PREFIXES = (
     "house.gov",
     "senate.gov",
@@ -87,7 +73,7 @@ def state_name_for_race(race_id: Optional[str]) -> Optional[str]:
     """Full state name for a race id such as ``nh-senate-2026``, or None."""
     if not race_id:
         return None
-    return _STATE_NAMES.get(str(race_id).split("-", 1)[0].upper())
+    return STATE_NAMES.get(str(race_id).split("-", 1)[0].lower())
 
 
 def state_name_in_text(text: Optional[str]) -> Optional[str]:
@@ -98,41 +84,25 @@ def state_name_in_text(text: Optional[str]) -> Optional[str]:
     lowered = (text or "").casefold()
     if not lowered:
         return None
-    for name in sorted(_STATE_NAMES.values(), key=len, reverse=True):
+    for name in sorted(STATE_NAMES.values(), key=len, reverse=True):
         if name.casefold() in lowered:
             return name
     return None
 
 
 async def lookup_candidate_image(candidate_name: str, state: Optional[str] = None) -> Optional[str]:
-    """Return a Ballotpedia thumbnail URL for *candidate_name*, or None.
-
-    A focused helper used by the image-resolution pipeline (images.py) — for
-    full candidate data use ``lookup_candidate_data``. Pass *state* whenever the
-    race is known; see ``lookup_candidate_data`` for why.
-    """
+    """Return a Ballotpedia thumbnail URL, or None. Pass *state* whenever known, to rule out namesakes."""
     result = await lookup_candidate_data(candidate_name, state=state)
     return result.get("image_url") if result else None
 
 
 async def lookup_candidate_data(candidate_name: str, state: Optional[str] = None) -> Dict[str, Any]:
-    """Scrape a Ballotpedia candidate page for structured data.
+    """Scrape a Ballotpedia candidate page: the direct URL, then ``Special:Search``.
 
-    Tries the direct URL first (``/First_Last``), then falls back to
-    ``Special:Search`` which redirects on a unique match.
+    With *state*, the disambiguated page (``/Tim_Harris_(New_Hampshire)``) is tried first, and a bare-name page that
+    never mentions the state is returned as ``{"found": False, "possible_namesake": True, ...}``.
 
-    With *state*, Ballotpedia's disambiguated page (``/Tim_Harris_(New_Hampshire)``)
-    is tried first, and a bare-name page that never mentions the state is treated
-    as a namesake rather than the candidate. The bare ``/Tim_Harris`` page is a
-    different man from New Hampshire's 2026 Senate candidate, and returning its
-    photo put the wrong face on a published race through three repair runs.
-
-    Returns a dict with keys:
-        found (bool), page_url (str|None), extract (str|None),
-        external_links (list[str]), image_url (str|None)
-
-    Returns ``{"found": False}`` if the candidate is not found or an error occurs,
-    and ``{"found": False, "possible_namesake": True, ...}`` for a namesake page.
+    A found page has page_url, extract, external_links and image_url; a miss or an error is ``{"found": False}``.
     """
     empty: Dict[str, Any] = {"found": False}
     try:
@@ -168,31 +138,13 @@ async def lookup_candidate_data(candidate_name: str, state: Optional[str] = None
                 )
 
             if resp.status_code != 200:
-                fallback_image = await _lookup_candidate_thumbnail_by_convention(client, candidate_name)
-                if fallback_image:
-                    return {
-                        "found": True,
-                        "page_url": f"https://ballotpedia.org/{url_name}",
-                        "extract": None,
-                        "external_links": [],
-                        "image_url": fallback_image,
-                    }
-                return empty
+                return await _image_only_result(client, candidate_name, f"https://ballotpedia.org/{url_name}")
 
             page_url = str(resp.url)
 
             # If we ended up on the search-results page the candidate wasn't found
             if "Special:Search" in page_url:
-                fallback_image = await _lookup_candidate_thumbnail_by_convention(client, candidate_name)
-                if fallback_image:
-                    return {
-                        "found": True,
-                        "page_url": f"https://ballotpedia.org/{url_name}",
-                        "extract": None,
-                        "external_links": [],
-                        "image_url": fallback_image,
-                    }
-                return empty
+                return await _image_only_result(client, candidate_name, f"https://ballotpedia.org/{url_name}")
 
             html = resp.text
             if _is_unusable_ballotpedia_html(html):
@@ -203,16 +155,7 @@ async def lookup_candidate_data(candidate_name: str, state: Optional[str] = None
                 if proxy_resp.status_code == 200 and not _is_unusable_ballotpedia_html(proxy_resp.text):
                     html = proxy_resp.text
                 else:
-                    fallback_image = await _lookup_candidate_thumbnail_by_convention(client, candidate_name)
-                    if fallback_image:
-                        return {
-                            "found": True,
-                            "page_url": page_url,
-                            "extract": None,
-                            "external_links": [],
-                            "image_url": fallback_image,
-                        }
-                    return empty
+                    return await _image_only_result(client, candidate_name, page_url)
 
             if state and not disambiguated and state.casefold() not in unescape(html).casefold():
                 return {
@@ -279,13 +222,17 @@ def _is_unusable_ballotpedia_html(html: str) -> bool:
     lowered = (html or "").lower()
     if not lowered.strip():
         return True
-    # A real article/election page contains a MediaWiki content container; if one
-    # is present, treat the page as usable even though it embeds a hidden
-    # reCAPTCHA widget and <noscript> fallback (which would otherwise trip the
-    # bare "captcha"/"enable javascript" markers below).
     if any(marker in lowered for marker in _CONTENT_MARKERS):
         return False
     return any(marker in lowered for marker in _UNUSABLE_MARKERS)
+
+
+async def _image_only_result(client: httpx.AsyncClient, candidate_name: str, page_url: str) -> Dict[str, Any]:
+    """Result for a candidate whose page is unreadable: the conventional thumbnail, if there is one."""
+    image_url = await _lookup_candidate_thumbnail_by_convention(client, candidate_name)
+    if not image_url:
+        return {"found": False}
+    return {"found": True, "page_url": page_url, "extract": None, "external_links": [], "image_url": image_url}
 
 
 async def _lookup_candidate_thumbnail_by_convention(client: httpx.AsyncClient, candidate_name: str) -> Optional[str]:
@@ -312,68 +259,9 @@ async def _lookup_candidate_thumbnail_by_convention(client: httpx.AsyncClient, c
 # Race / election page lookup
 # ---------------------------------------------------------------------------
 
-_STATE_NAMES = {
-    "AL": "Alabama",
-    "AK": "Alaska",
-    "AZ": "Arizona",
-    "AR": "Arkansas",
-    "CA": "California",
-    "CO": "Colorado",
-    "CT": "Connecticut",
-    "DE": "Delaware",
-    "FL": "Florida",
-    "GA": "Georgia",
-    "HI": "Hawaii",
-    "ID": "Idaho",
-    "IL": "Illinois",
-    "IN": "Indiana",
-    "IA": "Iowa",
-    "KS": "Kansas",
-    "KY": "Kentucky",
-    "LA": "Louisiana",
-    "ME": "Maine",
-    "MD": "Maryland",
-    "MA": "Massachusetts",
-    "MI": "Michigan",
-    "MN": "Minnesota",
-    "MS": "Mississippi",
-    "MO": "Missouri",
-    "MT": "Montana",
-    "NE": "Nebraska",
-    "NV": "Nevada",
-    "NH": "New Hampshire",
-    "NJ": "New Jersey",
-    "NM": "New Mexico",
-    "NY": "New York",
-    "NC": "North Carolina",
-    "ND": "North Dakota",
-    "OH": "Ohio",
-    "OK": "Oklahoma",
-    "OR": "Oregon",
-    "PA": "Pennsylvania",
-    "RI": "Rhode Island",
-    "SC": "South Carolina",
-    "SD": "South Dakota",
-    "TN": "Tennessee",
-    "TX": "Texas",
-    "UT": "Utah",
-    "VT": "Vermont",
-    "VA": "Virginia",
-    "WA": "Washington",
-    "WV": "West Virginia",
-    "WI": "Wisconsin",
-    "WY": "Wyoming",
-    "DC": "District of Columbia",
-}
-
 
 def _district_label_from_parts(district_parts: List[str]) -> str:
-    """Ballotpedia's name for a district: "5th", or "at-large" for a lone seat.
-
-    Six states (AK, DE, ND, SD, VT, WY) elect a single at-large representative,
-    so their race ids carry no district segment at all — ``ak-house-2026``, not
-    ``ak-house-01-2026``. An empty `district_parts` is that case, not an error.
-    """
+    """Ballotpedia's name for a district: "5th", or "at-large" when the race id has no district part."""
     district_num_str = district_parts[0] if district_parts else ""
     if not district_num_str:
         return "at-large"
@@ -390,41 +278,33 @@ def _state_possessive_url(state_url: str) -> str:
     return f"{state_url}'" if state_url.endswith("s") else f"{state_url}'s"
 
 
-def _parse_house_race_parts(race_id: str) -> Optional[tuple[str, str, str]]:
-    # Three parts is the shortest valid House id: an at-large state has no
-    # district segment (`ak-house-2026`). Requiring four excluded exactly the six
-    # at-large states from the district-page URL, so they were the only House
-    # races that could never reach the canonical ballotpedia_url the rest get.
+def _split_race_id(race_id: str) -> Optional[tuple[str, List[str], str, bool]]:
+    """Split a race id into (state name, office parts, year, is special), or None if it is not one.
+
+    An at-large House id has no district part (``ak-house-2026``), so three parts are enough.
+    """
     parts = race_id.lower().split("-")
-    if len(parts) < 3:
+    state_name = STATE_NAMES.get(parts[0])
+    year_at = next((i for i, part in enumerate(parts) if i and part.isdigit() and len(part) == 4), 0)
+    if not state_name or year_at < 2:
         return None
+    office_parts = [part for part in parts[1:year_at] if part != "special"]
+    return state_name, office_parts, parts[year_at], "special" in parts
 
-    state_abbr = parts[0].upper()
-    state_name = _STATE_NAMES.get(state_abbr)
-    if not state_name:
+
+def _house_district(office_parts: List[str]) -> Optional[str]:
+    """District label for a House race, or None for any other office."""
+    if "house" not in office_parts:
         return None
-
-    year: Optional[str] = None
-    office_parts: List[str] = []
-    for i, p in enumerate(parts[1:], 1):
-        if p.isdigit() and len(p) == 4:
-            year = p
-            office_parts = parts[1:i]
-            break
-    if not year or "house" not in office_parts:
-        return None
-
-    district_parts = [p for p in office_parts if p != "house"]
-    state_url = state_name.replace(" ", "_")
-    return state_url, _district_label_from_parts(district_parts), year
+    return _district_label_from_parts([part for part in office_parts if part != "house"])
 
 
 def _race_id_to_ballotpedia_district_url(race_id: str) -> Optional[str]:
-    house_parts = _parse_house_race_parts(race_id)
-    if not house_parts:
+    split = _split_race_id(race_id)
+    district = _house_district(split[1]) if split else None
+    if not split or not district:
         return None
-    state_url, district_label, _year = house_parts
-    return f"https://ballotpedia.org/{_state_possessive_url(state_url)}_{district_label}_Congressional_District"
+    return f"https://ballotpedia.org/{_state_possessive_url(split[0].replace(' ', '_'))}_{district}_Congressional_District"
 
 
 def default_ballotpedia_race_url(race_id: str) -> Optional[str]:
@@ -433,62 +313,29 @@ def default_ballotpedia_race_url(race_id: str) -> Optional[str]:
 
 
 def _race_id_to_ballotpedia_url(race_id: str) -> Optional[str]:
-    """Attempt to derive a Ballotpedia election page URL from a race_id.
-
-    Handles common patterns:
-      {state}-senate-{year}          → United_States_Senate_election_in_{State},{year}
-      {state}-governor-{year}        → {State}_gubernatorial_election,{year}
-      {state}-house-{district}-{year}→ {State}'s_{N}th/st/nd/rd_congressional_district_election,{year}
-      {state}-senate-{year}-special  → United_States_Senate_special_election_in_{State},{year}
-    """
-    parts = race_id.lower().split("-")
-    if len(parts) < 3:
+    """Derive a Ballotpedia election page URL from a race_id, or None for an office it does not cover."""
+    split = _split_race_id(race_id)
+    if not split:
         return None
-
-    state_abbr = parts[0].upper()
-    state_name = _STATE_NAMES.get(state_abbr)
-    if not state_name:
-        return None
-
-    # Detect year (last numeric part or second-to-last if suffix like "special")
-    year: Optional[str] = None
-    suffix = ""
-    office_parts: List[str] = []
-    for i, p in enumerate(parts[1:], 1):
-        if p.isdigit() and len(p) == 4:
-            year = p
-            remaining = parts[i + 1 :]
-            suffix = "_".join(remaining) if remaining else ""
-            office_parts = parts[1:i]
-            break
-    if not year:
-        return None
-
+    state_name, office_parts, year, special = split
     office = "_".join(office_parts)
     state_url = state_name.replace(" ", "_")
-    special_infix = "_special" if "special" in suffix else ""
-
-    # Support both {state}-house-{district}-{year} and {state}-{district}-house-{year}
-    is_house = "house" in office_parts
-    district_parts = []
-    if is_house:
-        district_parts = [p for p in office_parts if p != "house"]
-        office = "house"
+    special_infix = "_special" if special else ""
+    district = _house_district(office_parts)
 
     if office == "senate":
         title = f"United_States_Senate{special_infix}_election_in_{state_url},_{year}"
     elif office == "governor":
         title = f"{state_url}_gubernatorial{special_infix}_election,_{year}"
-    elif office.startswith("house"):
-        district_label = _district_label_from_parts(district_parts)
-        title = f"{_state_possessive_url(state_url)}_{district_label}_Congressional_District_election,_{year}"
+    elif district:
+        title = f"{_state_possessive_url(state_url)}_{district}_Congressional_District_election,_{year}"
     elif "attorney" in office or "ag" == office:
         title = f"Attorney_General_election_in_{state_url},_{year}"
     elif "secretary" in office or "sos" == office:
         title = f"Secretary_of_State_election_in_{state_url},_{year}"
     elif "treasurer" in office:
         title = f"State_Treasurer_election_in_{state_url},_{year}"
-    elif "lieutenant" in office or "lt-gov" in office:
+    elif "lieutenant" in office:
         title = f"Lieutenant_Governor_election_in_{state_url},_{year}"
     else:
         return None
@@ -497,34 +344,22 @@ def _race_id_to_ballotpedia_url(race_id: str) -> Optional[str]:
 
 
 def _race_id_to_search_query(race_id: str) -> str:
-    parts = race_id.lower().split("-")
-    state_name = _STATE_NAMES.get(parts[0].upper(), parts[0].upper() if parts else "")
-    year = next((part for part in parts if part.isdigit() and len(part) == 4), "")
-    office_parts = [part for part in parts[1:] if part != year and part != "special"]
-    if "house" in office_parts:
-        district_parts = [part for part in office_parts if part != "house"]
-        district = _district_label_from_parts(district_parts)
-        return f"{state_name} {district} Congressional District election {year}".strip()
-    if "senate" in office_parts:
-        special = " special" if "special" in parts else ""
-        return f"United States Senate{special} election in {state_name} {year}".strip()
-    if "governor" in office_parts:
-        return f"{state_name} gubernatorial election {year}".strip()
-    return f"{race_id} Ballotpedia".strip()
+    split = _split_race_id(race_id)
+    if split:
+        state_name, office_parts, year, special = split
+        district = _house_district(office_parts)
+        if district:
+            return f"{state_name} {district} Congressional District election {year}"
+        if "senate" in office_parts:
+            return f"United States Senate{' special' if special else ''} election in {state_name} {year}"
+        if "governor" in office_parts:
+            return f"{state_name} gubernatorial election {year}"
+    return f"{race_id} Ballotpedia"
 
 
-# ---------------------------------------------------------------------------
-# Wikipedia election-page fallback
-#
-# Ballotpedia bot-blocks data-center IPs (e.g. Cloud Run), so the election
-# lookup frequently fails in production even though the page is fine from a
-# residential IP. Wikipedia is not IP-blocked and its election articles list
-# the full candidate roster, so we use it as an authoritative fallback.
-# ---------------------------------------------------------------------------
+# Wikipedia fallback: Ballotpedia blocks data-center IPs (Cloud Run), Wikipedia does not.
 
-# Cap on candidates returned from a Wikipedia article. Open-primary states list
-# dozens of declared candidates; roster-sync applies further judgment, but this
-# prevents a ballot-dump from reaching it.
+# Open-primary states list dozens of declared candidates.
 _WIKI_MAX_CANDIDATES = 10
 
 _WIKI_PARTY_KEYWORDS = (
@@ -555,40 +390,15 @@ _WIKI_EXCLUDE_SECTIONS = (
 def _race_id_to_wikipedia_url(race_id: str) -> Optional[str]:
     """Derive a Wikipedia election-article URL from a race_id.
 
-    Covers governor, senate, and at-large House races. A numbered House district
-    deliberately gets no URL: Wikipedia files those under one statewide article
-    covering every district at once, so parsing it would pull candidates from
-    other districts into this race's roster — worse than having no fallback.
-
-    An at-large state has exactly one representative, so its statewide article
-    describes precisely this contest. Wikipedia marks the difference with the
-    singular "election" ("2026 United States House of Representatives election in
-    Alaska"); the plural form used for multi-district states 404s for them.
-    Whether a race is at-large is read off the id — an at-large id carries no
-    district segment — so this needs no list of at-large states to fall out of
-    date at the next reapportionment.
+    A numbered House district gets none: Wikipedia covers all of a state's districts in one article, so
+    parsing it would add other districts' candidates to this roster. At-large articles use the singular "election".
     """
-    parts = race_id.lower().split("-")
-    if len(parts) < 3:
+    split = _split_race_id(race_id)
+    if not split:
         return None
-    state_name = _STATE_NAMES.get(parts[0].upper())
-    if not state_name:
-        return None
-
-    year: Optional[str] = None
-    office_parts: List[str] = []
-    suffix = ""
-    for i, p in enumerate(parts[1:], 1):
-        if p.isdigit() and len(p) == 4:
-            year = p
-            office_parts = parts[1:i]
-            suffix = "_".join(parts[i + 1 :])
-            break
-    if not year:
-        return None
-
+    state_name, office_parts, year, is_special = split
     state_url = state_name.replace(" ", "_")
-    special = "_special" if ("special" in suffix or "special" in office_parts) else ""
+    special = "_special" if is_special else ""
 
     if "governor" in office_parts:
         return f"https://en.wikipedia.org/wiki/{year}_{state_url}_gubernatorial{special}_election"
@@ -596,18 +406,13 @@ def _race_id_to_wikipedia_url(race_id: str) -> Optional[str]:
         return f"https://en.wikipedia.org/wiki/{year}_United_States_Senate{special}_election_in_{state_url}"
     if "house" in office_parts:
         if [part for part in office_parts if part != "house"]:
-            return None  # numbered district — see docstring
+            return None
         return f"https://en.wikipedia.org/wiki/{year}_United_States_House_of_Representatives{special}_election_in_{state_url}"
     return None
 
 
 def _parse_wikipedia_candidate_list(html: str) -> List[Dict[str, Any]]:
-    """Parse declared candidates from a Wikipedia election article.
-
-    Candidates appear as ``<li>`` items whose heading trail contains a party
-    section (e.g. "Republican primary") and a "Candidates" subsection, while
-    endorsements/withdrawn entries live under other subsections that we skip.
-    """
+    """Parse declared candidates: ``<li>`` items under a party section's "Candidates" heading."""
     candidates: List[Dict[str, Any]] = []
     seen: set = set()
     trail: List[str] = []
@@ -661,9 +466,7 @@ def _parse_wikipedia_candidate_list(html: str) -> List[Dict[str, Any]]:
             }
         )
 
-    # Some articles (e.g. California's open primary) list dozens of declared
-    # candidates. Returning all of them would balloon downstream rosters, so cap
-    # the list, keeping nominees and incumbents first, then declared order.
+    # Over the cap, keep nominees and incumbents first, then declared order.
     candidates.sort(key=lambda c: (not c["_nominee"], not c["incumbent"]))
     capped = candidates[:_WIKI_MAX_CANDIDATES]
     for c in capped:
@@ -678,14 +481,8 @@ def _parse_candidate_list_from_html(html: str) -> List[Dict[str, Any]]:
     """
     candidates: List[Dict[str, Any]] = []
     seen: set = set()
-    # Only parse the current election's candidate voteboxes. Ballotpedia pages
-    # append prior-cycle results under an "Election history" / "Past elections"
-    # section (e.g. 2022/2020 general elections) whose voteboxes would otherwise
-    # be read as current candidates — cut the HTML at the earliest such section
-    # heading anchor (matching the id= on the heading, not the table-of-contents
-    # link) so off-cycle names never enter the roster. The anchor id is often
-    # state-scoped (e.g. id="Texas_U.S._Senate_election_history"), so match any
-    # id ending in "election_history" in addition to the plain forms.
+    # Cut at the earliest "election history" heading so past cycles never enter the roster. The id may be state-scoped
+    # (id="Texas_U.S._Senate_election_history").
     cut = len(html)
     for pattern in (r'id="Past_elections"', r'id="[^"]*[Ee]lection_history"'):
         m = re.search(pattern, html)
@@ -702,17 +499,10 @@ def _parse_candidate_list_from_html(html: str) -> List[Dict[str, Any]]:
             re.DOTALL | re.IGNORECASE,
         )
     )
-    # Once Ballotpedia publishes an exact general-election table, that is the
-    # current field. Mixing it with completed primary tables reintroduced every
-    # losing primary candidate (AL-02 produced seven names instead of the two
-    # nominees). Prefer the general section wholesale; an empty/general markup
-    # mismatch safely returns no names and triggers model-backed verification.
+    # A general-election table is the current field; mixing in primary tables would bring back every losing candidate.
     general_sections = [section for section in sections if "general" in unescape(section.group("label")).casefold()]
     if general_sections:
-        # Election pages are newest-first. Parsing every "General election"
-        # block also mixes prior-cycle fields that appear before Ballotpedia's
-        # inconsistent history anchor. The first exact general block is current;
-        # if it is empty, fail closed instead of falling through to an older one.
+        # Pages are newest-first, so only the first general block is current; if it is empty, fail closed.
         sections = general_sections[:1]
     for section_m in sections:
         label = unescape(section_m.group("label"))
@@ -794,19 +584,16 @@ def _parse_candidate_list_from_html(html: str) -> List[Dict[str, Any]]:
     if candidates:
         return candidates
 
-    # Do not scan arbitrary legacy table rows. District pages contain navigation,
-    # party, delegation, polling, and ratings tables whose links look enough like
-    # biography links to become fake candidates. An empty result safely triggers
-    # the model-backed official-source fallback instead.
+    # Do not scan other table rows: navigation and ratings links look like biography links. Empty triggers the
+    # official-source fallback.
     return []
 
 
 async def lookup_election_page(race_id: str) -> Dict[str, Any]:
-    """Fetch a Ballotpedia election page for a race and return a candidate roster.
+    """Fetch a race's election page and return its candidate roster.
 
-    Tries the generated election URL first, then the stable district page for
-    House races, then Ballotpedia search. Only returns found=True after fetching
-    usable page HTML.
+    Tries the election URL, the district page, Ballotpedia search, then Wikipedia. found=True means a usable page was
+    read.
     """
     empty: Dict[str, Any] = {"found": False, "candidates": [], "page_url": None, "description": None}
     generated_url = _race_id_to_ballotpedia_url(race_id)

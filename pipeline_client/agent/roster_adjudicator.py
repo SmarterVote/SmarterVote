@@ -1,43 +1,10 @@
 """Reading-comprehension judgments about roster evidence, made by a model.
 
-Whether a retrieved page actually *says* what a citation claims — that it names
-this exact contest, that it enumerates a field without a given candidate, that a
-stated removal reason describes a real withdrawal — is reading comprehension.
-The regexes that used to answer these questions graded English prose, and the
-commit history of ``handlers`` is a record of them oscillating: each fix either
-rejected correctly-reasoned edits whose wording differed, or opened a hole.
+``roster_contract`` decides class, tier, URL validity and corroboration; this module only answers whether
+a page's text says what a citation claims. The judge is a different model from the researcher and sees only
+the evidence and the claim. Its reason is stored on the source and returned to the calling agent.
 
-This module answers those questions with a cheap model instead. Three properties
-make that sound rather than circular:
-
-1. **Structural gates run first.** ``roster_contract`` decides class, tier, URL
-   validity, and corroboration before anything reaches a model. The adjudicator
-   never sees a source that already failed a cheap deterministic check.
-2. **It is a different model on a bounded question.** The research model produced
-   the evidence and has momentum toward its own conclusion. The adjudicator is
-   shown only the evidence text and the claim, with no context about what the
-   caller wants the answer to be.
-3. **Its verdict is recorded.** The reason is persisted onto the source and
-   returned verbatim to the calling agent, so a rejection is inspectable after
-   the fact instead of being a flaky gate nobody can debug.
-
-Determinism: pinned model and an in-process cache keyed by
-``(claim, url, evidence)``. Temperature 0 is requested, but no OpenRouter
-endpoint for the GPT-5.6 or GPT-6 Luna models accepts ``temperature``, so it is
-dropped in transit. Provider-side drift is still possible, which is why
-:data:`ADJUDICATOR_MODEL` is pinned to an explicit version rather than a floating
-alias — a silent upgrade would move a publish gate with no commit to point at.
-
-The tier choice is deliberate and is explained at
-:data:`shared.model_catalog.ADJUDICATOR_MODEL`. Two requirements rule out the
-bargain tiers regardless of price: it must return well-formed JSON; and it must
-still answer under a 400-token ceiling,
-because a model that spends its whole budget on reasoning and returns empty
-content reads, on a fail-closed gate, as a rejection of valid evidence.
-
-Availability: this gate **fails closed**. If the provider is unreachable, out of
-quota, or returns something unparseable, the claim is rejected with a reason
-saying so. An unavailable judge must not become an open door to the roster.
+The gate **fails closed**: an unreachable provider or an unparseable reply rejects the claim.
 """
 
 from __future__ import annotations
@@ -53,19 +20,15 @@ from shared.model_catalog import ROSTER_COMPLETENESS_REVIEW_MODEL
 
 logger = logging.getLogger("pipeline")
 
-#: The model is pinned in :mod:`shared.model_catalog` — see the notes on
-#: ``ADJUDICATOR_MODEL`` there for why it is that model and not a profile role.
-#: The short version: this gate sits in front of publication, so a floating
-#: choice would let a provider-side upgrade move it with no commit to point at,
-#: and it must differ from every profile's research and roster models or the
-#: independence claim in this module's docstring is not true.
-#: ``scripts/check_model_catalog.py`` enforces both properties.
+#: Pinned, and different from every profile's research and roster model;
+#: ``scripts/check_model_catalog.py`` enforces both.
 ADJUDICATOR_MODEL = _ADJUDICATOR_MODEL
 
 ADJUDICATOR_TEMPERATURE = 0.0
 ADJUDICATOR_MAX_TOKENS = 400
 COMPLETENESS_REVIEW_MAX_TOKENS = 1200
-ADJUDICATOR_TIMEOUT_SECONDS = 30.0
+#: Must outlast one 429 backoff (up to ~36 s) plus the retried call, or a rate limit rejects valid evidence.
+ADJUDICATOR_TIMEOUT_SECONDS = 75.0
 
 
 class Claim:
@@ -202,16 +165,7 @@ def _unavailable(detail: str, *, model: str = ADJUDICATOR_MODEL) -> Verdict:
 
 
 def format_contest_label(race_json: Mapping[str, Any] | None, race_id: str) -> str:
-    """Describe the contest in words rather than handing over the bare race_id.
-
-    A slug is ambiguous to a judge that has nothing else to go on:
-    ``az-house-07-2026`` reads as naturally as Arizona's *state* House district
-    7 as it does the U.S. House seat it actually is. The adjudicator then
-    rejects perfectly good congressional evidence for describing the "wrong"
-    contest, discovery never finalizes, and every ``<state>-house-<n>`` race
-    stalls. The profile already knows its own office and jurisdiction, so say
-    them and keep the id only as a trailing hint.
-    """
+    """Describe the contest in words: ``az-house-07-2026`` alone also reads as a *state* House district."""
     if not isinstance(race_json, Mapping):
         return race_id
     parts = [str(race_json.get(key) or "").strip() for key in ("office", "jurisdiction")]
@@ -276,8 +230,12 @@ def _parse_verdict(content: str) -> Verdict | None:
         return None
     if not isinstance(payload, dict) or "supports" not in payload:
         return None
+    # Some models quote the boolean; anything else is not a verdict.
+    supports = {"true": True, "false": False}.get(str(payload["supports"]).strip().casefold())
+    if supports is None:
+        return None
     reason = str(payload.get("reason") or "").strip() or "no reason given"
-    return Verdict(supports=bool(payload["supports"]), reason=reason)
+    return Verdict(supports=supports, reason=reason)
 
 
 async def adjudicate(
@@ -290,12 +248,7 @@ async def adjudicate(
     model: str = ADJUDICATOR_MODEL,
     max_tokens: int = ADJUDICATOR_MAX_TOKENS,
 ) -> Verdict:
-    """Judge one bounded question about one piece of evidence.
-
-    Never raises: every failure path returns a fail-closed verdict, because a
-    guard that throws inside a tool handler turns a rejected edit into a crashed
-    phase.
-    """
+    """Judge one bounded question about one piece of evidence. Never raises: every failure path fails closed."""
     if claim not in _CLAIM_QUESTIONS:
         return _unavailable(f"unknown claim {claim!r}", model=model)
 
@@ -334,9 +287,7 @@ async def adjudicate(
 
     verdict = _parse_verdict(content)
     if verdict is None and model == ROSTER_COMPLETENESS_REVIEW_MODEL:
-        # Reasoning models can occasionally spend the first response without
-        # emitting the tiny JSON payload. Retry once with an even tighter
-        # instruction; a second malformed response still fails closed.
+        # Reasoning models can spend the first response without emitting the JSON; retry once.
         try:
             response = await asyncio.wait_for(
                 _call_openrouter(
@@ -373,18 +324,13 @@ async def adjudicate(
 _TOOL_EVIDENCE_SPECS: Dict[str, tuple] = {
     # (args_key, claim, subject_key, condition_key)
     "add_candidate": (("roster_sources", Claim.MEMBERSHIP, "name", None),),
-    # This tool's argument is "sources", not "roster_sources" — the two roster
-    # tools disagree, and reading the wrong key here silently adjudicated nothing.
+    # This tool's argument is "sources", not "roster_sources".
     "set_candidate_roster_sources": (("sources", Claim.MEMBERSHIP, "candidate_name", None),),
     "remove_candidate": (
         ("sources", Claim.OMISSION, "name", "not_on_roster"),
         ("sources", Claim.WRONG_CONTEST, "name", "wrong_contest"),
     ),
-    # The roster being ratified is the subject of a completeness judgment: the
-    # question is whether this evidence is consistent with THAT field. Deciding
-    # it by string-matching names in the handler blocked MD-01 because its
-    # evidence says "Andrew Harris" and the roster says "Andy Harris" — a class
-    # of mismatch (nicknames, initials, surname-only) no matcher can enumerate.
+    # The roster is the subject: the model, not a string match, equates "Andrew Harris" with "Andy Harris".
     "finalize_roster": (("completeness_sources", Claim.COMPLETENESS, "source_candidate_names", None),),
 }
 
@@ -399,13 +345,8 @@ async def collect_roster_adjudications(
 ) -> Dict[str, Dict[str, Dict[str, Any]]]:
     """Resolve every evidence judgment a roster tool call will need.
 
-    Returns ``{claim: {url: verdict_record}}``. Called from the async agent loop
-    so the synchronous editing handlers receive finished verdicts rather than
-    having to make a network call themselves.
-
-    Returns empty for tools that carry no evidence, so non-roster tools cost
-    nothing. ``remove_candidate`` without ``not_on_roster``/``wrong_contest`` is
-    an ordinary withdrawal and is judged on its reason text, not its sources.
+    Returns ``{claim: {url: verdict_record}}``, empty for tools that carry no evidence. The async loop
+    calls this because the editing handlers are synchronous.
     """
     contest = contest_label or race_id
     specs = _TOOL_EVIDENCE_SPECS.get(tool_name)
@@ -433,8 +374,7 @@ async def collect_roster_adjudications(
             if verdicts:
                 results[claim] = verdicts
 
-    # A withdrawal is argued in prose, not with a source object, so it is judged
-    # from the reason text rather than from an evidence list.
+    # An ordinary withdrawal is judged on its reason text, not its sources.
     if tool_name == "remove_candidate" and args.get("not_on_roster") is not True and args.get("wrong_contest") is not True:
         reason = str(args.get("reason") or "").strip()
         if reason:
@@ -458,10 +398,9 @@ async def adjudicate_sources(
     sources: Iterable[Mapping[str, Any]],
     run_budget: Any = None,
 ) -> Dict[str, Dict[str, Any]]:
-    """Adjudicate several sources concurrently, keyed by URL for handler lookup.
+    """Adjudicate several sources concurrently, as ``{url: verdict_record}``.
 
-    Returns ``{url: verdict_record}``. Sources without a URL are skipped: the
-    handler's structural gate rejects them before a verdict would matter.
+    Sources without a URL are skipped; the handler's structural gate rejects them.
     """
     targets = [source for source in sources if str(source.get("url") or "").strip()]
     if not targets:
@@ -476,10 +415,8 @@ async def adjudicate_sources(
     if claim != Claim.COMPLETENESS or any(verdict.supports for verdict in verdicts):
         return result
 
-    # A field can be established by several sources together even when no one
-    # excerpt is sufficient. On that narrow failure, ask a stronger independent
-    # reviewer about the combined packet. The synchronous handler still applies
-    # source-class, retrieval, exact-contest, and current-cycle gates afterward.
+    # Several sources can establish a field together when no one excerpt does, so ask a stronger reviewer
+    # about the combined packet. The handler still applies its structural gates afterward.
     evidence_parts = []
     for index, source in enumerate(targets, start=1):
         evidence_parts.append(

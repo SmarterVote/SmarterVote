@@ -1229,6 +1229,15 @@ def test_flagged_fields_reports_only_fields_at_or_above_severity():
     assert flagged_fields(reviews, "info") == {"a", "b", "c"}
 
 
+def test_flag_helpers_ignore_stale_reviews_and_missing_flags():
+    from pipeline_client.agent.review_flags import flagged_fields, has_actionable_flags
+
+    reviews = [{"flags": None}, {"stale": True, "flags": [{"field": "a", "severity": "error"}]}]
+
+    assert flagged_fields(reviews) == set()
+    assert has_actionable_flags(reviews) is False
+
+
 def test_image_filename_naming_a_different_person_warns():
     """co-house-04 stored `JohnPadoraJr2025.jpg` as Douglas Mangeris.
 

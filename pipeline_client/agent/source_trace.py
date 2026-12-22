@@ -10,12 +10,9 @@ TRACE_ENV = "PIPELINE_ISSUE_SOURCE_TRACE"
 
 
 def trace_issue_sources(race_json: Dict[str, Any], stage: str, log: Any) -> None:
-    """Log one configured issue's sources without adding persistent state.
+    """Log one issue's sources at a phase boundary, for debugging.
 
-    ``PIPELINE_ISSUE_SOURCE_TRACE`` uses ``race_id|candidate_name|issue_name``.
-    The diagnostic is deliberately opt-in because source objects can make normal
-    worker logs noisy. It is intended for following evidence through phase
-    boundaries when a stored research audit and the final source list disagree.
+    Opt-in: ``PIPELINE_ISSUE_SOURCE_TRACE`` is ``race_id|candidate_name|issue_name``.
     """
     raw_target = os.getenv(TRACE_ENV, "").strip()
     if not raw_target:

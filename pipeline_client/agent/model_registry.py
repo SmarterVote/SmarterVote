@@ -1,15 +1,4 @@
-"""Pipeline-side adapter over the shared model catalog.
-
-The models themselves — prices, capability scores, role assignments, escalation
-edges — all live in :mod:`shared.model_catalog`, which is the one place any
-service reads them from. This module only translates *run options* into a role
-map: it knows about ``cheap_mode``, ``model_profile``, ``model_overrides`` and
-the legacy per-role keyword arguments, none of which the shared catalog should
-have to care about.
-
-Import model names from here or from ``shared.model_catalog``; both resolve to
-the same objects. Never write an OpenRouter model ID anywhere else.
-"""
+"""Turns run options into a role-to-model map. The models themselves live only in :mod:`shared.model_catalog`."""
 
 from __future__ import annotations
 
@@ -88,13 +77,8 @@ __all__ = [
 def profile_from_options(options: Mapping[str, Any] | None = None, *, cheap_mode: Optional[bool] = None) -> str:
     """Resolve the model profile for a run.
 
-    ``model_profile`` wins when it names a profile, old names included. Failing
-    that, the historical ``cheap_mode`` boolean still decides: ``True`` is the
-    default profile, ``False`` buys the premium one. An unset ``cheap_mode``
-    used to mean the middle profile; there is no middle any more, and the tier
-    it pointed at was worse *and* dearer than the default, so it now resolves to
-    ``default`` — the same thing every caller that left it unset was trying to
-    ask for.
+    ``model_profile`` wins when it names a profile, old names included; otherwise only ``cheap_mode=False`` means
+    premium.
     """
     options = options or {}
     raw_profile = options.get("model_profile")
@@ -117,11 +101,9 @@ def resolve_run_models(
     research_model: Optional[str] = None,
     review_models: Mapping[str, Optional[str]] | None = None,
 ) -> Dict[str, str]:
-    """Resolve the effective OpenRouter model for every agent role.
+    """Resolve the effective OpenRouter model for every agent role, plus the profile name under ``"profile"``.
 
-    Precedence, weakest first: profile defaults, then ``model_overrides``, then
-    the legacy per-role keyword arguments. The returned mapping also carries the
-    resolved profile name under ``"profile"``.
+    Precedence, weakest first: profile defaults, ``model_overrides``, the per-role keyword arguments.
     """
     options = options or {}
     profile = profile_from_options(options, cheap_mode=cheap_mode)

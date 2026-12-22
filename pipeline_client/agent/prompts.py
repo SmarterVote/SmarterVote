@@ -1,12 +1,4 @@
-"""Prompts for the multi-step research agent.
-
-The agent runs in phases:
-1. **Discovery** – identify the race, candidates, background, and images.
-2. **Issue research** – one focused prompt per canonical issue group.
-3. **Refinement** – merge, clean, and improve the full profile.
-
-Optionally followed by OpenRouter-backed multi-model **review**.
-"""
+"""Prompts for the research agent's phases."""
 
 import re
 from datetime import date, datetime, timezone
@@ -21,15 +13,7 @@ _RACE_ID_YEAR = re.compile(r"-(\d{4})$")
 
 
 def cycle_year_for(race_id: str, *, today: date | None = None) -> str:
-    """The election year this race belongs to, taken from its ``-YYYY`` suffix.
-
-    Prompts must never hardcode a cycle. A literal year baked into a search
-    string ("<state> <office> 2026 candidate") keeps aiming the model at a past
-    election long after the site has moved on, and the model has no way to tell
-    the instruction is stale. Race IDs already carry the cycle — ``ga-senate-2026``,
-    ``az-house-07-2026`` — so read it from there and fall back to the current year
-    for the rare ID with no year suffix.
-    """
+    """The election year from the race id's ``-YYYY`` suffix, else the current year. Prompts must never hardcode one."""
     match = _RACE_ID_YEAR.search(str(race_id or ""))
     if match:
         return match.group(1)
@@ -37,14 +21,7 @@ def cycle_year_for(race_id: str, *, today: date | None = None) -> str:
 
 
 def cycle_kwargs(race_id: str, *, today: date | None = None) -> dict[str, str]:
-    """Cycle placeholders for ``str.format`` on any prompt template.
-
-    Spread this into every prompt format call (``**cycle_kwargs(race_id)``)
-    rather than picking out the keys each template happens to use today —
-    ``str.format`` ignores unused keywords, so a template that later gains a
-    cycle placeholder cannot silently start raising KeyError at a call site
-    someone forgot to update.
-    """
+    """Cycle placeholders. Spread into every prompt ``format`` call, so a template can gain one without breaking callers."""
     cycle = cycle_year_for(race_id, today=today)
     return {"cycle_year": cycle, "prior_year": str(int(cycle) - 1)}
 
@@ -64,8 +41,7 @@ RULES (apply to every response):
    - "low": Inferred or unverified. Sources may be empty.
    Never set confidence to "high" or "medium" without providing sources.
 4. Always include source URLs for every claim.
-5. Return ONLY valid JSON – no markdown fences, no extra text.
-6. Write every text field for voters, in a neutral voice. Never mention your
+5. Write every text field for voters, in a neutral voice. Never mention your
    research process ("search results", "the provided sources", "N/A"); say
    "available sources" if you must. When no position was found, the stance is
    exactly "No public position found" — no other wording. Do not describe a
@@ -75,13 +51,55 @@ RULES (apply to every response):
    "Democratic-aligned", "GOP-aligned" or similar; name the endorsement, vote
    record, sponsor or organization instead."""
 
-# ------------------------------------------------------------------
-# Candidate-summary rules shared by every prompt that writes a summary
-# ------------------------------------------------------------------
+_JSON_RULE = "6. Return ONLY valid JSON – no markdown fences, no extra text."
 
-#: Inserted (via the ``@@SUMMARY_BALANCE@@`` marker) into every prompt that
-#: writes or rewrites a candidate ``summary``: discovery, refinement, the update
-#: metadata refresh, and review iteration. Contains no ``str.format`` braces.
+_PARTY_CHECK_RULES = """\
+Check that the roster has at least one Democratic AND one Republican candidate
+if this is a partisan general election (U.S. Senate, U.S. House, Governor). If a
+major party is missing, search for its candidate at least once beyond Ballotpedia:
+- Search "<state> <office> {cycle_year} <missing party> candidate"
+- Check whether the current officeholder from that party is seeking re-election;
+  an unopposed incumbent may be absent from a primary-focused election page
+- Look at the official state election authority's filing list
+- Search "ballotpedia.org <state> <office> {cycle_year}"
+
+A single-party roster is correct ONLY when you have confirmed that the other
+party did not field a candidate (e.g. none filed, verified on the official ballot)."""
+
+_CYCLE_SCOPE_RULES = """\
+CRITICAL — scope to THIS cycle's contest only:
+- U.S. Senate race: only candidates for the single seat on the ballot this cycle.
+  The state's OTHER sitting senator, whose seat is not up, is not a candidate here.
+- Nobody from an earlier cycle, unless a current source confirms they filed for
+  THIS {cycle_year} contest. Someone who ran before is not a current candidate by default.
+- No officeholder who is term-limited, ineligible, retiring, not seeking
+  re-election, or running for a different office this cycle, even though they
+  currently hold the office."""
+
+_ROSTER_SOURCE_LADDER = """\
+1. Official state election authority: certified candidate list or ballot, filing
+   list, or official primary results.
+2. Official state party qualified-candidate lists, when the party manages
+   qualification for its primary.
+3. FEC pages for federal races, only to corroborate active candidates, never to
+   infer nominees after primaries.
+4. A current exact-race Ballotpedia election page, only as advisory or
+   corroborating evidence and never over conflicting official sources.
+5. Reputable recent local/state news or candidate announcements, corroborated by
+   a second source when possible."""
+
+_ISSUE_SOURCE_LADDER = """\
+Source prioritization (highest to lowest):
+1. Official campaign policy page (fetch directly if URL known above)
+2. Legislative vote on a directly relevant bill (with bill name/number)
+3. Credible news quote from a named interview or debate
+4. Endorsement scorecard from a recognized issue organization
+5. Social media post or press release as last resort
+
+Before broad web searching, check if any of the known issue/policy URLs above
+are relevant to "{issue}" — if so, fetch that URL first."""
+
+# These two must stay free of ``str.format`` braces.
 SUMMARY_BALANCE_RULES = """\
 SUMMARY BALANCE — a summary is a short biography, not campaign news:
 - Lead with who the candidate is: office or occupation, background, how they won
@@ -126,13 +144,14 @@ RACE DESCRIPTION BALANCE — the race description is a neutral overview:
 DISCOVERY_SYSTEM = f"""\
 You are a nonpartisan political research agent.
 
-{_SHARED_RULES}"""
+{_SHARED_RULES}
+{_JSON_RULE}"""
 
 DISCOVERY_USER = """\
 Research the U.S. election race "{race_id}".
 Current date: {current_date}
 
-## Step 0 - Lock the race identity before naming candidates
+## Step 1 — Lock the race identity before naming candidates
 Before building the roster, determine and keep fixed:
 - exact office: Governor, U.S. Senate, U.S. House, etc.
 - exact state and district, if any
@@ -145,32 +164,12 @@ Do not transfer candidates from a different office in the same state. For
 example, a U.S. Senate candidate is not a gubernatorial candidate unless a
 retrieved source explicitly says they filed for governor.
 
-CRITICAL — scope to THIS cycle's contest only:
-- For a U.S. Senate race, include ONLY candidates for the single Senate seat on
-  the ballot this cycle. A state has two senators on staggered terms — do NOT
-  include the state's OTHER sitting senator whose seat is not up this cycle
-  (e.g. for a {cycle_year} Georgia Senate race do not list the senator whose term
-  runs past {cycle_year}). If the state's well-known incumbent is the one NOT up
-  this cycle, they are not a candidate here.
-- Do NOT include candidates from ANY prior election cycle (a nominee or primary
-  candidate from an earlier year) unless a {current_date}-current source confirms
-  they have filed for THIS cycle's contest. Someone who ran before is not a
-  current candidate by default.
-- A sitting officeholder running for a DIFFERENT office this cycle (e.g. a
-  senator running for governor) belongs only in that other race, not here.
+@@CYCLE_SCOPE@@
+Mention such an officeholder in the race description only, not in `candidates`.
 
-## Step 1 — Get the candidate list (do this FIRST)
+## Step 2 — Get the candidate list
 Use this source ladder for the roster:
-1. Official state election authority / Secretary of State candidate filing,
-   certified ballot, or official primary result page.
-2. Official state party qualified-candidate lists when the state party manages
-   qualification for its primary.
-3. FEC candidate/election pages for federal races, only to corroborate active
-   federal candidates, not to infer nominees after primaries.
-4. A current exact-race Ballotpedia election page, only as advisory or
-   corroborating evidence and never over conflicting official sources.
-5. Reputable local/state news or candidate announcements, corroborated by a
-   second source when possible.
+@@ROSTER_SOURCES@@
 
 Call `ballotpedia_election_lookup` with race_id="{race_id}" early, but do not
 treat it as authoritative when it is stale, blocked, primary-focused, or
@@ -191,19 +190,10 @@ using reliable search results. Verify nominees and active candidates.
 
 Check whether each relevant party primary has already concluded as of
 {current_date}. For a completed primary, include only the verified nominee or
-candidates who advanced under the state's election rules. Do NOT include
-defeated primary candidates in a general-election race profile, even if
-Ballotpedia still lists them in historical primary results. Never infer winners
-for elections scheduled after {current_date}.
-Do NOT include defeated primary candidates.
-
-Do NOT include a sitting officeholder as a candidate when your own research says
-they are term-limited, ineligible, not seeking the office, or cannot run again.
-This explicitly includes an incumbent who has announced they will NOT seek
-re-election or are retiring (e.g. a governor who said they are not running
-again) — exclude them from `candidates` even though they currently hold the
-office. Mention that person in the race description only; do not put them in
-`candidates`.
+candidates who advanced under the state's election rules.
+Do NOT include defeated primary candidates, even if Ballotpedia still lists them
+in historical primary results. Never infer winners for elections scheduled after
+{current_date}.
 
 Return no more than 8 active candidates. If an authoritative roster has more
 than 8 and the race is not yet narrowed to general-election nominees, keep the
@@ -211,31 +201,16 @@ most electorally relevant active candidates while preserving party balance and
 authoritative order. Do not omit a major-party incumbent/nominee in order to
 include minor, unverified, or primary-only candidates.
 
-## Step 1a — Verify both major parties are represented
-After gathering your initial candidate roster, check whether the list includes at
-least one Democratic AND one Republican candidate for a partisan general election.
+## Step 3 — Verify both major parties are represented
+@@PARTY_CHECK@@
 
-If only one major party appears and this is a partisan race (U.S. Senate, U.S. House,
-Governor), actively search for the other party's candidate before concluding the race
-is uncontested:
-- Search "<state> <office> {cycle_year} <missing party> candidate" or "<office> race <state> {cycle_year}"
-- Check if the current officeholder from the missing party is seeking re-election
-- Look at the official state election authority or secretary of state filing list
-- Search "ballotpedia.org <state> <office> {cycle_year}" for any additional candidate info
-
-A race with only one party's candidates is ONLY correct when you have confirmed that
-the other party genuinely did not field a candidate (e.g., no Republican filed for
-a heavily Democratic urban district, verified on the official ballot). Do NOT assume
-a race is uncontested without actively verifying both parties' candidate status through
-at least one additional search beyond Ballotpedia.
-
-## Step 2 — Gather details for each confirmed candidate
-For each candidate from Step 1:
+## Step 4 — Gather details for each confirmed candidate
+For each one:
 1. Call `ballotpedia_lookup` with their full name to get their bio, website, and image.
 2. Search for their official campaign website if not returned.
 3. Find a direct headshot image URL (strategies below).
 
-## Step 3 — Complete the race profile
+## Step 5 — Complete the race profile
 Gather:
 - What office is this for? What state/district?
 - Each candidate: summary (2-3 sentences), career history, education.
@@ -352,7 +327,6 @@ Candidate data:
 Race-level context:
 - Race description: {race_description}
 - Other candidates in this race: {other_candidates}
-- All canonical issues that must be covered: {all_issues}
 
 Research and improve this ONE candidate:
 0. When fetch_page is useful, start with the known campaign issue/policy URLs above.
@@ -395,9 +369,7 @@ the office, why the race matters, partisan context, and key contrasts.
 Use update_race_field only for description. Do not research or modify polling
 or voter-resource links in this phase. When done, briefly describe the change."""
 
-# Appended to the refinement prompts when the neutrality lint (shared/neutrality.py)
-# flags a field. Refinement otherwise revisits only weak or unsourced fields, so a
-# well-sourced stance with loaded wording was left verbatim run after run.
+# Appended to the refinement prompts for fields the neutrality lint (shared/neutrality.py) flags.
 NEUTRALITY_MUST_FIX = """\
 MUST-FIX (neutrality lint): these fields use loaded wording in the site's own
 voice. Rewrite each one in this pass, even if it is otherwise accurate and well
@@ -446,9 +418,7 @@ Search for NEW information since {last_updated}:
 
 Completeness takes priority over recency: if any active candidate has an empty,
 placeholder, or thin summary, research and write a sourced 2-3 sentence biography
-even when the underlying facts predate {last_updated}. Your final action must be one
-finalize_metadata call containing the race description and every active candidate;
-this atomically preserves the research you found.
+even when the underlying facts predate {last_updated}.
 
 WHAT COUNTS AS "NEW" — be precise:
 - A development is new if it appears in articles published AFTER {last_updated}:
@@ -468,21 +438,17 @@ OTHER LIMITS:
   if relevant and continue with other research; do not repeatedly poll for a
   future result.
 
-WHEN TO MAKE NO CHANGES:
-- Existing substantive text may be retained, but it must still be included with
-  supporting sources in finalize_metadata. Do not exit with findings only in prose.
-- Do not rephrase existing summaries without a substantive new reason. A summary
+WHEN NOTHING IS NEW:
+- Keep existing text that is still accurate; do not rephrase it. A summary
   that breaks SUMMARY BALANCE is a substantive reason: rewrite it.
 
-When you do find improvements, use your editing tools to record them:
-- update_race_field for description
-- set_candidate_summary for updated summaries (new events, or to bring a
-  summary into SUMMARY BALANCE)
-- set_donor_summary if new funding milestone or FEC filing is available
-- set_candidate_field for other candidate fields
+Record a new funding milestone or FEC filing with set_donor_summary, and other
+changed candidate fields with set_candidate_field.
 
-When you are done, reply with a short plain-text summary of what changed, or
-"No changes needed" if the profile is already up to date."""
+Always finish with one finalize_metadata call holding the race description and
+the summary of every active candidate with supporting sources, including the
+text you kept unchanged. Findings left in prose are lost. After it succeeds,
+reply with a one-line summary of what changed."""
 
 POLLING_SYSTEM = f"""\
 You are a nonpartisan polling research agent. Your only task is to refresh
@@ -817,7 +783,8 @@ IMAGE_SEARCH_SYSTEM = f"""\
 You are a research agent whose ONLY job is to find a working direct image URL
 for a political candidate's official headshot or portrait.
 
-{_SHARED_RULES}"""
+{_SHARED_RULES}
+{_JSON_RULE}"""
 
 IMAGE_SEARCH_USER = """\
 Find a working, directly-accessible image file URL for: {candidate_name}
@@ -1072,7 +1039,8 @@ FINANCE_VOTING_SYSTEM = f"""\
 You are a nonpartisan political research agent specializing in campaign
 finance data and legislative voting records.
 
-{_SHARED_RULES}"""
+{_SHARED_RULES}
+{_JSON_RULE}"""
 
 FINANCE_VOTING_USER = """\
 You are researching campaign finance and voting records for the race "{race_id}".
@@ -1249,12 +1217,7 @@ For EACH flag above:
 
 @@SUMMARY_BALANCE@@
 
-SPECIAL CASES (see system prompt for full rules):
-- CAREER HISTORY flags: search for the specific organization + candidate + dates.
-  If wrong dates/title: use update_career_entry to patch only the incorrect fields.
-  If wholly fabricated (no source found): use remove_career_entry to delete it.
-- DONOR SUMMARY flags about wrong organization names: use fetch_page on the
-  cited OpenSecrets/FEC URL and read the actual top-donor names from the page.
+SPECIAL CASES (career history and donor flags: follow the system prompt):
 - CANDIDATE VALIDITY / ROSTER flags: verify against official election authority
   pages, Ballotpedia race roster, and multiple credible recent reports.
   Use remove_candidate only if the person is clearly NOT in this race with a
@@ -1314,34 +1277,21 @@ Search and fix any flagged issues with the description or polling, PLUS perform
 these data-hygiene checks unconditionally:
 
 DATA-HYGIENE CHECKLIST (always run, regardless of flags):
-1. MALFORMED CANDIDATE ENTRIES: Use read_profile(section="candidates") and scan
-   for any entry whose "name" looks like a metadata field (e.g. "updated_utc",
-   "id", "generator") rather than a real person's name. Delete such entries
-   immediately with remove_candidate.
-2. DUPLICATE POLLS: Scan the polling list above for entries with the same
+1. DUPLICATE POLLS: Scan the polling list above for entries with the same
    pollster + date. Remove all but the most complete copy with remove_poll.
-3. NULL / EMPTY POLL DATA: Remove any poll entry where matchups is null, empty,
-   or all percentage values are null/zero, using remove_poll.
-4. REDUNDANT NULL MATCHUPS: Remove poll entries that have no meaningful result
-   data (e.g. percentages field entirely absent or all null) with remove_poll.
-5. BALLOTPEDIA_URL VALIDATION: Use read_profile(section="meta") to check the
+   Keep a genuine poll whose matchups are empty: its source published no numbers.
+2. BALLOTPEDIA_URL VALIDATION: Use read_profile(section="meta") to check the
    current ballotpedia_url. If it is pointing to a candidate biography page
    (e.g. https://ballotpedia.org/Candidate_Name) rather than an election page
    (e.g. https://ballotpedia.org/United_States_Senate_election_in_Michigan,_{cycle_year}),
    use web_search to find the correct election page URL and fix it with
    update_race_field(field="ballotpedia_url", value="<correct election URL>").
    Election page URLs typically contain "election_in_" or "primary_election_in_".
-6. INCUMBENT FLAGS: Use read_profile(section="candidates") and check every
-   candidate's "incumbent" field. A candidate is incumbent ONLY if they currently
-   hold the EXACT office being contested (e.g. sitting US Senator in a US Senate
-   race). State senators, state legislators, former officeholders, or challengers
-   must have incumbent=false. Fix any incorrect values with
-   set_candidate_field(candidate_name="...", field="incumbent", value=false).
 
 Use your editing tools (update_race_field for description, add_poll / remove_poll
 for polling) to record any fixes directly. When done, reply with a short
 plain-text confirmation of what you changed (e.g. "Removed 2 duplicate polls,
-deleted malformed candidate entry, fixed race description bias.")."""
+fixed race description bias.")."""
 
 
 # ------------------------------------------------------------------
@@ -1354,7 +1304,8 @@ the current list of candidates in a race and correct it using your editing
 tools. Do NOT change any other data — only the candidate roster.
 
 You may ONLY use these roster tools: add_candidate, remove_candidate,
-rename_candidate, set_candidate_roster_sources, set_race_identity.
+rename_candidate, set_candidate_roster_sources, set_race_identity,
+finalize_roster.
 Do NOT call any non-roster editing tools in this phase.
 
 CRITICAL — preserve candidates by default. remove_candidate is ONLY for
@@ -1402,14 +1353,7 @@ For a U.S. House race, reject state House/Assembly candidates even when the
 district number is identical. Evidence must explicitly say U.S./United States
 Representative, Congress, or Congressional District and the exact district.
 
-CRITICAL — scope to THIS cycle's contest only (remove anyone who fails this):
-- U.S. Senate race: only candidates for the single seat up this cycle. Do NOT
-  keep the state's OTHER sitting senator whose seat is not up this cycle, and do
-  NOT keep nominees or candidates from any earlier cycle unless a current source
-  confirms they filed for THIS cycle's seat.
-- Remove incumbents who have announced they are not seeking re-election, are
-  retiring, or are running for a different office this cycle.
-- A person who only ran in a previous election is not a current candidate.
+@@CYCLE_SCOPE@@
 - Former officeholders who already left office (e.g. a retired, resigned,
   term-limited, or previously-defeated U.S. Representative, Senator, or Governor)
   are NOT current candidates unless a retrieved current source explicitly says
@@ -1423,14 +1367,7 @@ CRITICAL — scope to THIS cycle's contest only (remove anyone who fails this):
   they are currently in the roster. Recording them is required, not optional.
 
 Roster source order:
-1. Official state election authority, certified candidate list, ballot list, or
-   official primary results.
-2. Official state party qualified-candidate lists when the party manages
-   qualification for its primary.
-3. FEC pages for federal races, only as candidate corroboration.
-4. A current exact-race Ballotpedia election page, only as advisory or
-   corroborating evidence.
-5. Reputable recent local/state news or official campaign announcements.
+@@ROSTER_SOURCES@@
 
 If Ballotpedia is blocked, stale, or primary-focused, stop trying to repair the
 same Ballotpedia URL and pivot to official election authority/FEC/local news.
@@ -1474,7 +1411,7 @@ STEP 2 — Make corrections using your tools:
 - Keep all verified runoff participants until that runoff has actually concluded
   as of {current_date}.
 
-STEP 2.6 — Record the CURRENT contest stage:
+STEP 3 — Record the CURRENT contest stage:
 Contest stage is a statement about the calendar as of {current_date}, not a
 permanent property of the race. A stored stage is a prior observation that may
 have expired — never re-assert it without checking.
@@ -1491,26 +1428,11 @@ Pay special attention to third-party candidates (Libertarian, Green, Independent
 write-in candidates who qualified, and convention nominees who may not appear in
 initial profile data.
 
-STEP 2.5 — Keep the roster to ACTIVE, MAJOR candidates (cap the size):
+STEP 4 — Keep the roster to ACTIVE, MAJOR candidates (cap the size):
 @@ROSTER_CAP_RULES@@
 
-STEP 3 — Verify both major parties are represented:
-After completing the roster corrections, check whether the candidate list includes
-at least one Democratic AND one Republican candidate for a partisan general election
-(U.S. Senate, U.S. House, Governor).
-
-If only one major party appears in the updated roster, actively search for the
-other party's candidate before concluding the race is uncontested:
-- Search "<state> <office> {cycle_year} <missing party> candidate" or "<race_id> general election"
-- Check whether the current officeholder from the missing party is seeking re-election
-  (an incumbent running unopposed for their party may not appear on Ballotpedia's
-  primary-focused election page — look them up directly)
-- Search "ballotpedia.org <state> <office> {cycle_year}" for any additional candidate info
-
-A single-party roster is ONLY acceptable when you have confirmed the other party
-genuinely did not field a candidate (e.g., no Republican filed, verified on the
-official ballot). Never assume a race is uncontested without at least one additional
-search verifying the other party's candidate status.
+STEP 5 — Verify both major parties are represented:
+@@PARTY_CHECK@@
 
 When you have made all necessary corrections (or confirmed no changes are needed),
 call finalize_roster once with the entire final `candidates` array,
@@ -1527,37 +1449,6 @@ The tool will reject incomplete or weakly sourced rosters and tell you exactly
 which evidence remains to fix. You may stop only after
 finalize_roster succeeds. Do NOT produce any text reply or JSON.
 Do NOT modify any other data (issues, summaries, polls, etc.)."""
-
-# The roster-evidence rules are rendered from roster_contract, which is also what
-# handlers validates against — so the prompt cannot promise the model something
-# the tool rejects. Substituted with @@TOKEN@@ rather than str.format so the
-# runtime {race_id}/{current_date} placeholders survive for the caller.
-# The stage list the prompt shows the model is the same enum the tool schema
-# offers and the handler validates against. Spelling it out here let the three
-# drift, and a stage the prompt never names is one the model never emits.
-_CONTEST_STAGES_TEXT = "|".join(stage.value for stage in ContestStage)
-if "@@CONTEST_STAGES@@" not in DISCOVERY_USER:  # pragma: no cover - guards against silent drift
-    raise RuntimeError("DISCOVERY_USER is missing the @@CONTEST_STAGES@@ slot")
-DISCOVERY_USER = DISCOVERY_USER.replace("@@CONTEST_STAGES@@", _CONTEST_STAGES_TEXT)
-DISCOVERY_USER = DISCOVERY_USER.replace("@@SUMMARY_BALANCE@@", SUMMARY_BALANCE_RULES)
-REFINE_USER = REFINE_USER.replace("@@SUMMARY_BALANCE@@", SUMMARY_BALANCE_RULES)
-UPDATE_META_USER = UPDATE_META_USER.replace("@@SUMMARY_BALANCE@@", SUMMARY_BALANCE_RULES)
-ITERATE_USER = ITERATE_USER.replace("@@SUMMARY_BALANCE@@", SUMMARY_BALANCE_RULES)
-DISCOVERY_USER = DISCOVERY_USER.replace("@@RACE_BALANCE@@", RACE_BALANCE_RULES)
-REFINE_META_USER = REFINE_META_USER.replace("@@RACE_BALANCE@@", RACE_BALANCE_RULES)
-UPDATE_META_USER = UPDATE_META_USER.replace("@@RACE_BALANCE@@", RACE_BALANCE_RULES)
-ITERATE_META_USER = ITERATE_META_USER.replace("@@RACE_BALANCE@@", RACE_BALANCE_RULES)
-
-for _token, _rendered in (
-    ("@@MEMBERSHIP_EVIDENCE_RULES@@", render_membership_rules()),
-    ("@@COMPLETENESS_EVIDENCE_RULES@@", render_completeness_rules()),
-    ("@@ROSTER_CAP_RULES@@", render_roster_cap_rules()),
-    ("@@REMOVAL_RULES@@", render_removal_rules()),
-):
-    if _token not in ROSTER_SYNC_USER:  # pragma: no cover - guards against silent drift
-        raise RuntimeError(f"ROSTER_SYNC_USER is missing the {_token} slot")
-    ROSTER_SYNC_USER = ROSTER_SYNC_USER.replace(_token, _rendered)
-del _token, _rendered
 
 ROSTER_VERIFY_SYSTEM = f"""\
 You are a nonpartisan political fact-checker. Your ONLY task is to audit the
@@ -1667,15 +1558,7 @@ Research this candidate's position on "{issue}". Look for:
 - Public statements, interviews, debate answers with direct quotes where possible
 - Endorsements or scorecards from issue-focused organizations
 
-Source prioritization (highest to lowest):
-1. Official campaign policy page (fetch directly if URL known above)
-2. Legislative vote on a directly relevant bill (with bill name/number)
-3. Credible news quote from a named interview or debate
-4. Endorsement scorecard from a recognized issue organization
-5. Social media post or press release as last resort
-
-Before broad web searching, check if any of the known issue/policy URLs above
-are relevant to "{issue}" — if so, fetch that URL first.
+@@ISSUE_SOURCES@@
 
 OBSCURE CANDIDATE RULE: If after 2-3 searches you find no web presence for
 this candidate (no campaign site, no news coverage, no Ballotpedia page),
@@ -1702,8 +1585,8 @@ When you are done, reply briefly confirming what you found."""
 UPDATE_ISSUE_SUBAGENT_SYSTEM = f"""\
 You are a nonpartisan political research agent updating ONE candidate's
 position on ONE issue. An existing stance is provided — use web_search and
-fetch_page to find newer or better-sourced information, then use your
-set_issue_stance tool if you find an improvement. If the current stance is
+fetch_page to find newer or better-sourced information, then record the
+result with your set_issue_stance tool, even when nothing changed. If the current stance is
 missing, you MUST record either a sourced position or, only after at least two
 good-faith searches, exactly "No public position found".
 
@@ -1729,16 +1612,39 @@ since {last_updated}. Focus on:
 - Better sources if current confidence is "low" or "medium"
 - Corrections if the current stance is inaccurate
 
-Source prioritization (highest to lowest):
-1. Official campaign policy page (fetch directly if URL known above)
-2. Legislative vote on a directly relevant bill (with bill name/number)
-3. Credible news quote from a named interview or debate
-4. Endorsement scorecard from a recognized issue organization
-
-Before broad web searching, check if any of the known issue/policy URLs above
-are relevant to "{issue}" — if so, fetch that URL first.
+@@ISSUE_SOURCES@@
 
 If the current stance is missing, always call set_issue_stance with the best
 sourced result you find, or exactly "No public position found" after at least
-two good-faith searches. If an existing stance is already accurate and
-well-sourced, reply with a short confirmation and make no tool call."""
+two good-faith searches. If the existing stance is still accurate and
+well-sourced, call set_issue_stance with the same stance, confidence and sources."""
+
+# @@TOKEN@@ slots, filled once here so the runtime {placeholders} survive for the caller's ``str.format``.
+_SLOTS = {
+    "SUMMARY_BALANCE": SUMMARY_BALANCE_RULES,
+    "RACE_BALANCE": RACE_BALANCE_RULES,
+    "CYCLE_SCOPE": _CYCLE_SCOPE_RULES,
+    "ROSTER_SOURCES": _ROSTER_SOURCE_LADDER,
+    "PARTY_CHECK": _PARTY_CHECK_RULES,
+    "ISSUE_SOURCES": _ISSUE_SOURCE_LADDER,
+    "CONTEST_STAGES": "|".join(stage.value for stage in ContestStage),
+    "MEMBERSHIP_EVIDENCE_RULES": render_membership_rules(),
+    "COMPLETENESS_EVIDENCE_RULES": render_completeness_rules(),
+    "ROSTER_CAP_RULES": render_roster_cap_rules(),
+    "REMOVAL_RULES": render_removal_rules(),
+}
+
+
+def _fill_slots(template: str) -> str:
+    return re.sub(r"@@(\w+)@@", lambda match: _SLOTS[match[1]], template)
+
+
+DISCOVERY_USER = _fill_slots(DISCOVERY_USER)
+REFINE_USER = _fill_slots(REFINE_USER)
+REFINE_META_USER = _fill_slots(REFINE_META_USER)
+UPDATE_META_USER = _fill_slots(UPDATE_META_USER)
+ITERATE_USER = _fill_slots(ITERATE_USER)
+ITERATE_META_USER = _fill_slots(ITERATE_META_USER)
+ROSTER_SYNC_USER = _fill_slots(ROSTER_SYNC_USER)
+ISSUE_SUBAGENT_USER = _fill_slots(ISSUE_SUBAGENT_USER)
+UPDATE_ISSUE_SUBAGENT_USER = _fill_slots(UPDATE_ISSUE_SUBAGENT_USER)

@@ -25,9 +25,8 @@ if (!(Get-Command gh -ErrorAction SilentlyContinue)) {
 }
 
 # Check if authenticated with GitHub
-try {
-    gh auth status 2>&1 | Out-Null
-} catch {
+gh auth status 2>&1 | Out-Null
+if ($LASTEXITCODE -ne 0) {
     Write-Host "Error: Not authenticated with GitHub CLI" -ForegroundColor Red
     Write-Host "Please run: gh auth login" -ForegroundColor Yellow
     exit 1
@@ -48,6 +47,10 @@ if ($gitStatus) {
 
 # Show current version
 $currentCommit = git rev-parse HEAD
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Error: Could not resolve the current commit" -ForegroundColor Red
+    exit 1
+}
 Write-Host "Current version: $currentCommit" -ForegroundColor Cyan
 
 # Confirm deployment
@@ -73,21 +76,19 @@ if ($Action -eq "apply") {
 Write-Host ""
 Write-Host "Triggering GitHub Actions workflow..." -ForegroundColor Cyan
 
-try {
-    gh workflow run terraform-deploy.yaml `
-        --field environment=$Environment `
-        --field action=$Action `
-        --field deploy_sha=$currentCommit
-
-    Write-Host "Deployment triggered successfully!" -ForegroundColor Green
-    Write-Host ""
-    Write-Host "Monitor progress at:" -ForegroundColor Cyan
-    Write-Host "   https://github.com/loukotaj/SmarterVote/actions" -ForegroundColor Blue
-    Write-Host ""
-    Write-Host "To view logs in real-time, run:" -ForegroundColor Yellow
-    Write-Host "   gh run watch" -ForegroundColor Gray
-
-} catch {
-    Write-Host "Failed to trigger deployment: $_" -ForegroundColor Red
+gh workflow run terraform-deploy.yaml `
+    --field environment=$Environment `
+    --field action=$Action `
+    --field deploy_sha=$currentCommit
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Failed to trigger deployment (gh exit code $LASTEXITCODE)" -ForegroundColor Red
     exit 1
 }
+
+Write-Host "Deployment triggered successfully!" -ForegroundColor Green
+Write-Host ""
+Write-Host "Monitor progress at:" -ForegroundColor Cyan
+Write-Host "   https://github.com/SmarterVote/SmarterVote/actions" -ForegroundColor Blue
+Write-Host ""
+Write-Host "To view logs in real-time, run:" -ForegroundColor Yellow
+Write-Host "   gh run watch" -ForegroundColor Gray

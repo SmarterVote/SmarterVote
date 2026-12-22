@@ -30,6 +30,7 @@ COPY services/races-api/request_models.py .
 COPY services/races-api/firestore_helpers.py .
 COPY services/races-api/gcs_helpers.py .
 COPY services/races-api/cloud_run_jobs.py .
+COPY services/races-api/run_service.py .
 COPY services/races-api/rate_limit.py .
 COPY services/races-api/live_feeds.py .
 COPY services/races-api/routers ./routers

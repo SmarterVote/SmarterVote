@@ -99,6 +99,7 @@ To avoid redundant Serper API calls and reduce costs, web search results and fet
 - **TTL**: 7 days for search queries, 24 hours for fetched page text content.
 - **Local Mode**: Cached in a local SQLite database (`data/cache/search_cache.db`).
 - **Cloud Mode**: Cached in Firestore collections (`search_cache` and `page_cache`) so independent job executions and recovered leases do not repeat expensive searches.
+- **Activation**: Automatically chooses Firestore if `STORAGE_MODE=gcp`, `FIRESTORE_PROJECT` is set, or running in Cloud Run/Functions. Otherwise falls back to SQLite. You can force-enable the Firestore backend in any environment by setting `SEARCH_CACHE_BACKEND=firestore` (requires `google-cloud-firestore` installed).
 
 ## Local Docker Worker (Permanent)
 
@@ -109,15 +110,16 @@ docker compose -f docker-compose.worker.yml up -d --build
 ```
 
 It uses the same queue processor and `AgentHandler` as Cloud Run, but polls continuously and supports configurable local concurrency.
-- **Activation**: Automatically chooses Firestore if `STORAGE_MODE=gcp`, `FIRESTORE_PROJECT` is set, or running in Cloud Run/Functions. Otherwise falls back to SQLite. You can force-enable the Firestore backend in any environment by setting `SEARCH_CACHE_BACKEND=firestore` (requires `google-cloud-firestore` installed).
 
 ## Pipeline Steps
 
 The current ordered step set is:
 
 ```text
-discovery -> images -> issues -> finance -> refinement -> polling -> forecast -> voter_resources -> review -> iteration
+discovery -> images -> issues -> finance -> refinement -> polling -> forecast -> voter_resources -> review -> iteration -> results
 ```
+
+`results` records election outcomes and runs only when `enabled_steps` names it.
 
 The `/steps` endpoint returns the same order with labels and progress weights from `shared/pipeline_config.py`.
 
@@ -129,7 +131,7 @@ existing profile receives a bounded maintenance pass.
 
 | Run shape | Default steps | Use when |
 | --- | --- | --- |
-| Fresh | All steps | The existing profile is unusable, the roster belongs to the wrong contest, or no profile exists |
+| Fresh | All steps except `results` | The existing profile is unusable, the roster belongs to the wrong contest, or no profile exists |
 | Update | `discovery`, `images`, `finance`, `refinement`, `polling`, `forecast`, `voter_resources` | The baseline roster and issue record are usable and only current facts need refreshing |
 | Explicit | Exactly `enabled_steps` | A human or automation has a narrower repair goal |
 

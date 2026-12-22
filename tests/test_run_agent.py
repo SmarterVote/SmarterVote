@@ -12,7 +12,6 @@ import copy
 import json
 import os
 import re
-import time
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
@@ -25,16 +24,10 @@ from pipeline_client.agent.agent import (
     _sanitize_polling,
     run_agent,
 )
-from pipeline_client.agent.phases import (
-    _add_candidates_from_authoritative_roster,
-    _format_review_flags,
-    _reconcile_candidates_with_authoritative_roster,
-    _run_iteration_pass,
-    _sanitize_roster,
-)
+from pipeline_client.agent.phases import _run_iteration_pass, _sanitize_roster
 from pipeline_client.agent.phases.update_run import _fast_probe_baseline_reason, _metadata_fast_probe_allowed
 from pipeline_client.agent.prompts import CANONICAL_ISSUES
-from pipeline_client.agent.run_budget import RunBudget, RunBudgetExceeded
+from pipeline_client.agent.review_flags import format_candidate_flags
 from pipeline_client.backend.handlers.agent import HandoffTriggered
 from shared.models import RaceJSON
 from shared.pipeline_config import PIPELINE_STEP_IDS
@@ -159,10 +152,7 @@ async def test_update_fast_paths_unchanged_roster_and_metadata():
         assert kwargs["allow_no_change_after_search"] is True
         return {"_tool_trace": {"no_change_confirmed": True}}
 
-    with (
-        patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock) as mock_loop,
-        patch("pipeline_client.agent.phases._sync_ballotpedia_roster", new_callable=AsyncMock) as ballotpedia,
-    ):
+    with (patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock) as mock_loop,):
         mock_loop.side_effect = fast_no_change
         result = await run_agent(
             "xy-house-01-2026",
@@ -172,7 +162,6 @@ async def test_update_fast_paths_unchanged_roster_and_metadata():
             allow_fast_no_change=True,
         )
 
-    ballotpedia.assert_awaited_once()
     assert [call.kwargs.get("phase_name") for call in mock_loop.call_args_list] == ["roster-sync", "update-meta"]
     assert set(result["pipeline_state"]["skipped_units"]) == {
         "discovery.roster_sync",
@@ -198,10 +187,7 @@ async def test_roster_change_disables_metadata_fast_path_and_clears_old_skip_mar
             assert kwargs["allow_no_change_after_search"] is False
         return {"_tool_trace": {}}
 
-    with (
-        patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock, side_effect=run_phase),
-        patch("pipeline_client.agent.phases._sync_ballotpedia_roster", new_callable=AsyncMock),
-    ):
+    with (patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock, side_effect=run_phase),):
         result = await run_agent(
             "xy-house-01-2026",
             cheap_mode=True,
@@ -299,7 +285,7 @@ def test_load_existing_reads_file(tmp_path):
     assert result["id"] == "test-race"
 
 
-def test_format_review_flags_can_scope_to_one_candidate():
+def test_format_candidate_flags_scopes_to_one_candidate():
     reviews = [
         {
             "model": "automated-profile-quality",
@@ -330,7 +316,7 @@ def test_format_review_flags_can_scope_to_one_candidate():
         }
     ]
 
-    result = _format_review_flags(reviews, candidate_index=0, candidate_name="Alice Example", include_global=False)
+    result = format_candidate_flags(reviews, 0, "Alice Example")
 
     assert "Alice source is stale" in result
     assert "Source for Alice Example is duplicated" in result
@@ -782,10 +768,7 @@ async def test_unproven_roster_completeness_keeps_going_and_says_so():
         _emulate_forecast_tools(kwargs)
         return {"_tool_trace": {"required_final_tool_succeeded": False}}
 
-    with (
-        patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock) as mock_loop,
-        patch("pipeline_client.agent.phases._sync_ballotpedia_roster", new_callable=AsyncMock),
-    ):
+    with (patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock) as mock_loop,):
         mock_loop.side_effect = fail_roster_finalization
         result = await run_agent(
             "al-house-02-2026",
@@ -844,10 +827,7 @@ async def test_roster_verify_can_recover_completeness_after_removing_primary_los
             return {"_tool_trace": {"required_final_tool_succeeded": True}}
         return {}
 
-    with (
-        patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock) as mock_loop,
-        patch("pipeline_client.agent.phases._sync_ballotpedia_roster", new_callable=AsyncMock),
-    ):
+    with (patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock) as mock_loop,):
         mock_loop.side_effect = recover_in_verify
         result = await run_agent(
             "al-house-02-2026",
@@ -890,10 +870,7 @@ async def test_roster_completeness_recovery_survives_continuation_checkpoint():
             return {"_tool_trace": {"required_final_tool_succeeded": True}}
         return {}
 
-    with (
-        patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock) as mock_loop,
-        patch("pipeline_client.agent.phases._sync_ballotpedia_roster", new_callable=AsyncMock),
-    ):
+    with (patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock) as mock_loop,):
         mock_loop.side_effect = finish_recovery
         result = await run_agent(
             "al-house-02-2026",
@@ -930,10 +907,7 @@ async def test_failed_roster_sync_writes_recovery_state_before_checkpoint():
             checkpoint.update(copy.deepcopy(state))
             raise HandoffTriggered("continuation-item", ["discovery"], "continuation-run")
 
-    with (
-        patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock) as mock_loop,
-        patch("pipeline_client.agent.phases._sync_ballotpedia_roster", new_callable=AsyncMock),
-    ):
+    with (patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock) as mock_loop,):
         mock_loop.return_value = {"_tool_trace": {"required_final_tool_succeeded": False}}
         with pytest.raises(HandoffTriggered):
             await run_agent(
@@ -946,75 +920,6 @@ async def test_failed_roster_sync_writes_recovery_state_before_checkpoint():
 
     assert checkpoint["roster_finalization_pending"] is True
     assert checkpoint["roster_sync_original_names"] == ["Shomari Figures", "Rhett Marques"]
-
-
-@pytest.mark.asyncio
-async def test_advisory_roster_timeout_does_not_checkpoint_stale_completed_units():
-    existing = {
-        "id": "ak-governor-2026",
-        "election_date": "2026-11-03",
-        "candidates": [{"name": "Candidate One", "party": "Independent", "roster_sources": []}],
-        "pipeline_state": {
-            "complete": True,
-            "remaining_candidates": [],
-            "remaining_steps": [],
-            "completed_units": ["discovery.roster_sync", "discovery.roster_verify", "discovery.metadata"],
-        },
-        "updated_utc": "2026-08-12T00:00:00Z",
-    }
-
-    async def advisory_timeout(*_args, **_kwargs):
-        raise RunBudgetExceeded("Ballotpedia roster sync exceeded the remaining run budget")
-
-    async def inspect_cleared_checkpoint(*_args, **kwargs):
-        if kwargs.get("phase_name") == "roster-sync":
-            units = set((existing.get("pipeline_state") or {}).get("completed_units") or [])
-            assert not units.intersection({"discovery.roster_sync", "discovery.roster_verify", "discovery.metadata"})
-            return {"_tool_trace": {"required_final_tool_succeeded": True}}
-        return {}
-
-    with (
-        patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock) as mock_loop,
-        patch("pipeline_client.agent.phases._sync_ballotpedia_roster", side_effect=advisory_timeout),
-    ):
-        mock_loop.side_effect = inspect_cleared_checkpoint
-        result = await run_agent(
-            "ak-governor-2026",
-            cheap_mode=True,
-            existing_data=existing,
-            enabled_steps=["discovery"],
-            run_budget=RunBudget(deadline_at=time.time() + 3600),
-        )
-
-    assert any(call.kwargs.get("phase_name") == "roster-sync" for call in mock_loop.call_args_list)
-    assert result["run_health"]["status"] == "healthy"
-
-
-@pytest.mark.asyncio
-async def test_fresh_run_continues_after_advisory_roster_timeout():
-    discovered = {
-        "id": "ak-governor-2026",
-        "election_date": "2026-11-03",
-        "candidates": [{"name": "Candidate One", "party": "Independent", "roster_sources": []}],
-    }
-
-    async def advisory_timeout(*_args, **_kwargs):
-        raise RunBudgetExceeded("Ballotpedia roster sync exceeded the remaining run budget")
-
-    with (
-        patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock, return_value=discovered),
-        patch("pipeline_client.agent.phases._sync_ballotpedia_roster", side_effect=advisory_timeout),
-    ):
-        result = await run_agent(
-            "ak-governor-2026",
-            cheap_mode=True,
-            existing_data={},
-            enabled_steps=["discovery"],
-            run_budget=RunBudget(deadline_at=time.time() + 3600),
-        )
-
-    assert [candidate["name"] for candidate in result["candidates"]] == ["Candidate One"]
-    assert result["run_health"]["status"] == "healthy"
 
 
 @pytest.mark.asyncio
@@ -1036,10 +941,7 @@ async def test_successful_roster_recovery_clears_initial_sync_error():
             return {"_tool_trace": {"required_final_tool_succeeded": True}}
         return {}
 
-    with (
-        patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock) as mock_loop,
-        patch("pipeline_client.agent.phases._sync_ballotpedia_roster", new_callable=AsyncMock),
-    ):
+    with (patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock) as mock_loop,):
         mock_loop.side_effect = recover_after_error
         result = await run_agent(
             "ar-supreme-court-2026",
@@ -1455,7 +1357,12 @@ async def test_iteration_pass_continuation_skips_completed_candidate_units():
         result = await _run_iteration_pass(
             "iteration-units-2026",
             race,
-            [{"model": "claude", "flags": [{"field": "summary", "severity": "warning"}]}],
+            [
+                {
+                    "model": "claude",
+                    "flags": [{"field": f"candidates[{i}].summary"} for i in range(2)] + [{"field": "description"}],
+                }
+            ],
             model="test-model",
             resume_partial=True,
             unit_prefix="iteration:1",
@@ -1769,193 +1676,6 @@ def test_sanitize_roster_drops_malformed_candidate_entries():
     assert race_json["candidates"] == [{"name": "Sarah Huckabee Sanders", "party": "Republican"}]
 
 
-def test_authoritative_roster_removes_stale_primary_candidate():
-    race_json = {
-        "id": "ar-governor-2026",
-        "candidates": [
-            {"name": "Sarah Huckabee Sanders", "party": "Republican"},
-            {"name": "Fred Love", "party": "Democratic"},
-            {"name": "Colt Shelby", "party": "Libertarian"},
-            {"name": "Supha Xayprasith-Mays", "party": "Democratic"},
-        ],
-    }
-
-    _reconcile_candidates_with_authoritative_roster(
-        race_json,
-        [
-            {"name": "Sarah Huckabee Sanders", "party": "Republican"},
-            {"name": "Fredrick Love", "party": "Democratic"},
-            {"name": "Colt Shelby", "party": "Libertarian"},
-        ],
-    )
-
-    assert [candidate["name"] for candidate in race_json["candidates"]] == [
-        "Sarah Huckabee Sanders",
-        "Fred Love",
-        "Colt Shelby",
-    ]
-
-
-def test_authoritative_roster_adds_missing_candidates():
-    race_json = {
-        "id": "ar-senate-2026",
-        "candidates": [{"name": "Tom Cotton", "party": "Republican", "issues": {}}],
-    }
-
-    _add_candidates_from_authoritative_roster(
-        race_json,
-        [
-            {"name": "Tom Cotton", "party": "Republican", "incumbent": True},
-            {"name": "Hallie Shoffner", "party": "Democratic", "incumbent": False},
-            {"name": "Jeff Wadlin", "party": "Libertarian", "incumbent": False},
-        ],
-    )
-
-    assert [candidate["name"] for candidate in race_json["candidates"]] == [
-        "Tom Cotton",
-        "Hallie Shoffner",
-        "Jeff Wadlin",
-    ]
-    assert race_json["candidates"][1]["summary_sources"] == []
-    assert race_json["candidates"][1]["issues"] == {}
-
-
-@pytest.mark.asyncio
-async def test_ballotpedia_sync_does_not_readd_primary_losers_after_primary():
-    """Broad election pages are not proof that every listed primary candidate advanced."""
-    from pipeline_client.agent import phases
-
-    race_json = {
-        "id": "co-house-08-2026",
-        "contest_stage": "post_primary_general",
-        "candidates": [
-            {"name": "Gabe Evans", "party": "Republican", "summary": "Incumbent"},
-            {"name": "Manny Rutinel", "party": "Democratic", "summary": "Nominee"},
-        ],
-    }
-    broad_primary_roster = {
-        "found": True,
-        "candidates": [
-            {"name": "Gabe Evans", "party": "Republican"},
-            {"name": "Manny Rutinel", "party": "Democratic"},
-            {"name": "Barbara Kirkmeyer", "party": "Republican"},
-            {"name": "Primary Loser", "party": "Democratic"},
-        ],
-    }
-
-    with patch.object(phases, "_ballotpedia_election_lookup", new=AsyncMock(return_value=broad_primary_roster)):
-        await phases._sync_ballotpedia_roster(race_json, "co-house-08-2026")
-
-    assert [candidate["name"] for candidate in race_json["candidates"]] == ["Gabe Evans", "Manny Rutinel"]
-
-
-@pytest.mark.asyncio
-async def test_ballotpedia_sync_does_not_replace_researched_roster_with_blank_historical_candidates():
-    """A scraped roster is advisory; official-source/model verification owns edits."""
-    from pipeline_client.agent import phases
-
-    race_json = {
-        "id": "md-house-01-2026",
-        "candidates": [
-            {
-                "name": "Andy Harris",
-                "party": "Republican",
-                "incumbent": True,
-                "summary": "Harris is the sitting representative.",
-            }
-        ],
-        "reviews": [{"reviewer": "test"}],
-        "validation_grade": {"grade": "A", "passed": True},
-    }
-    stale_roster = {
-        "found": True,
-        "candidates": [
-            {"name": "Historical Candidate One", "party": "Republican"},
-            {"name": "Historical Candidate Two", "party": "Democratic"},
-            {"name": "Historical Candidate Three", "party": "Republican"},
-        ],
-    }
-
-    with patch.object(phases, "_ballotpedia_election_lookup", new=AsyncMock(return_value=stale_roster)):
-        await phases._sync_ballotpedia_roster(race_json, "md-house-01-2026")
-
-    assert [candidate["name"] for candidate in race_json["candidates"]] == ["Andy Harris"]
-    assert race_json["candidates"][0]["summary"] == "Harris is the sitting representative."
-    assert race_json["reviews"] == [{"reviewer": "test"}]
-    assert race_json["validation_grade"] == {"grade": "A", "passed": True}
-
-
-def test_authoritative_roster_does_not_empty_race():
-    race_json = {
-        "id": "single-candidate-2026",
-        "candidates": [{"name": "Existing Candidate", "party": "Independent"}],
-    }
-
-    _reconcile_candidates_with_authoritative_roster(
-        race_json,
-        [
-            {"name": "Different Candidate", "party": "Democratic"},
-            {"name": "Another Candidate", "party": "Republican"},
-        ],
-    )
-
-    assert [candidate["name"] for candidate in race_json["candidates"]] == ["Existing Candidate"]
-
-
-def test_authoritative_roster_preserves_candidate_when_bp_returns_single_party():
-    """Ballotpedia sometimes returns only the primary page for one party.
-
-    When the profile has an incumbent of party A and BP returns only party B
-    candidates (primary page), the incumbent must NOT be removed — their party
-    simply isn't represented in that BP snapshot.
-    """
-    race_json = {
-        "id": "wi-house-08-2026",
-        "candidates": [
-            {"name": "Tony Wied", "party": "Republican", "incumbent": True},
-            {"name": "Rick Crosson", "party": "Democratic", "incumbent": False},
-        ],
-    }
-
-    _reconcile_candidates_with_authoritative_roster(
-        race_json,
-        [
-            {"name": "Rick Crosson", "party": "Democratic"},
-            {"name": "Mark Scheffler", "party": "Democratic"},
-            {"name": "Katrina deVille", "party": "Democratic"},
-        ],
-    )
-
-    names = [c["name"] for c in race_json["candidates"]]
-    assert "Tony Wied" in names, "Republican incumbent must not be removed when BP returns only Dem primary candidates"
-    assert "Rick Crosson" in names
-
-
-def test_authoritative_roster_still_removes_stale_primary_candidate_same_party():
-    """Stale same-party primary losers should still be removed even with the new logic."""
-    race_json = {
-        "id": "ga-senate-2026",
-        "candidates": [
-            {"name": "Jon Ossoff", "party": "Democratic", "incumbent": True},
-            {"name": "Primary Loser", "party": "Democratic", "incumbent": False},
-            {"name": "Mike Collins", "party": "Republican", "incumbent": False},
-        ],
-    }
-
-    _reconcile_candidates_with_authoritative_roster(
-        race_json,
-        [
-            {"name": "Jon Ossoff", "party": "Democratic"},
-            {"name": "Mike Collins", "party": "Republican"},
-        ],
-    )
-
-    names = [c["name"] for c in race_json["candidates"]]
-    assert "Jon Ossoff" in names
-    assert "Mike Collins" in names
-    assert "Primary Loser" not in names, "Same-party primary loser should be removed"
-
-
 def test_sanitize_roster_caps_crowded_roster_to_eight_balanced():
     race_json = {
         "id": "crowded-primary-2026",
@@ -2001,7 +1721,7 @@ def test_sanitize_roster_removes_known_ineligible_from_race_identity():
 
 
 def test_cap_roster_keeps_incumbent_and_minor_party_when_room():
-    from pipeline_client.agent.phases import _cap_roster
+    from pipeline_client.agent.roster import cap_roster
 
     race_json = {
         "candidates": [
@@ -2010,17 +1730,17 @@ def test_cap_roster_keeps_incumbent_and_minor_party_when_room():
             {"name": "Indie One", "party": "Independent"},
         ],
     }
-    _cap_roster(race_json)
+    cap_roster(race_json)
     names = [c["name"] for c in race_json["candidates"]]
     assert len(names) == 8
     assert "Dem Incumbent" in names  # incumbent always survives the cap
 
 
 def _capped(candidates, **race_fields):
-    from pipeline_client.agent.phases import _cap_roster
+    from pipeline_client.agent.roster import cap_roster
 
     race_json = {"candidates": candidates, **race_fields}
-    _cap_roster(race_json)
+    cap_roster(race_json)
     return [c["name"] for c in race_json["candidates"]]
 
 
@@ -2325,7 +2045,6 @@ async def test_discovery_polling_forecast_refresh_does_not_require_review():
 
     with (
         patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock) as mock_loop,
-        patch("pipeline_client.agent.phases._sync_ballotpedia_roster", new_callable=AsyncMock),
         patch("pipeline_client.agent.phases.fetch_kalshi_market_signals", new_callable=AsyncMock, return_value=[]),
         patch("pipeline_client.agent.agent._load_existing", return_value=existing),
     ):
@@ -2700,7 +2419,6 @@ async def test_issue_research_uses_bounded_isolated_concurrency(monkeypatch):
     with (
         patch("pipeline_client.agent.phases._agent_loop", side_effect=fake_loop),
         patch("pipeline_client.agent.phases._candidate_source_hints", new_callable=AsyncMock, return_value=("", [])),
-        patch("pipeline_client.agent.phases._sync_ballotpedia_roster", new_callable=AsyncMock),
     ):
         result = await run_agent(
             "test-2026",
@@ -2742,9 +2460,8 @@ async def test_candidate_batches_resume_from_durable_issue_units():
     common_patches = (
         patch("pipeline_client.agent.phases._agent_loop", side_effect=fake_loop),
         patch("pipeline_client.agent.phases._candidate_source_hints", new_callable=AsyncMock, return_value=("", [])),
-        patch("pipeline_client.agent.phases._sync_ballotpedia_roster", new_callable=AsyncMock),
     )
-    with common_patches[0], common_patches[1], common_patches[2]:
+    with common_patches[0], common_patches[1]:
         first = await run_agent(
             "test-2026",
             cheap_mode=True,
@@ -2760,7 +2477,6 @@ async def test_candidate_batches_resume_from_durable_issue_units():
     with (
         patch("pipeline_client.agent.phases._agent_loop", side_effect=fake_loop),
         patch("pipeline_client.agent.phases._candidate_source_hints", new_callable=AsyncMock, return_value=("", [])),
-        patch("pipeline_client.agent.phases._sync_ballotpedia_roster", new_callable=AsyncMock),
     ):
         resumed = await run_agent(
             "test-2026",
@@ -2814,3 +2530,30 @@ async def test_issue_checkpoint_progress_includes_partial_race_json():
 
     assert len(progress_payloads) == len(CANONICAL_ISSUES)
     assert progress_payloads[-1]["id"] == "test-2024"
+
+
+@pytest.mark.asyncio
+async def test_update_that_empties_the_roster_passes_the_goal_to_the_fresh_run():
+    from pipeline_client.agent.phases.update_run import _run_update
+
+    race = {"id": "x-house-01-2026", "candidates": [{"name": "Alice"}]}
+
+    async def drop_everyone(*_args, **_kwargs):
+        race["candidates"] = []
+        return {}
+
+    with (
+        patch("pipeline_client.agent.phases._agent_loop", new=drop_everyone),
+        patch("pipeline_client.agent.phases.update_run._run_fresh", new_callable=AsyncMock, return_value={}) as fresh,
+    ):
+        await _run_update(race["id"], race, model="m", small_model="s", goal="Check the filing list")
+
+    assert fresh.call_args.kwargs["goal"] == "Check the filing list"
+
+
+@pytest.mark.asyncio
+async def test_an_empty_step_list_runs_no_steps():
+    with patch("pipeline_client.agent.phases._agent_loop", new_callable=AsyncMock, return_value={}) as loop:
+        await run_agent("x-house-01-2026", existing_data=_race_with_finalized_roster(), enabled_steps=[])
+
+    loop.assert_not_awaited()

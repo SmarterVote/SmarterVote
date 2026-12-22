@@ -387,11 +387,11 @@ def test_shared_prompt_rules_require_the_exact_marker_and_neutral_voice():
 
 @pytest.mark.parametrize("value", ["(to be updated)", "TBD", "[TODO]", "N/A", "n/a.", "  ", "To be updated."])
 def test_placeholders_are_empty(value):
-    from pipeline_client.agent.agent import _is_missing_stance_text
+    from pipeline_client.agent.stance import is_missing_stance_text
     from shared.race_catalog import _issue_verdict
 
     assert is_placeholder_text(value)
-    assert _is_missing_stance_text(value)
+    assert is_missing_stance_text(value)
     assert _issue_verdict({"stance": value, "sources": [{"url": "https://a"}]}) == (False, False, False)
 
 

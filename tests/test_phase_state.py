@@ -55,12 +55,10 @@ def test_issue_stance_completion_distinguishes_terminal_no_position_from_placeho
     assert not phase_state.issue_stance_is_complete({"stance": "To be determined after review"})
 
 
-def test_build_handoff_context_includes_recent_work_and_cached_queries():
+def test_build_handoff_context_includes_recent_work():
     context = phase_state.build_handoff_context(
-        [{"issue": "Healthcare", "stance": "Supports expanded coverage", "confidence": "high"}],
-        {"searches": [{"query": "candidate healthcare policy"}]},
+        [{"issue": "Healthcare", "stance": "Supports expanded coverage", "confidence": "high"}]
     )
 
     assert "Healthcare: Supports expanded coverage [high]" in context
-    assert '"candidate healthcare policy"' in context
-    assert phase_state.build_handoff_context([], None) == "No prior context available."
+    assert phase_state.build_handoff_context([]) == "No prior context available."

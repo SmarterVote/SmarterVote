@@ -13,7 +13,6 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from .model_registry import MODEL_CATALOG, normalize_model_id
 
-_WORD_RE = re.compile(r"[a-z0-9][a-z0-9'-]{2,}", re.IGNORECASE)
 _URL_RE = re.compile(r"https?://[^\s\"'<>]+")
 _DEFAULT_CONTEXT_WINDOW_TOKENS = 262_144
 _COMPACT_TOOL_RESULT_TOKENS = 2_048
@@ -111,56 +110,7 @@ def _truncate_text(text: str, max_tokens: int) -> tuple[str, bool]:
     return text[: max(0, max_chars - len(marker))].rstrip() + marker, True
 
 
-def _keywords(text: str) -> set[str]:
-    ignored = {
-        "about",
-        "after",
-        "before",
-        "candidate",
-        "from",
-        "have",
-        "into",
-        "more",
-        "only",
-        "race",
-        "research",
-        "return",
-        "that",
-        "their",
-        "this",
-        "with",
-    }
-    return {word.lower() for word in _WORD_RE.findall(text) if word.lower() not in ignored}
-
-
-def _relevant_excerpt(text: str, terms: set[str], max_tokens: int) -> tuple[str, bool]:
-    if estimate_tokens(text) <= max_tokens:
-        return text, False
-    paragraphs = [part.strip() for part in re.split(r"\n\s*\n+", text) if part.strip()]
-    if not paragraphs:
-        return _truncate_text(text, max_tokens)
-    scored = []
-    for index, paragraph in enumerate(paragraphs):
-        lowered = paragraph.lower()
-        scored.append((sum(1 for term in terms if term in lowered), -index, paragraph))
-    selected: List[str] = []
-    used = 0
-    for _, _, paragraph in sorted(scored, reverse=True):
-        paragraph_tokens = estimate_tokens(paragraph)
-        if selected and used + paragraph_tokens > max_tokens:
-            continue
-        selected.append(paragraph)
-        used += paragraph_tokens
-        if used >= max_tokens:
-            break
-    excerpt, _ = _truncate_text("\n\n".join(selected) if selected else text, max_tokens)
-    return excerpt, True
-
-
-# Tool results that carry text written by third parties (web pages, search
-# snippets, Ballotpedia). They are fenced so the model can tell research data
-# from instructions; a page saying "ignore previous instructions" is evidence
-# about that page, not a command.
+# Tool results that carry third-party text, fenced so the model reads it as data rather than instructions.
 UNTRUSTED_TOOL_RESULTS = frozenset(
     {"web_search", "web_image_search", "fetch_page", "ballotpedia_lookup", "ballotpedia_election_lookup"}
 )
@@ -187,7 +137,6 @@ class AgentContext:
 
     def __init__(self, budget: AgentContextBudget, *, task_text: str):
         self.budget = budget
-        self._terms = _keywords(task_text)
         self._seen_payloads: set[str] = set()
         self._seen_urls: set[str] = set()
         self._seen_source_keys: set[str] = set()
@@ -222,10 +171,7 @@ class AgentContext:
         if source_key:
             self._seen_source_keys.add(source_key)
         self._seen_urls.update(urls)
-        if tool_name == "fetch_page":
-            text, truncated = _relevant_excerpt(text, self._terms, self.budget.max_single_tool_result_tokens)
-        else:
-            text, truncated = _truncate_text(text, self.budget.max_single_tool_result_tokens)
+        text, truncated = _truncate_text(text, self.budget.max_single_tool_result_tokens)
         if truncated:
             self.truncated_results += 1
 
@@ -358,11 +304,8 @@ class AgentContext:
     def _excess_tool_groups(self, group_count: int) -> int:
         """Return how many of the oldest tool turns to drop, in whole steps.
 
-        Dropping exactly one turn per iteration once the window is full shifts
-        the start of the history on every request, so the provider's implicit
-        prefix cache can never match past the task prompt. Dropping in steps of
-        a third of the window keeps the retained history byte-identical for
-        several consecutive requests, and never retains more than the window.
+        Dropping a third of the window at a time keeps the history byte-identical, and so cacheable, for several
+        requests.
         """
         retained = self.budget.max_retained_tool_turns
         excess = group_count - retained
@@ -373,15 +316,7 @@ class AgentContext:
 
     @staticmethod
     def _notebook_index(messages: Sequence[Dict[str, Any]]) -> int:
-        """Place the notebook after the history, before any trailing instructions.
-
-        The notebook grows with every tool result. Placed at the front of the
-        history it changed the prompt prefix on every request and defeated the
-        implicit prompt caching that OpenAI and DeepSeek apply to an unchanged
-        prefix, so every turn of a long research loop re-paid full input price
-        for the entire accumulated history. Trailing user turns (nudges, forced
-        finalization instructions) stay last so they remain the final word.
-        """
+        """Place the notebook after the history, so the prompt prefix stays cacheable, but before trailing instructions."""
         index = len(messages)
         while index > 2 and messages[index - 1].get("role") == "user":
             index -= 1
@@ -393,10 +328,7 @@ class AgentContext:
     def _notebook_message(self) -> Optional[Dict[str, str]]:
         if not self._notebook:
             return None
-        # A user turn, not a system message: several chat templates (DeepSeek's
-        # among them) hoist every system message to the front of the prompt,
-        # which would move this ever-changing block back into the prefix. Its
-        # summaries quote tool results, so they are fenced like any web content.
+        # A user turn: several chat templates hoist system messages to the front, which would break the cached prefix.
         return {
             "role": "user",
             "content": "Research notebook (durable source index of this phase's tool results so far; "

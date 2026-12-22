@@ -1,7 +1,7 @@
 """Tests for editing tool handlers, roster sync, candidate targeting, and search cache."""
 
+import copy
 import json
-import tempfile
 
 import pytest
 
@@ -2023,20 +2023,20 @@ def test_set_issue_stance_normalizes_review_elaboration_to_exact_absence_marker(
 def test_is_missing_stance_text_catches_placeholder_variants_not_just_exact_markers():
     """Exact-match-only detection missed variants like 'To be determined after
     review' — this covers the broadened prefix+length-bounded check."""
-    from pipeline_client.agent.agent import _is_missing_stance_text
+    from pipeline_client.agent.stance import is_missing_stance_text
 
-    assert _is_missing_stance_text("")
-    assert _is_missing_stance_text("   ")
-    assert _is_missing_stance_text("to be determined")
-    assert _is_missing_stance_text("To be determined after review")
-    assert _is_missing_stance_text("TBD")
-    assert _is_missing_stance_text("Pending further research")
-    assert _is_missing_stance_text("No public position found after repeated research attempts.")
+    assert is_missing_stance_text("")
+    assert is_missing_stance_text("   ")
+    assert is_missing_stance_text("to be determined")
+    assert is_missing_stance_text("To be determined after review")
+    assert is_missing_stance_text("TBD")
+    assert is_missing_stance_text("Pending further research")
+    assert is_missing_stance_text("No public position found after repeated research attempts.")
 
     # Real stances must not be caught, including ones that start with a marker word
     # as part of a genuine, longer sentence.
-    assert not _is_missing_stance_text("Supports universal healthcare coverage for all residents.")
-    assert not _is_missing_stance_text(
+    assert not is_missing_stance_text("Supports universal healthcare coverage for all residents.")
+    assert not is_missing_stance_text(
         "Missing and murdered Indigenous women (MMIW) has been a signature policy "
         "priority throughout the campaign, with several proposed task forces."
     )
@@ -2078,6 +2078,27 @@ def test_restrict_to_candidate_blocks_edits_to_other_candidates():
     )
     assert "ERROR" not in allowed
     assert race_json["candidates"][0]["issues"]["Healthcare"]["stance"] == "Supports universal coverage."
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("rename_candidate", {"old_name": "Bob", "new_name": "Robert"}),
+        ("remove_candidate", {"name": "Bob", "reason": "Withdrew from the race."}),
+    ],
+)
+def test_restrict_to_candidate_blocks_rename_and_removal_of_other_candidates(tool, args):
+    """These two tools name their target differently from the rest."""
+    from pipeline_client.agent.agent import _make_editing_handlers
+
+    race_json = {"id": "ga-senate-2026", "candidates": [{"name": "Alice", "issues": {}}, {"name": "Bob", "issues": {}}]}
+    before = copy.deepcopy(race_json)
+    handlers = _make_editing_handlers(race_json, lambda l, m: None, restrict_to_candidate="Alice")
+
+    result = handlers[tool](args)
+
+    assert "may only edit 'Alice'" in result
+    assert race_json == before
 
 
 def test_restrict_to_candidate_does_not_affect_unscoped_handlers():
@@ -2531,25 +2552,6 @@ def test_remove_candidate_accepts_completed_primary_loss_with_last_updated_conte
     assert race_json["candidates"][0]["withdrawn"] is True
 
 
-# ---------------------------------------------------------------------------
-# Search cache
-# ---------------------------------------------------------------------------
-
-
-def test_search_cache_list_cached_for_race():
-    """SearchCache.list_cached_for_race returns cached queries."""
-    from pipeline_client.agent.search_cache import SearchCache
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        cache = SearchCache(cache_dir=tmpdir, default_ttl_hours=168)
-        cache.set("test query", [{"title": "R", "snippet": "...", "url": "https://r.com"}], race_id="test-race")
-
-        result = cache.list_cached_for_race("test-race")
-        assert len(result["searches"]) == 1
-        assert result["searches"][0]["query"] == "test query"
-        assert "https://r.com" in result["searches"][0]["urls"]
-
-
 def test_education_year_normalizes_blank_to_none_and_numeric_text_to_int():
     """Education edits must remain valid for RaceJSON's optional integer year."""
     from pipeline_client.agent.agent import _make_editing_handlers
@@ -2660,9 +2662,10 @@ def test_add_candidate_still_requires_corroboration_for_tier3_snippets():
 
 def test_self_declared_official_type_cannot_waive_corroboration():
     """A model must not grant itself official authority by relabelling an arbitrary host."""
-    from pipeline_client.agent.handlers import _classify_roster_source_type, _qualifying_candidate_addition_sources
+    from pipeline_client.agent.handlers import _qualifying_candidate_addition_sources
+    from pipeline_client.agent.roster_contract import classify_source_class
 
-    assert _classify_roster_source_type("official", title="T", url="https://randomblog.com/p", host="randomblog.com") == "news"
+    assert classify_source_class("official", title="T", url="https://randomblog.com/p", host="randomblog.com") == "news"
 
     sources = [
         {
@@ -3481,3 +3484,48 @@ def test_update_race_field_ballotpedia_rewrite_ignores_lookalike_hosts():
     handlers["update_race_field"]({"field": "ballotpedia_url", "value": lookalike})
 
     assert race_json["ballotpedia_url"] == lookalike
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("update_career_entry", {"organization": "Acme", "title": "Chief", "start_year": "soon"}),
+        ("update_education_entry", {"institution": "Acme", "degree": "PhD", "year": "soon"}),
+    ],
+)
+def test_history_updates_change_nothing_when_a_year_is_invalid(tool, args):
+    from pipeline_client.agent.handlers import _make_editing_handlers
+
+    race_json = {
+        "candidates": [
+            {
+                "name": "Alice",
+                "career_history": [{"organization": "Acme", "title": "Clerk", "start_year": 2001}],
+                "education": [{"institution": "Acme", "degree": "BA", "year": 2001}],
+            }
+        ]
+    }
+    before = copy.deepcopy(race_json)
+
+    assert _make_editing_handlers(race_json, lambda *_: None)[tool]({"candidate_name": "Alice", **args}).startswith("ERROR")
+    assert race_json == before
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("update_career_entry", {"organization": "Acme", "title": "Chief"}),
+        ("update_education_entry", {"institution": "Acme", "degree": "PhD"}),
+    ],
+)
+def test_history_updates_do_not_log_the_research_trace(tool, args):
+    from pipeline_client.agent.handlers import _make_editing_handlers
+
+    race_json = {
+        "candidates": [{"name": "Alice", "career_history": [{"organization": "Acme"}], "education": [{"institution": "Acme"}]}]
+    }
+    messages = []
+    handlers = _make_editing_handlers(race_json, lambda level, message: messages.append(message))
+    handlers[tool]({"candidate_name": "Alice", "_research_trace": {"researched_urls": ["https://seen.example"]}, **args})
+
+    assert messages and "seen.example" not in " ".join(messages)

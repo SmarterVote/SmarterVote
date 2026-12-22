@@ -1,39 +1,9 @@
-"""Checks that web/src/lib/types.ts mirrors the Pydantic models in shared/models.py
-and shared/pipeline_options.py.
+"""Check that web/src/lib/types.ts mirrors shared/models.py and shared/pipeline_options.py.
 
-Why a comparison checker instead of generate-and-diff
-------------------------------------------------------
-This repo's TypeScript types intentionally do not map 1:1 onto the Pydantic
-annotations: `HttpUrl`/`datetime` collapse to `string`, `Dict[CanonicalIssue,
-IssueStance]` is rendered as `Partial<Record<IssueKey, IssueStance>>` (a
-superset key type, for legacy-issue-name tolerance), `model_overrides` is a
-hand-shaped object instead of a generic `Record<string, string>`, and so on.
-Reproducing the project's actual TS style well enough to auto-generate a
-byte-for-byte-diffable file would require essentially the same per-field
-override table this checker already needs -- so a generator buys little
-extra robustness while adding a second artifact (the generated file) that
-itself needs to be kept in sync with hand-written formatting conventions.
-A direct comparison against the *committed* types.ts, backed by an explicit,
-commented allowlist for legitimate divergence, is more transparent and cheaper
-to maintain here.
-
-What is (and is not) checked
------------------------------
-- Every enum in ENUM_TO_TS_NAME: exact member-value set match (this is how the
-  12 frozen `CanonicalIssue` members, and the legacy issue name migration
-  table, are enforced).
-- Every model in CHECKED_MODELS: field presence (both directions, modulo
-  ALLOWED_EXTRA_TS_FIELDS), optionality (`field?: T` iff the Python type is
-  `Optional[T]`), and a best-effort structural type match (scalars, enums,
-  nested checked models, List/Dict, and Literal value sets), with a small
-  FIELD_TYPE_OVERRIDES table for fields where the intended TS type is not a
-  generic rendering of the Python annotation.
-- TS-only interfaces (RaceRecord, RaceSummary, RunInfo, analytics types, ...)
-  are declared in FRONTEND_ONLY_OR_OTHER_BACKEND_TYPES with a one-line reason
-  each and are deliberately NOT structurally checked here -- most of them
-  mirror a *different* backend model (services/races-api/schemas.py,
-  pipeline_client/backend/models.py, pipeline_client/backend/race_manager.py)
-  or are pure frontend view types, not shared/models.py.
+Compares rather than generates, because the TypeScript deliberately departs from a literal
+rendering of the annotations; every departure is listed in a table below. Enums must match
+exactly; CHECKED_MODELS are compared on field presence, optionality and structural type.
+Interfaces that mirror another backend model are only listed, not checked.
 """
 
 from __future__ import annotations
@@ -125,14 +95,8 @@ CHECKED_MODELS: Dict[str, Type[BaseModel]] = {
     "RosterResearchAudit": shared_models.RosterResearchAudit,
     "MetadataResearchAudit": shared_models.MetadataResearchAudit,
     "Race": shared_models.RaceJSON,  # renamed on the TS side
-    # PipelineRunOptions is the wire-level ("caller may omit anything")
-    # schema shared by the races-api and worker request models; RunOptions is
-    # its TS mirror. ResolvedPipelineRunOptions (execution defaults) is
-    # backend-only and intentionally not mirrored.
+    # The wire-level schema; ResolvedPipelineRunOptions is backend-only and not mirrored.
     "RunOptions": shared_pipeline_options.PipelineRunOptions,
-    # Run-health verdict surface: persisted on run records and returned by the
-    # races-api /runs endpoints, so the TS mirror is load-bearing for the admin
-    # UI rather than incidental.
     "StepFailure": shared_run_health.StepFailure,
     "RunHealthVerdict": shared_run_health.RunHealthVerdict,
 }
@@ -140,12 +104,8 @@ MODEL_TO_TS_NAME: Dict[Type[BaseModel], str] = {cls: name for name, cls in CHECK
 MODEL_TO_TS_NAME_BY_NAME: Dict[str, str] = {cls.__name__: name for name, cls in CHECKED_MODELS.items()}
 
 # ---------------------------------------------------------------------------
-# Every other `export interface` / `export type` in types.ts must be listed
-# here with a reason, or check_all_types_classified() below fails. This is
-# what makes the allowlist load-bearing rather than decorative: a new type
-# added to types.ts that nobody classifies (as mirroring shared/models.py,
-# mirroring some *other* backend model, or being frontend-only) trips the
-# gate until a human makes an explicit call on it.
+# Every other exported type in types.ts must be listed here with a reason, or
+# check_all_types_classified() fails.
 # ---------------------------------------------------------------------------
 FRONTEND_ONLY_OR_OTHER_BACKEND_TYPES: Dict[str, str] = {
     "IssueKey": "Superset of CanonicalIssue plus legacy issue-name strings; covered by FIELD_TYPE_OVERRIDES + check_legacy_issue_names(), not an independent enum.",
@@ -260,11 +220,8 @@ BESPOKE_FIELD_CHECKS: set = {
     ("RunOptions", "model_overrides"),
 }
 
-# Fields where the Pydantic annotation is deliberately generic (`str` /
-# `List[str]`) because validation happens in a `@field_validator` rather than
-# via a `Literal` type, but the TS side narrows to the canonical value set
-# for editor autocomplete. Compared as a value set (order-independent)
-# against the same shared/pipeline_config.py constants the validators use.
+# Fields typed `str` / `List[str]` in Python (a `@field_validator` restricts them) but narrowed
+# in TS. Compared as a value set against the constants those validators use.
 FIELD_LITERAL_SET_OVERRIDES: Dict[tuple, set] = {
     ("RunOptions", "model_profile"): set(pipeline_config.MODEL_PROFILES),  # see normalize_model_profile()
     ("RunOptions", "review_providers"): set(pipeline_config.REVIEW_PROVIDER_IDS),  # see normalize_review_providers()

@@ -429,7 +429,7 @@ def test_forecast_prose_is_about_the_race_not_the_method():
 
 def test_roster_prompt_requires_current_contest_stage():
     """A stale pre_primary keeps defeated primary candidates on general-election rosters."""
-    assert "STEP 2.6 — Record the CURRENT contest stage" in ROSTER_SYNC_USER
+    assert "STEP 3 — Record the CURRENT contest stage" in ROSTER_SYNC_USER
     assert "not a\npermanent property of the race" in ROSTER_SYNC_USER
     assert "post_primary_general" in ROSTER_SYNC_USER
 
@@ -559,3 +559,39 @@ def test_update_prompt_keeps_summaries_biographical_and_balanced():
     assert "attack line" in result
     assert "same kind of content at the same depth" in result
     assert "Leave poll numbers" in result
+
+
+# ---------------------------------------------------------------------------
+# Prompts must not contradict the tools and loop they run with
+# ---------------------------------------------------------------------------
+
+
+def test_no_prompt_has_an_unfilled_slot():
+    assert [n for n, v in vars(prompts).items() if n.isupper() and isinstance(v, str) and "@@" in v] == []
+
+
+def test_only_json_mode_prompts_demand_json():
+    demanding = {n for n, v in vars(prompts).items() if n.endswith("_SYSTEM") and prompts._JSON_RULE in v}
+    assert demanding == {"DISCOVERY_SYSTEM", "FINANCE_VOTING_SYSTEM", "IMAGE_SEARCH_SYSTEM"}
+    assert "Return ONLY valid JSON" not in ISSUE_SUBAGENT_SYSTEM
+
+
+def test_unchanged_issue_is_still_recorded_with_the_tool():
+    """The loop requires set_issue_stance, so a prompt that forbids the call costs an extra turn."""
+    assert "make no tool call" not in UPDATE_ISSUE_SUBAGENT_USER
+    assert "call set_issue_stance with the same stance" in UPDATE_ISSUE_SUBAGENT_USER
+
+
+def test_roster_sync_permits_the_finalize_tool_it_requires():
+    assert "finalize_roster" in ROSTER_SYNC_SYSTEM
+
+
+def test_race_level_iteration_names_only_the_tools_it_has():
+    assert "remove_candidate" not in prompts.ITERATE_META_USER
+    assert "set_candidate_field" not in prompts.ITERATE_META_USER
+    assert "Keep a genuine poll whose matchups are empty" in prompts.ITERATE_META_USER
+
+
+def test_metadata_update_always_finishes_with_its_required_tool():
+    assert "No changes needed" not in UPDATE_META_USER
+    assert "Always finish with one finalize_metadata call" in UPDATE_META_USER

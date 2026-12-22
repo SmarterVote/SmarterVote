@@ -6,8 +6,11 @@ import firestore_helpers
 from auth import verify_token
 from fastapi import APIRouter, Depends, HTTPException
 from request_models import validate_race_id
+from routers.runs import _invalidate_legacy_runs_cache
+from run_service import cancel_run, delete_runs
 
 from shared.config import FIRESTORE_RACE_RUNS_SUBCOLLECTION, FIRESTORE_RACES_COLLECTION, FIRESTORE_RUNS_COLLECTION
+from shared.run_status import ACTIVE_STATUSES
 
 router = APIRouter()
 
@@ -46,7 +49,7 @@ def list_race_runs(race_id: str, limit: int = 20) -> Dict[str, Any]:
     runs = list(runs_by_id.values())
     runs.sort(
         key=lambda run: (
-            run.get("status") in ("pending", "running"),
+            run.get("status") in ACTIVE_STATUSES,
             str(run.get("started_at") or run.get("created_at") or ""),
         ),
         reverse=True,
@@ -84,16 +87,10 @@ def delete_race_run(race_id: str, run_id: str) -> Dict[str, Any]:
     run_ref = db.collection(FIRESTORE_RUNS_COLLECTION).document(run_id)
     run_doc = run_ref.get()
     if run_doc.exists and _run_belongs_to_race(run_doc.to_dict() or {}, race_id):
-        status = (run_doc.to_dict() or {}).get("status", "")
-        if status in ("pending", "running"):
-            from routers.runs import _cancel_active_run
-
-            return _cancel_active_run(db, run_ref, run_id, snapshot=run_doc)
-        else:
-            from routers.runs import _invalidate_legacy_runs_cache
-
-            run_ref.delete()
-            _invalidate_legacy_runs_cache()
+        if (run_doc.to_dict() or {}).get("status") in ACTIVE_STATUSES:
+            return cancel_run(db, run_ref, run_id, snapshot=run_doc)
+        delete_runs(db, [run_ref])
+        _invalidate_legacy_runs_cache()
         return {"message": "Run deleted", "run_id": run_id}
     sub_ref = (
         db.collection(FIRESTORE_RACES_COLLECTION)

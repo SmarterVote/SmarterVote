@@ -5,7 +5,14 @@ candidates in the same race ended up with the same photo, and whether an
 official site's meta-tag image is branding rather than a portrait.
 """
 
+import asyncio
+import time
+
+import pytest
+
+from pipeline_client.agent import images
 from pipeline_client.agent.images import _drop_shared_candidate_images, _looks_like_non_photo
+from pipeline_client.agent.run_budget import RunBudget, RunBudgetExceeded
 
 
 def _log(level, message):
@@ -87,3 +94,117 @@ def test_official_site_meta_image_is_not_a_headshot():
     assert _looks_like_non_photo("https://example.org/assets/twitter-image.jpg")
     assert _looks_like_non_photo("https://example.org/assets/social-web.jpg")
     assert not _looks_like_non_photo("https://example.org/assets/JaneDoe.jpg")
+
+
+@pytest.mark.parametrize(
+    "owner,filename",
+    [
+        ("John Smith III", "John_Smith_2026.jpg"),
+        ("Lauren Peña", "Pena_headshot.jpg"),
+        ("Lauren Peña", "Pe%C3%B1a_headshot.jpg"),
+        ("Betty McCollum", "Betty_McCollum.jpg"),
+    ],
+)
+def test_shared_photo_stays_with_an_owner_whose_surname_is_hard_to_split(owner, filename):
+    rightful = {"name": owner, "image_url": f"https://cdn.example.com/{filename}"}
+    other = {"name": "James Hooper", "image_url": f"https://cdn.example.com/thumb/{filename}"}
+
+    assert _drop_shared_candidate_images([rightful, other], _log) == 1
+    assert rightful["image_url"]
+    assert other["image_url"] is None
+
+
+STORED = "https://jane.example/photos/jane-doe.jpg"
+
+
+def _race():
+    return {"candidates": [{"name": "Jane Doe", "image_url": STORED}, {"name": "Sam Roe", "image_url": None}]}
+
+
+def _budget(seconds=1000.0):
+    return RunBudget(deadline_at=time.time() + seconds, checkpoint_buffer_seconds=0)
+
+
+async def _hang(candidate):
+    """Stand in for a search that discarded the stored photo and never came back."""
+    candidate["image_url"] = None
+    await asyncio.Event().wait()
+
+
+@pytest.mark.parametrize("stored", [STORED, "https://images.ivoterguide.com/candidates/080219.jpg"])
+@pytest.mark.asyncio
+async def test_a_timed_out_search_keeps_the_stored_photo_and_the_other_candidates(monkeypatch, stored):
+    found = "https://sam.example/photos/sam-roe.jpg"
+
+    async def resolve(candidate, **_kwargs):
+        if candidate["name"] == "Jane Doe":
+            await _hang(candidate)
+        candidate["image_url"] = found
+
+    monkeypatch.setattr(images, "_resolve_single_image", resolve)
+    monkeypatch.setattr(RunBudget, "bounded_timeout", lambda self, seconds, **_kwargs: 0.05)
+    race = _race()
+    race["candidates"][0]["image_url"] = stored
+
+    await images.resolve_candidate_images(race, agent_loop_fn=None, model="test", run_budget=_budget())
+
+    assert [c["image_url"] for c in race["candidates"]] == [stored, found]
+
+
+@pytest.mark.asyncio
+async def test_running_out_of_budget_restores_photos_and_stops_the_other_searches(monkeypatch):
+    stopped = []
+
+    async def resolve(candidate, **_kwargs):
+        if candidate["name"] == "Sam Roe":
+            await asyncio.sleep(0)
+            raise RunBudgetExceeded("out of time")
+        try:
+            await _hang(candidate)
+        finally:
+            stopped.append(candidate["name"])
+
+    monkeypatch.setattr(images, "_resolve_single_image", resolve)
+    race = _race()
+
+    with pytest.raises(RunBudgetExceeded):
+        await images.resolve_candidate_images(race, agent_loop_fn=None, model="test", run_budget=_budget())
+
+    assert stopped == ["Jane Doe"]
+    assert race["candidates"][0]["image_url"] == STORED
+
+
+@pytest.mark.asyncio
+async def test_a_handoff_raised_by_the_progress_callback_is_not_swallowed(monkeypatch):
+    from pipeline_client.backend.handlers.agent import HandoffTriggered
+
+    async def resolve(candidate, **_kwargs):
+        return None
+
+    def handoff(pct, name):
+        raise HandoffTriggered("item", ["images"], "run")
+
+    monkeypatch.setattr(images, "_resolve_single_image", resolve)
+
+    with pytest.raises(HandoffTriggered):
+        await images.resolve_candidate_images(_race(), agent_loop_fn=None, model="test", on_progress=handoff)
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_wikimedia_photo_does_not_return_as_its_full_size_original(monkeypatch):
+    """Resolution stores the thumbnail of an unchanged original; inspecting one judges both."""
+    original = "https://upload.wikimedia.org/wikipedia/commons/a/ab/Jane_Doe.jpg"
+
+    async def resolve(candidate, **_kwargs):
+        candidate["image_url"] = images.wikimedia_thumbnail_url(original)
+
+    async def reject(candidate, **_kwargs):
+        candidate["image_url"] = None
+
+    monkeypatch.setattr(images, "_resolve_single_image", resolve)
+    monkeypatch.setattr(images, "_discard_if_not_a_headshot", reject)
+    race = {"candidates": [{"name": "Jane Doe", "image_url": original}]}
+
+    await images.resolve_candidate_images(race, agent_loop_fn=None, model="test")
+
+    assert race["candidates"][0]["image_url"] is None

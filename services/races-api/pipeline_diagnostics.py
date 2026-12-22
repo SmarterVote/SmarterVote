@@ -18,6 +18,7 @@ from shared.config import (
     FIRESTORE_RUN_LOGS_SUBCOLLECTION,
     FIRESTORE_RUNS_COLLECTION,
 )
+from shared.run_status import ACTIVE_STATUSES, log_sort_key
 
 _DIAGNOSTICS_SCHEMA = "smartervote.pipeline-diagnostics.v1"
 _MISSING_STANCE_MARKERS = {"", "draft", "no public position found", "unknown", "n/a"}
@@ -55,19 +56,6 @@ def _stance_text(issue: Any) -> str:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return ""
-
-
-def _log_sort_key(entry: Dict[str, Any]) -> tuple[float, str]:
-    timestamp = entry.get("timestamp")
-    if isinstance(timestamp, str):
-        try:
-            return (datetime.fromisoformat(timestamp.replace("Z", "+00:00")).timestamp(), "")
-        except ValueError:
-            pass
-    legacy_timestamp = entry.get("ts")
-    if isinstance(legacy_timestamp, (int, float)):
-        return (float(legacy_timestamp), "")
-    return (0.0, str(entry.get("id") or ""))
 
 
 def _draft_summary(draft: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -140,7 +128,7 @@ def build_diagnostics_bundle(run_id: str, db: Any) -> Optional[Dict[str, Any]]:
     logs = [_plain(doc) for doc in log_query.stream()]
     logs = [entry for entry in logs if entry is not None]
 
-    logs.sort(key=_log_sort_key)
+    logs.sort(key=log_sort_key)
     queue_docs = db.collection(FIRESTORE_QUEUE_COLLECTION).where("run_id", "==", run_id).limit(100).stream()
     queue_items = [item for item in (_plain(doc) for doc in queue_docs) if item is not None]
 
@@ -178,7 +166,7 @@ def build_diagnostics_bundle(run_id: str, db: Any) -> Optional[Dict[str, Any]]:
         warnings.append("Some run logs were dropped or truncated; inspect run.log_stats.")
     if len(logs) == _MAX_DIAGNOSTIC_LOGS:
         warnings.append(f"Log export reached the {_MAX_DIAGNOSTIC_LOGS}-document safety cap and may be incomplete.")
-    if run.get("status") in {"pending", "running"}:
+    if run.get("status") in ACTIVE_STATUSES:
         warnings.append("The run is still active; export again after it reaches a terminal status.")
 
     bundle = {

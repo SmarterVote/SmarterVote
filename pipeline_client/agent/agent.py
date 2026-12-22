@@ -1,23 +1,4 @@
-"""Multi-phase candidate research agent with web search & caching.
-
-Phases (fresh run):
-1.  Discovery        — identify the race, candidates, career history, images.
-1b. Image resolution — verify/find direct image URLs per candidate.
-2.  Issue research   — 12 per-candidate sub-agent calls (one per canonical issue).
-2b. Finance          — dedicated donor and voting-record research.
-3.  Refinement       — tools-mode per-candidate and meta cleanup.
-3b. Polling          — fetch and attach available polling data.
-3c. Forecast         — generate chamber outcome forecast.
-3d. Voter resources  — compile local registration and voting info.
-4.  Review     (optional) — send to enabled OpenRouter reviewer roles for fact-checking.
-5.  Iteration        — tools-mode pass to address review flags (one cycle by default; up to three for errors).
-
-Update run adds Phase 0 (roster sync) before Phase 1 (meta update).
-
-Uses a SQLite search cache (``pipeline_client.agent.search_cache``) to avoid
-redundant search API calls across runs.  Token usage and estimated USD cost
-are attached to the output JSON under ``agent_metrics``.
-"""
+"""Entry point of the candidate research agent: ``run_agent`` runs the phases in ``phases/`` for one race."""
 
 import copy
 import json
@@ -39,10 +20,10 @@ from shared.pipeline_config import (
 )
 from shared.race_cleanup import cleanup_race_data, validate_forecast_evidence
 from shared.run_health import clear_step_failures
-from shared.text_quality import is_placeholder_text as _is_placeholder_text
 
 from .ballotpedia import default_ballotpedia_race_url
 from .cost import _cost_ctx, estimate_cost, search_cost_usd
+from .errors import is_control_flow_exception
 from .evidence import preserve_baseline_evidence
 from .handlers import _make_editing_handlers  # noqa: F401 - re-exported for tests
 from .llm import _agent_loop, _call_openrouter, _ensure_dict, _normalize_candidate  # noqa: F401 - re-exported for tests
@@ -59,7 +40,13 @@ from .phases import (  # noqa: F401 - re-exported for backward compat
     _select_target_candidates,
 )
 from .phases.forecast import STABILIZED_PANEL_METHOD
-from .polling_quality import dedupe_same_survey_polls, merge_relabeled_survey_polls, polling_semantic_problem
+from .polling_quality import (
+    dedupe_same_survey_polls,
+    is_near_date_duplicate,
+    is_sponsor_label,
+    merge_relabeled_survey_polls,
+    polling_semantic_problem,
+)
 from .review import (
     build_review_change_manifest,
     build_semantic_review_packet,
@@ -69,8 +56,12 @@ from .review import (
     run_reviews,
     stamp_roster_fingerprint,
 )
+from .roster import candidate_name as _candidate_name
+from .roster import is_placeholder_name
+from .roster_contract import SOURCE_CLASSES
 from .run_budget import RunBudget
 from .source_trace import trace_issue_sources
+from .stance import is_missing_stance_text, is_no_position_stance
 from .tools import (  # noqa: F401 - re-exported for tests
     ADD_CANDIDATE_TOOL,
     ADD_LINK_TOOL,
@@ -100,7 +91,7 @@ from .tools import (  # noqa: F401 - re-exported for tests
     SET_VOTING_SUMMARY_TOOL,
     UPDATE_RACE_FIELD_TOOL,
 )
-from .utils import _extract_json, make_logger  # noqa: F401 - _extract_json re-exported for tests
+from .utils import _extract_json, iso_timestamp_or_now, make_logger  # noqa: F401 - _extract_json re-exported for tests
 from .web_tools import (  # noqa: F401 - re-exported for backward compat
     _fetch_page,
     _get_fetch_client,
@@ -112,76 +103,6 @@ from .web_tools import (  # noqa: F401 - re-exported for backward compat
 )
 
 logger = logging.getLogger("pipeline")
-
-_PLACEHOLDER_CANDIDATE_NAMES = {
-    "",
-    "unknown",
-    "tbd",
-    "to be determined",
-    "n/a",
-    "na",
-    "none",
-    "dummy",
-    "test",
-    "placeholder",
-    "candidate",
-    "sample",
-    "example",
-}
-_MISSING_STANCE_MARKERS = {
-    "",
-    "missing",
-    "unknown",
-    "n/a",
-    "na",
-    "none",
-    "temp",
-    "pending",
-    "tbd",
-    "to be determined",
-    "draft",
-    "todo",
-    "fixme",
-    "placeholder",
-    "wip",
-    "work in progress",
-    "in progress",
-    "coming soon",
-    "no position found",
-    "no public position found",
-    "no public position found after repeated research attempts.",
-}
-_MISSING_STANCE_PREFIX_RE = re.compile(
-    r"^(?:"
-    + "|".join(re.escape(marker) for marker in sorted(_MISSING_STANCE_MARKERS, key=len, reverse=True) if marker)
-    + r")\b",
-    re.IGNORECASE,
-)
-# Real stances are full sentences; every known placeholder marker is a short phrase.
-# Requiring both the prefix match AND a short overall length avoids false-positives
-# on genuine stances that happen to start with a marker word (e.g. a real "Missing
-# and murdered Indigenous women..." policy position should not be treated as absent).
-_MISSING_STANCE_MAX_LEN = 60
-
-
-def _is_missing_stance_text(stance: str) -> bool:
-    """True if *stance* is empty or a placeholder rather than a real position.
-
-    Catches exact markers ("tbd", "none", ...) plus short variants that merely
-    add trailing words around a marker, e.g. "To be determined after review" —
-    an exact-match-only check misses that variant entirely.
-    """
-    normalized = stance.strip()
-    if not normalized:
-        return True
-    # "(to be updated)", "[TBD]": brackets around a placeholder are still a placeholder.
-    if _is_placeholder_text(normalized):
-        return True
-    lowered = normalized.lower()
-    if lowered in _MISSING_STANCE_MARKERS or "no public position found" in lowered:
-        return True
-    return len(normalized) <= _MISSING_STANCE_MAX_LEN and bool(_MISSING_STANCE_PREFIX_RE.match(normalized))
-
 
 _VALID_CANDIDATE_LINK_TYPES = {
     "finance",
@@ -214,16 +135,6 @@ def _load_existing(race_id: str, *, baseline_source: str = "latest") -> Optional
             with path.open("r", encoding="utf-8") as f:
                 return json.load(f)
     return None
-
-
-def _candidate_name(candidate: Any) -> str:
-    if not isinstance(candidate, dict):
-        return ""
-    return str(candidate.get("name") or "").strip()
-
-
-def _is_placeholder_candidate_name(name: str) -> bool:
-    return name.strip().lower() in _PLACEHOLDER_CANDIDATE_NAMES
 
 
 def _poll_cycle_start_year(race_json: Dict[str, Any]) -> int | None:
@@ -268,8 +179,7 @@ def _sanitize_polling(race_json: Dict[str, Any], log: Any | None = None) -> None
             continue
         poll_year = _poll_year(poll)
         if cycle_start_year is not None and poll_year is not None and poll_year < cycle_start_year:
-            # A rematch makes a previous cycle's poll look relevant (same two names), but it
-            # measured a different election; il-house-06-2026 carried a June 2024 poll.
+            # A rematch makes a previous cycle's poll look relevant, but it measured a different election.
             dropped_polls += 1
             if log:
                 log("warning", f"Dropping prior-cycle poll at polling[{poll_index}] ({poll.get('pollster')}, {poll_year})")
@@ -337,40 +247,18 @@ def _sanitize_polling(race_json: Dict[str, Any], log: Any | None = None) -> None
     if relabeled_removed and log:
         log("warning", "Merged relabeled copies of the same survey: " + ", ".join(relabeled_removed))
 
-    sponsor_pattern = re.compile(r"\b(?:DCCC|DSCC|NRCC|NRSC|committee|campaign)\b", re.IGNORECASE)
     deduplicated_polls: List[Dict[str, Any]] = []
     removed_duplicate_labels: List[str] = []
     for poll in kept_polls:
-        duplicate_index = None
-        for index, existing in enumerate(deduplicated_polls):
-            # Two numberless entries (matchups: []) share no topline; only equal numbers mark a duplicate.
-            if (
-                not poll.get("matchups")
-                or existing.get("matchups") != poll.get("matchups")
-                or existing.get("sample_size") != poll.get("sample_size")
-            ):
-                continue
-            try:
-                date_gap = abs(
-                    (
-                        datetime.fromisoformat(str(existing.get("date"))).date()
-                        - datetime.fromisoformat(str(poll.get("date"))).date()
-                    ).days
-                )
-            except (TypeError, ValueError):
-                continue
-            if date_gap <= 3:
-                duplicate_index = index
-                break
-
+        duplicate_index = next(
+            (index for index, existing in enumerate(deduplicated_polls) if is_near_date_duplicate(existing, poll)), None
+        )
         if duplicate_index is None:
             deduplicated_polls.append(poll)
             continue
 
         existing = deduplicated_polls[duplicate_index]
-        existing_is_sponsor = bool(sponsor_pattern.search(str(existing.get("pollster") or "")))
-        poll_is_sponsor = bool(sponsor_pattern.search(str(poll.get("pollster") or "")))
-        if existing_is_sponsor and not poll_is_sponsor:
+        if is_sponsor_label(existing.get("pollster")) and not is_sponsor_label(poll.get("pollster")):
             removed_duplicate_labels.append(str(existing.get("pollster") or ""))
             deduplicated_polls[duplicate_index] = poll
         else:
@@ -379,9 +267,9 @@ def _sanitize_polling(race_json: Dict[str, Any], log: Any | None = None) -> None
     total_dropped = dropped_polls + len(kept_polls) - len(deduplicated_polls)
     if removed_duplicate_labels:
         note = str(race_json.get("polling_note") or "")
-        removed_sponsor = any(sponsor_pattern.search(label) for label in removed_duplicate_labels)
+        removed_sponsor = any(is_sponsor_label(label) for label in removed_duplicate_labels)
         if any(label and label.casefold() in note.casefold() for label in removed_duplicate_labels) or (
-            removed_sponsor and sponsor_pattern.search(note)
+            removed_sponsor and is_sponsor_label(note)
         ):
             race_json["polling_note"] = None
         if log:
@@ -461,7 +349,7 @@ def _issue_quality(issue_data: Any) -> tuple[int, int]:
     stance = str(issue_data.get("stance") or "").strip()
     sources = issue_data.get("sources") or []
     source_count = len(sources) if isinstance(sources, list) else 0
-    return (0 if _is_missing_stance_text(stance) else 1, source_count)
+    return (0 if is_missing_stance_text(stance) else 1, source_count)
 
 
 def _sanitize_candidate_issues(race_json: Dict[str, Any], log: Any | None = None) -> None:
@@ -501,19 +389,15 @@ def _sanitize_candidate_issues(race_json: Dict[str, Any], log: Any | None = None
             if isinstance(issue, dict):
                 issue["issue"] = LEGACY_ISSUE_NAMES.get(str(issue.get("issue") or key), str(issue.get("issue") or key))
                 stance = str(issue.get("stance") or "").strip()
-                if _is_missing_stance_text(stance):
-                    if _is_placeholder_junk_stance(stance) and "no public position found" not in stance.casefold():
-                        # A literal placeholder artifact (e.g. a stance that is
-                        # just the word "DRAFT") — distinct from a deliberate
-                        # "no public position found" research conclusion. Register
-                        # it as a failure instead of letting it pass silently.
+                if is_missing_stance_text(stance):
+                    if _is_placeholder_junk_stance(stance) and not is_no_position_stance(stance):
                         _record_step_failure(
                             race_json,
                             "issues",
                             RunFailureReason.PLACEHOLDER_CONTENT,
                             f"{_candidate_name(candidate)}/{key}: literal placeholder stance {stance!r}",
                         )
-                    if "no public position found" in stance.casefold():
+                    if is_no_position_stance(stance):
                         issue["stance"] = "No public position found"
                         issue["confidence"] = "low"
                         issue.setdefault("sources", [])
@@ -532,18 +416,7 @@ def _sanitize_candidate_issues(race_json: Dict[str, Any], log: Any | None = None
 
 
 def _sanitize_roster_sources(race_json: Dict[str, Any], log: Any | None = None) -> None:
-    """Clamp roster_sources[].type to the schema enum before validation.
-
-    Discovery writes roster_sources directly into the race JSON blob rather
-    than through the ``set_candidate_roster_sources`` tool (which already
-    clamps invalid types via the roster contract), so an out-of-enum value like
-    "website" can reach here unnormalized. Left unclamped, the subsequent
-    ``RaceJSON.model_validate`` call below raises, its exception is swallowed,
-    and the *raw* unmigrated document — with the invalid value still in it — is
-    what persists instead of the normalized one.
-    """
-    from pipeline_client.agent.roster_contract import SOURCE_CLASSES as _ROSTER_SOURCE_TYPES
-
+    """Clamp roster_sources[].type to the schema enum: discovery writes them without the tool's checks."""
     for candidate_index, candidate in enumerate(race_json.get("candidates") or []):
         if not isinstance(candidate, dict):
             continue
@@ -555,7 +428,7 @@ def _sanitize_roster_sources(race_json: Dict[str, Any], log: Any | None = None) 
             if not isinstance(source, dict):
                 continue
             source_type = str(source.get("type") or "other").strip().lower()
-            if source_type not in _ROSTER_SOURCE_TYPES:
+            if source_type not in SOURCE_CLASSES:
                 source["type"] = "other"
                 changed = True
         if changed and log:
@@ -564,13 +437,7 @@ def _sanitize_roster_sources(race_json: Dict[str, Any], log: Any | None = None) 
 
 
 def _sanitize_optional_source_dates(race_json: Dict[str, Any], log: Any | None = None) -> None:
-    """Convert blank optional source dates to ``None`` before schema validation.
-
-    Tool calls can legitimately omit ``published_at``, but models occasionally
-    serialize that absence as an empty string. Pydantic cannot parse ``""`` as
-    an optional datetime, so one blank date would otherwise make normalization
-    abandon the entire document and later block publication.
-    """
+    """Convert blank source dates to ``None``: one ``""`` fails validation of the whole document."""
     normalized_count = 0
 
     def visit(value: Any) -> None:
@@ -593,27 +460,8 @@ def _sanitize_optional_source_dates(race_json: Dict[str, Any], log: Any | None =
 def _sanitize_source_last_accessed(race_json: Dict[str, Any], log: Any | None = None) -> None:
     """Repair any ``last_accessed`` that is not a parseable timestamp, anywhere.
 
-    #350 and #361 taught the two places that *write* a source object to validate
-    this field, and both fixes hold. Neither helps a value that was already
-    stored: sources inherited from the baseline record are carried over verbatim
-    -- ``add_candidate`` deliberately reuses persisted source dicts so evidence
-    survives a re-run -- so a document poisoned once stays poisoned and can never
-    self-heal.
-
-    tx-house-05 failed RaceJSON validation on four separate runs, across both
-    earlier fixes, on the same inherited value:
-
-        candidates.1.roster_sources.2.last_accessed
-          Input should be a valid datetime or date, input is too short
-
-    The literal string was "content" -- the value of the adjacent
-    ``retrieval_status`` key, which sits directly above ``last_accessed`` in the
-    roster-source prompt. Repairing it here, alongside the sibling sanitizers
-    that already run before validation, closes the class rather than the
-    instance.
+    The write paths validate it, but baseline sources are carried over verbatim, so a bad value never self-heals.
     """
-    from pipeline_client.agent.utils import iso_timestamp_or_now
-
     repaired = 0
 
     def visit(value: Any) -> None:
@@ -671,11 +519,7 @@ def _candidate_names_for_audit(race_json: Dict[str, Any] | None) -> set[str]:
 
 
 def _neutrality_unfixed_for_audit(race_json: Dict[str, Any]) -> List[str]:
-    """Refinement's unfixed must-fix fields that are still loaded now, with the flagged terms.
-
-    Re-linted here because later phases (iteration, review cleanup) may have fixed
-    them, and a carried-over list must not report text that has since changed.
-    """
+    """Refinement's unfixed must-fix fields, re-linted because later phases may have fixed them."""
     pipeline_state = race_json.get("pipeline_state")
     fields = pipeline_state.get("neutrality_unfixed") if isinstance(pipeline_state, dict) else None
     if not fields:
@@ -805,12 +649,9 @@ def _build_run_audit(existing_data: Dict[str, Any] | None, race_json: Dict[str, 
 
 
 def _clear_stale_iteration_checkpoints(race_json: Dict[str, Any]) -> None:
-    """Make a newly requested iteration run independent of an older run's checkpoints.
+    """Drop an older run's iteration checkpoints at the start of a new run.
 
-    Continuations must retain units completed by the current run.  A new run, however,
-    can hand off before it reaches iteration; clearing only inside the iteration phase
-    is then too late because the continuation treats inherited baseline markers as its
-    own and skips remediation.
+    Clearing them in the iteration phase is too late: a run that hands off first would treat them as its own.
     """
     pipeline_state = race_json.get("pipeline_state")
     if not isinstance(pipeline_state, dict):
@@ -848,48 +689,21 @@ async def run_agent(
     prior_agent_metrics: Optional[Dict[str, Any]] = None,
     run_budget: RunBudget | None = None,
 ) -> Dict[str, Any]:
-    """Run the multi-phase research agent for a given race_id.
+    """Run the enabled research phases for *race_id* and return the updated RaceJSON.
 
-    Parameters
-    ----------
-    race_id : str
-        Race slug, e.g. ``"mo-senate-2024"``.
-    on_log : callable, optional
-        ``(level, message) -> None`` callback for streaming logs.
-    cheap_mode : bool
-        When *True*, use the ``default`` profile's models instead of ``premium``
-        (see ``shared/model_catalog.py``).
-    max_iterations : int
-        Safety limit on each phase's tool-call loop.
-    existing_data : dict, optional
-        An existing RaceJSON to update/improve. When *None* (default),
-        the agent checks local ``data/drafts/`` then ``data/published/`` for a
-        previous profile and enters update mode if found. Queued runs resolve the
-        baseline in ``AgentHandler`` (GCS when a bucket is configured) instead.
-        Pass an empty dict to force a fresh research run.
-    research_model : str, optional
-        Override the OpenRouter model for research phases.
-    review_models : mapping of review provider to model, optional
-        Override individual OpenRouter review role models.
-    enabled_steps : list[str], optional
-        Step names to run (from PipelineStep enum). None = all steps.
-    step_tracker : dict, optional
-        Callbacks: ``start(step)``, ``complete(step, duration_ms)``,
-        ``skip(step)``, ``progress(step, pct)`` for structured tracking.
-    max_candidates : int, optional
-        Max number of candidates to research in the issues phase.
-        *None* (default) researches all. Candidates are ranked by existing
-        info density; the top *max_candidates* are researched.
-    target_no_info : bool
-        When *True*, prioritise candidates with the least existing info.
-    candidate_names : list[str], optional
-        Exact candidate names to update/research (case-insensitive exact match).
-    resume_partial : bool
-        When True, issue research skips candidate/issue stances already present
-        in existing_data. Used by Cloud Function continuation handoff.
-    allow_fast_no_change : bool
-        When True, evidence-backed update phases may stop after a bounded
-        current search confirms that no material change is apparent.
+    ``cheap_mode`` picks the ``default`` model profile instead of ``premium``; ``research_model`` and
+    ``review_models`` override single roles.
+
+    ``existing_data`` is the profile to update. None looks in the local ``data/`` directories; an empty dict forces a
+    fresh run.
+
+    ``enabled_steps`` holds PipelineStep names; None runs every step, an empty list none. ``step_tracker`` receives
+    the ``start``, ``complete``, ``skip`` and ``progress`` callbacks.
+
+    ``max_candidates``, ``target_no_info`` and ``candidate_names`` limit whose issues are researched.
+
+    ``resume_partial`` skips stances already stored, for continuations. ``allow_fast_no_change`` lets update phases
+    stop after one current search finds no material change.
     """
     option_models = resolve_run_models(
         {"model_profile": model_profile, "model_overrides": model_overrides or {}},
@@ -913,7 +727,7 @@ async def run_agent(
 
     # Step enablement check - None means all enabled
     _all_steps = set(PIPELINE_STEP_IDS) - EXPLICIT_ONLY_PIPELINE_STEPS
-    _enabled = set(enabled_steps) if enabled_steps else set(_all_steps)
+    _enabled = set(enabled_steps) if enabled_steps is not None else _all_steps
 
     def _step_enabled(step: str) -> bool:
         return step in _enabled
@@ -923,7 +737,7 @@ async def run_agent(
             try:
                 step_tracker[action](step, **kwargs)
             except Exception as _e:
-                if _e.__class__.__name__ in {"AgentCancelled", "HandoffFailed", "HandoffTriggered", "RunBudgetExceeded"}:
+                if is_control_flow_exception(_e):
                     raise
                 logger.debug("Step tracker callback '%s' for '%s' failed: %s", action, step, _e)
 
@@ -1013,7 +827,6 @@ async def run_agent(
             model=model,
             small_model=small_model,
             image_vision_model=image_vision_model,
-            roster_model=roster_model,
             on_log=on_log,
             max_iterations=max_iterations,
             step_enabled=_step_enabled,
@@ -1088,12 +901,7 @@ async def run_agent(
         trace_issue_sources(race_json, "after_restoration_normalize_schema_fields", log)
     pipeline_state = race_json.setdefault("pipeline_state", pipeline_state)
 
-    # A run that does not enable `review` carries the previous run's reviews
-    # forward unchanged. When it also changed the roster, those reviews judged
-    # candidates who are no longer in the race, yet their error flags still fail
-    # the grade and block the publish -- so a refresh that fixes a flagged
-    # problem inherits the flag that blocks it. Drop them from the gates before
-    # anything reads the grade.
+    # Carried reviews of a roster this run replaced must leave the gates before anything reads the grade.
     stale_review_count = invalidate_stale_reviews(race_json, baseline_race_json=baseline_existing_data)
     if stale_review_count:
         log(
@@ -1140,10 +948,7 @@ async def run_agent(
         # Diagnostics describe this review pass only. A clean rerun must not
         # inherit unresolved paths from an older draft that it has now fixed.
         pipeline_state.pop("unresolved_review_flags", None)
-        # Review the canonical object that will be saved. Legacy drafts can
-        # carry schema-invalid optional values (for example a null social URL),
-        # and judging before deterministic cleanup creates a stale error that
-        # cleanup fixes only after the grade has already failed.
+        # Clean first, so reviewers judge the object that will be saved.
         pre_review_cleanup = cleanup_race_data(race_json)
         prior_review_metrics = (race_json.get("agent_metrics") or {}).get("review", {})
         review_metrics: Dict[str, Any] = copy.deepcopy(prior_review_metrics) if resume_review_iteration else {}
@@ -1248,9 +1053,7 @@ async def run_agent(
                             log,
                         )
 
-                    # Schema normalization replaces schema-owned nested dicts,
-                    # so refresh this reference before recording post-review
-                    # diagnostics on the canonical pipeline_state object.
+                    # Schema normalization replaces nested dicts, so take the reference again.
                     pipeline_state = race_json.setdefault("pipeline_state", {})
 
                     updated_packet = build_semantic_review_packet(race_json)
@@ -1275,12 +1078,7 @@ async def run_agent(
                     reviews_ran_this_run = True
                     stamp_roster_fingerprint(reviews, race_json)
 
-                    # A flag on the same field before and after remediation means
-                    # the pass could not act on it. That is usually a pipeline
-                    # defect rather than stubborn data — an editing tool whose
-                    # schema cannot express the correction, for instance — and it
-                    # will cost the same grade penalty on every future run. Record
-                    # it so the cause is visible instead of silently recurring.
+                    # A flag that survives remediation usually means no editing tool can express the fix.
                     unresolved = sorted(flags_before_iteration & _flagged_fields(reviews, min_severity=min_severity))
                     if unresolved:
                         log(
@@ -1314,9 +1112,7 @@ async def run_agent(
         _track("skip", "review")
         _track("skip", "iteration")
 
-    # Apply safe mechanical cleanup after all model-authored changes. This pass
-    # also carries explicit polling/market/finance evidence URLs into forecasts
-    # before enforcing the forecast evidence gate.
+    # After all model edits: this also carries polling/market/finance URLs into forecasts before the evidence gate.
     cleanup_report = cleanup_race_data(race_json)
     if should_review:
         cleanup_report = {
@@ -1335,10 +1131,7 @@ async def run_agent(
         )
     validate_forecast_evidence(race_json)
 
-    # Compute aggregate validation grade from review scores
-    # The reviewer quorum applies to reviews this run produced. Reviews carried
-    # forward from an earlier run keep the grading rules they were judged under,
-    # so a maintenance refresh never flips a published race's pass state.
+    # The quorum applies only to reviews this run produced, so a refresh never flips a published race's pass state.
     grade_quorum = review_quorum(enabled_review_providers) if reviews_ran_this_run else 1
     grade = (
         compute_validation_grade(race_json.get("reviews", []), race_json, min_reviews=grade_quorum)
@@ -1348,11 +1141,7 @@ async def run_agent(
     race_json["validation_grade"] = grade
     race_json["run_audit"] = _build_run_audit(baseline_existing_data, race_json)
 
-    # A definitive machine-readable "did this run actually work" verdict —
-    # distinct from pipeline_state.complete, which only tracks whether all
-    # requested steps ran, not whether they produced trustworthy data. See
-    # shared/run_health.py for the taxonomy and CLAUDE.md rule 7 for the
-    # motivating silent-failure patterns.
+    # pipeline_state.complete says the steps ran; this verdict says whether they produced usable data.
     from shared.run_health import compute_run_health_verdict
 
     run_health = compute_run_health_verdict(race_json, should_review=should_review, validation_grade=grade)
@@ -1366,7 +1155,7 @@ async def run_agent(
 
     elapsed = time.perf_counter() - t0
 
-    # Compute and attach cost estimate across all OpenRouter model calls.
+    # Not in a ``finally``: after a failed run the queue processor reads its spend from this context.
     _cost_ctx.reset(_ctx_token)
     pt = _acc["prompt_tokens"]
     ct = _acc["completion_tokens"]
@@ -1452,15 +1241,13 @@ async def run_agent(
             f"Top-level keys present: {list(race_json.keys())}. Re-queue the race to retry."
         )
     _candidate_names = [_candidate_name(candidate) for candidate in _candidates]
-    if _candidate_names and all(_is_placeholder_candidate_name(name) for name in _candidate_names):
+    if _candidate_names and all(is_placeholder_name(name) for name in _candidate_names):
         raise ValueError(
             f"Agent output for '{race_id}' only contains placeholder candidate names: {_candidate_names}. "
             "Refusing to save a draft that cannot identify any real candidate."
         )
 
-    # Full schema validation against RaceJSON — soft check so later phases
-    # (refinement, iteration) can still fix issues.  Log every validation
-    # error but never hard-fail here.
+    # Soft check: log every schema error, never fail here.
     try:
         from shared.models import RaceJSON as _RaceJSONModel
 
