@@ -3,6 +3,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { svelteTesting } from "@testing-library/svelte/vite";
 import { defineConfig, loadEnv } from "vite";
 import { cspHeadersPlugin } from "./scripts/csp-headers.mjs";
+import { officialsBuildPlugin } from "./scripts/officials-build.mjs";
 
 export default defineConfig(({ mode }) => ({
   plugins: [
@@ -11,6 +12,8 @@ export default defineConfig(({ mode }) => ({
     svelteTesting(),
     // Must follow sveltekit(): rewrites build/_headers after the adapter runs.
     cspHeadersPlugin({ env: { ...loadEnv(mode, process.cwd(), "VITE_") } }),
+    // Also after the adapter: trims officials pages and checks the file count.
+    officialsBuildPlugin(),
   ],
   server: {
     port: 3000,

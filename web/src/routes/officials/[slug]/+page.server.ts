@@ -1,60 +1,63 @@
 import { error } from "@sveltejs/kit";
 import type { EntryGenerator, PageServerLoad } from "./$types";
 import {
+  getLocalOfficial,
   getOfficial,
   loadOfficials,
   officialEntries,
 } from "$lib/officials/data.server";
 import {
-  officialResearchPayload,
+  federalColleagues,
+  hasOwnPage,
+  localColleagues,
+} from "$lib/officials/pages";
+import {
+  federalView,
+  stateOfficialView,
   type OfficialPageData,
-  type OfficialResearchState,
 } from "$lib/officials/profile";
-import { matchOfficialResearch } from "$lib/officials/research";
+import { loadOfficialResearch } from "$lib/officials/research.server";
 import { todayIso } from "$lib/officials/terms";
-import type { Official } from "$lib/officials/types";
-import { loadPrerenderRace, loadPrerenderSummaries } from "$lib/prerenderData";
 
 export const prerender = true;
 
 export const entries: EntryGenerator = () => officialEntries();
 
-async function loadResearch(
-  official: Official,
-  fetchFn: typeof fetch,
-): Promise<OfficialResearchState> {
-  let href: string | null = null;
-  try {
-    const match = matchOfficialResearch(
-      official,
-      await loadPrerenderSummaries(fetchFn),
-      loadOfficials().officials,
-    );
-    if (!match) return { status: "none" };
-    href = `/races/${match.raceId}/${match.candidateSlug}/`;
-    const research = officialResearchPayload(
-      await loadPrerenderRace(match.raceId, fetchFn),
-      match.candidateSlug,
-    );
-    if (research) return { status: "found", research };
-    // The summary lists someone the race file does not: trust neither.
-    return { status: "unavailable", href: `/races/${match.raceId}/` };
-  } catch (err) {
-    console.error(`Failed to load research for ${official.slug}:`, err);
-    return { status: "unavailable", href };
-  }
-}
-
 export const load: PageServerLoad = async ({
   params,
   fetch,
 }): Promise<OfficialPageData> => {
-  const official = getOfficial(params.slug);
-  if (!official) error(404, "Not Found");
+  const today = todayIso();
+  const federal = getOfficial(params.slug);
+  if (federal) {
+    const file = loadOfficials();
+    return {
+      official: federalView(federal),
+      asOf: file.as_of,
+      today,
+      research: await loadOfficialResearch(federal, fetch),
+      colleagues: federalColleagues(federal, file),
+      indexable: true,
+    };
+  }
+  const local = getLocalOfficial(params.slug);
+  if (!local) error(404, "Not Found");
+  const { official, state } = local;
+  const place = state.places.get(official.jurisdiction_id);
+  const research = await loadOfficialResearch(official, fetch);
   return {
-    official,
-    asOf: loadOfficials().as_of,
-    today: todayIso(),
-    research: await loadResearch(official, fetch),
+    official: stateOfficialView(
+      official,
+      state.file.state,
+      place,
+      !!place && hasOwnPage(place, state),
+    ),
+    asOf: state.file.as_of,
+    today,
+    research,
+    colleagues: localColleagues(official, state),
+    // A name, a title and a phone number are not worth a search result; the
+    // place page has all three. Keep in step with scripts/generate-sitemap.mjs.
+    indexable: research.status === "found",
   };
 };

@@ -13,6 +13,7 @@ import {
   officialStateName,
   type OfficeSeat,
 } from "$lib/officials/labels";
+import { officialPath } from "$lib/officials/paths";
 import type { Official } from "$lib/officials/types";
 import type { RaceSummary } from "$lib/types";
 import {
@@ -71,6 +72,8 @@ export interface SearchIndex {
   races: SearchIndexRace[];
   /** Absent from an index built before official pages existed. */
   officials?: SearchIndexOfficial[];
+  /** 1 when state and local officials are in a second file (localSearch.ts). */
+  local?: 1;
 }
 
 function officeKind(office: string | null | undefined): SearchIndexRace["o"] {
@@ -151,8 +154,10 @@ export function officialSearchLabel(entry: SearchIndexOfficial): string {
 export function buildSearchIndex(
   races: RaceSummary[],
   officials: Official[] = [],
+  hasLocal = false,
 ): SearchIndex {
   return {
+    ...(hasLocal ? { local: 1 as const } : {}),
     ...(officials.length ? { officials: officials.map(officialEntry) } : {}),
     v: SEARCH_INDEX_VERSION,
     races: races.map((race) => {
@@ -367,11 +372,24 @@ export interface SearchResults {
   totalRaces: number;
 }
 
-/** Points for a person whose name matches every query word somewhere. */
-function nameMatchScore(
+/** A sitting official of any level, ready to list and rank. */
+export interface PersonHit {
+  name: string;
+  /** Office and place: "U.S. Senator, Ohio". */
+  label: string;
+  party?: string;
+  href: string;
+  score: number;
+}
+
+/**
+ * Points for a person whose name matches every query word somewhere. `doc` may
+ * be built on demand: most names fail before it is needed.
+ */
+export function nameMatchScore(
   { terms, district }: ParsedSearchQuery,
   nameDoc: SearchDoc,
-  doc: SearchDoc,
+  doc: SearchDoc | (() => SearchDoc),
 ): number {
   // A district code names a seat: "GA-5" is not a search for people whose
   // name starts with "Ga" and whose district is a 5th.
@@ -380,7 +398,8 @@ function nameMatchScore(
   // list every candidate running in Texas.
   const nameScores = terms.map((term) => termQuality(term, nameDoc));
   if (!nameScores.some((value) => value >= 2)) return 0;
-  if (!matchesSearchDoc(terms, doc)) return 0;
+  if (!matchesSearchDoc(terms, typeof doc === "function" ? doc() : doc))
+    return 0;
   const allName = nameScores.every((value) => value >= 2);
   const firstNamePrefix = nameDoc.tokens[0]?.startsWith(terms[0]);
   return (
@@ -411,7 +430,7 @@ function placeScore(
   return statewide ? 600 : 300 - (seat.district ?? 0) * 0.01;
 }
 
-function textScore(
+export function textScore(
   parsed: ParsedSearchQuery,
   doc: SearchDoc,
   state: string | null,
@@ -424,12 +443,14 @@ function textScore(
   );
 }
 
+type OfficialHit = { entry: SearchIndexOfficial; score: number };
+
 function searchOfficials(
   officials: PreparedSearchOfficial[],
   parsed: ParsedSearchQuery,
   limit: number,
-): SearchIndexOfficial[] {
-  const hits: Array<{ entry: SearchIndexOfficial; score: number }> = [];
+): OfficialHit[] {
+  const hits: OfficialHit[] = [];
   for (const official of officials) {
     const { entry, nameDoc, officeDoc, doc } = official;
     const statewide = entry.o === "S" || entry.o === "G";
@@ -442,7 +463,26 @@ function searchOfficials(
   }
   // Stable sort keeps file order among equal scores.
   hits.sort((a, b) => b.score - a.score);
-  return hits.slice(0, limit).map((hit) => hit.entry);
+  return hits.slice(0, limit);
+}
+
+/** Members of Congress, governors, the President and Vice President. */
+export function searchFederalOfficials(
+  prepared: PreparedSearchIndex,
+  query: string,
+  limit = 5,
+): PersonHit[] {
+  const parsed = parseSearchQuery(query);
+  if (parsed.terms.length === 0) return [];
+  return searchOfficials(prepared.officials, parsed, limit).map(
+    ({ entry, score }) => ({
+      name: entry.n,
+      label: officialSearchLabel(entry),
+      party: entry.p,
+      href: officialPath(officialSlug(entry)),
+      score,
+    }),
+  );
 }
 
 export function searchIndex(
@@ -494,7 +534,9 @@ export function searchIndex(
   return {
     races: raceHits.slice(0, limit).map((hit) => hit.entry),
     candidates: candidateHits.slice(0, limit).map((hit) => hit.result),
-    officials: searchOfficials(prepared.officials, parsed, limit),
+    officials: searchOfficials(prepared.officials, parsed, limit).map(
+      (hit) => hit.entry,
+    ),
     totalRaces: matchedRaceIds.size,
   };
 }

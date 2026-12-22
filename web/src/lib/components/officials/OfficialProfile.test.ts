@@ -1,8 +1,23 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/svelte";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import OfficialProfile from "./OfficialProfile.svelte";
-import type { OfficialPageData } from "$lib/officials/profile";
+import {
+  documentResearch,
+  federalView,
+  stateOfficialView,
+  type OfficialPageData,
+} from "$lib/officials/profile";
 import { makeOfficial } from "$lib/officials/__fixtures__/officials";
+import {
+  makeLocal,
+  makeResearchDocument,
+} from "$lib/officials/__fixtures__/state";
 
 beforeEach(() => {
   vi.useFakeTimers({
@@ -18,13 +33,17 @@ afterEach(() => {
 
 function pageData(overrides: Partial<OfficialPageData> = {}): OfficialPageData {
   return {
-    official: makeOfficial({
-      phone: "202-225-0000",
-      website: "https://example.house.gov/",
-    }),
+    official: federalView(
+      makeOfficial({
+        phone: "202-225-0000",
+        website: "https://example.house.gov/",
+      }),
+    ),
     asOf: "2026-12-22",
     today: "2026-12-22",
     research: { status: "none" },
+    colleagues: null,
+    indexable: true,
     ...overrides,
   };
 }
@@ -38,7 +57,9 @@ describe("OfficialProfile", () => {
     expect(screen.getByText("Current term")).toBeTruthy();
     expect(screen.getByText("January 3, 2025 – January 3, 2027")).toBeTruthy();
     expect(
-      screen.getByRole("link", { name: "202-225-0000" }).getAttribute("href"),
+      screen
+        .getByRole("link", { name: "Call 202-225-0000" })
+        .getAttribute("href"),
     ).toBe("tel:+12022250000");
     expect(screen.queryByTestId("term-ended")).toBeNull();
   });
@@ -64,7 +85,9 @@ describe("OfficialProfile", () => {
     vi.setSystemTime(new Date("2027-02-01T17:00:00Z"));
     render(OfficialProfile, {
       data: pageData({
-        official: makeOfficial({ office: "governor", term_end: null }),
+        official: federalView(
+          makeOfficial({ office: "governor", term_end: null }),
+        ),
       }),
     });
     await waitFor(() =>
@@ -83,7 +106,7 @@ describe("OfficialProfile", () => {
   it("says plainly that positions have not been researched", () => {
     render(OfficialProfile, { data: pageData() });
     expect(
-      screen.getByText(/We have not researched Dana Example's positions yet/),
+      screen.getByText(/We have not researched Dana Example’s positions yet/),
     ).toBeTruthy();
   });
 
@@ -92,7 +115,7 @@ describe("OfficialProfile", () => {
       data: pageData({ research: { status: "unavailable", href: null } }),
     });
     expect(screen.queryByText(/have not researched/)).toBeNull();
-    expect(screen.getByText(/couldn't load/)).toBeTruthy();
+    expect(screen.getByText(/couldn’t load/)).toBeTruthy();
   });
 
   it("shows matched research with its date, year and candidate page", () => {
@@ -101,30 +124,37 @@ describe("OfficialProfile", () => {
         research: {
           status: "found",
           research: {
-            raceId: "ga-house-05-2026",
-            raceTitle: "2026 Georgia's 5th Congressional District Election",
-            year: 2026,
+            origin: {
+              kind: "race",
+              raceId: "ga-house-05-2026",
+              raceTitle: "2026 Georgia's 5th Congressional District Election",
+              year: 2026,
+              href: "/races/ga-house-05-2026/dana-example/",
+            },
             updatedUtc: "2026-10-11T04:04:27Z",
-            href: "/races/ga-house-05-2026/dana-example/",
-            candidate: {
-              name: "Dana Example",
-              summary: "Dana Example is a former teacher.",
-              summary_sources: [],
-              issues: {
-                Healthcare: {
-                  stance: "Supports a made-up clinic bill.",
-                  confidence: "high",
-                  sources: [],
-                },
+            summary: "Dana Example is a former teacher.",
+            summary_sources: [],
+            issues: {
+              Healthcare: {
+                stance: "Supports a made-up clinic bill.",
+                confidence: "high",
+                sources: [],
               },
             },
+            notApplicable: [],
+            actions: [],
+            record: "Voted on an invented bill.",
+            record_sources: [],
+            career: [],
+            education: [],
           },
         },
       }),
     });
     expect(
-      screen.getByRole("heading", { name: "2026 campaign research" }),
+      screen.getByRole("heading", { name: "Record in office" }),
     ).toBeTruthy();
+    expect(screen.getByText(/has not been updated since/)).toBeTruthy();
     expect(screen.getByText(/last updated October 11, 2026/)).toBeTruthy();
     expect(
       screen.getAllByText("Supports a made-up clinic bill.").length,
@@ -134,5 +164,70 @@ describe("OfficialProfile", () => {
         .getByRole("link", { name: /full 2026 candidate page/ })
         .getAttribute("href"),
     ).toBe("/races/ga-house-05-2026/dana-example/");
+  });
+
+  it("treats a sparse local record as a finished page", () => {
+    render(OfficialProfile, {
+      data: pageData({
+        official: stateOfficialView(
+          makeLocal({ phone: "479-555-0102 ext. 14" }),
+          "AR",
+          undefined,
+          false,
+        ),
+        indexable: false,
+      }),
+    });
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
+      "Pat Placeholder",
+    );
+    expect(
+      screen
+        .getByRole("link", { name: "Call 479-555-0102 ext. 14" })
+        .getAttribute("href"),
+    ).toBe("tel:+14795550102,14");
+    expect(document.body.textContent).toContain(
+      "Our sources do not publish term dates for this office.",
+    );
+    expect(document.body.textContent).toMatch(/Only one source lists/);
+    expect(document.body.textContent).not.toMatch(/null|undefined|Unknown/);
+  });
+
+  it("shows research written about the office", () => {
+    render(OfficialProfile, {
+      data: pageData({
+        research: {
+          status: "found",
+          research: documentResearch(makeResearchDocument()),
+        },
+      }),
+    });
+    const text = document.body.textContent?.replace(/\s+/g, " ");
+    // Newest action first, undated issue labels left out.
+    expect(text).toMatch(/Cut a budget.*Opened a road/);
+    expect(text).toContain(
+      "We looked and found no public position on: Economy.",
+    );
+    expect(text).toContain(
+      "Outside this office’s powers: Foreign Policy, Immigration.",
+    );
+    expect(screen.queryByText(/full .*candidate page/)).toBeNull();
+  });
+
+  it("opens every position at once", async () => {
+    render(OfficialProfile, {
+      data: pageData({
+        research: {
+          status: "found",
+          research: documentResearch(makeResearchDocument()),
+        },
+      }),
+    });
+    const item = screen.getByText("Healthcare").closest("details")!;
+    expect(item.open).toBe(false);
+    await fireEvent.click(screen.getByRole("button", { name: "Open all" }));
+    expect(item.open).toBe(true);
+    await fireEvent.click(screen.getByRole("button", { name: "Close all" }));
+    expect(item.open).toBe(false);
   });
 });

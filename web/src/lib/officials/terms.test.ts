@@ -8,6 +8,8 @@ import {
   periodDates,
   servicePeriods,
   todayIso,
+  phoneHref,
+  termStatus,
 } from "./terms";
 
 const term = (
@@ -112,5 +114,48 @@ describe("entryNote", () => {
     expect(entryNote({ elected: false, office: "governor" })).toMatch(
       /succession or appointment/,
     );
+  });
+});
+
+describe("phoneHref", () => {
+  it("reads common formats and extensions, and nothing else", () => {
+    expect(phoneHref("(479) 555-0101")).toBe("tel:+14795550101");
+    expect(phoneHref("1-479-555-0101 ext. 14")).toBe("tel:+14795550101,14");
+    expect(phoneHref("555-0101")).toBeNull();
+    expect(phoneHref(null)).toBeNull();
+  });
+});
+
+describe("termStatus", () => {
+  const dates = {
+    in_office_since: "2021-01-03",
+    term_start: "2025-01-03",
+    term_end: "2027-01-03",
+    term_end_basis: "source" as "source" | "law" | null,
+  };
+  const status = (overrides: Partial<typeof dates> | object, today: string) =>
+    termStatus({ ...dates, ...overrides }, "2026-12-22", today);
+
+  it("states only what the sources or the law say", () => {
+    expect(status({}, "2026-12-22")).toBe(
+      "In office since January 3, 2021. Term ends January 3, 2027.",
+    );
+    expect(status({ term_end_basis: "law" }, "2026-12-22")).toContain(
+      "By law, the term ends January 3, 2027.",
+    );
+    expect(status({ term_end: null }, "2026-12-22")).toBe(
+      "In office since January 3, 2021. Our sources do not say when the term ends.",
+    );
+    expect(
+      status(
+        { in_office_since: null, term_start: null, term_end: null },
+        "2026-12-22",
+      ),
+    ).toBe("Our sources do not publish term dates for this office.");
+  });
+
+  it("stops calling a record current once it is over or stale", () => {
+    expect(status({}, "2027-01-04")).toBe("Listed term ended January 3, 2027.");
+    expect(status({ term_end: null }, "2027-02-01")).toMatch(/^Took office/);
   });
 });

@@ -1,139 +1,171 @@
 import { test, expect } from "./support/test";
 import { gotoAndSettle } from "./support/interactions";
+import { mockCensusGeocoder } from "./support/network";
+import { OHIO_DISTRICT_05_CENSUS_RESPONSE } from "./fixtures/census";
 
 /**
- * Runs against the committed officials file, which changes as people take and
+ * Runs against the committed officials files, which change as people take and
  * leave office, so no spec here names a person: each reads one off the page.
+ * State and local data exists only for some states, so none is assumed.
  */
-test.describe("officials directory", () => {
-  test("lists officials by office and links to their profiles", async ({
+test.describe("officials entry page", () => {
+  test("finds a visitor's officials by address without exposing it", async ({
     page,
   }) => {
+    await mockCensusGeocoder(page, OHIO_DISTRICT_05_CENSUS_RESPONSE);
     await gotoAndSettle(page, "/officials/");
-
     await expect(
-      page.getByRole("heading", { level: 1, name: "Elected officials." }),
+      page.getByRole("heading", { level: 1, name: "Who represents you?" }),
     ).toBeVisible();
-    for (const name of [/^U\.S\. Senate/, /^U\.S\. House/, /^Governors/])
-      await expect(page.getByRole("heading", { level: 2, name })).toBeVisible();
 
-    // Every link is in the page without interaction, House members included.
+    await page.getByLabel("Home address").fill("1 Example St, Toledo, OH");
+    await page.getByRole("button", { name: "Show my officials" }).click();
+    await expect(page).toHaveURL(/\/officials\/state\/oh\/\?district=05$/);
+
+    const yours = page.getByTestId("your-officials");
+    await expect(yours).toContainText("Ohio, 5th Congressional District");
+    await expect(yours).toContainText("President");
+    await expect(yours.getByText("U.S. Senator").first()).toBeVisible();
+    // The lookup knows nothing smaller than a congressional district.
+    await expect(yours).toContainText("can’t say which of them are yours");
     expect(
-      await page.locator('a[href^="/officials/"]').count(),
-    ).toBeGreaterThan(500);
+      await page.evaluate(() => JSON.stringify(sessionStorage)),
+    ).not.toMatch(/Example St/);
   });
 
-  test("opens a state's House members from the keyboard", async ({ page }) => {
-    await gotoAndSettle(page, "/officials/");
-
-    const texas = page.locator("#house details").filter({
-      has: page.getByRole("heading", { level: 3, name: "Texas", exact: true }),
-    });
-    const member = texas.getByRole("link").first();
-    await expect(member).toBeHidden();
-    await texas.locator("summary").focus();
-    await page.keyboard.press("Enter");
-    await expect(member).toBeVisible();
-  });
-
-  test("filters by office and state, and the filters are shareable", async ({
+  test("searches by name and opens the profile from the keyboard", async ({
     page,
   }) => {
-    await gotoAndSettle(page, "/officials/");
-
-    await page.getByRole("button", { name: "Senate", exact: true }).click();
-    await page.getByLabel("State").selectOption({ label: "Georgia" });
-    await expect(page).toHaveURL(/office=senate/);
-    await expect(page).toHaveURL(/state=Georgia/);
-
-    const cards = page.locator('main a[href^="/officials/"]');
-    const count = await cards.count();
-    expect(count).toBeGreaterThan(0);
-    expect(count).toBeLessThanOrEqual(2);
-    await expect(cards.first()).toContainText("U.S. Senator, Georgia");
-
-    // A postal code from a hand-written link works too.
-    await gotoAndSettle(page, "/officials/?office=senate&state=GA");
-    await expect(cards).toHaveCount(count);
-    await expect(
-      page.getByRole("button", { name: "Senate", exact: true }),
-    ).toHaveAttribute("aria-pressed", "true");
-  });
-
-  test("explains a search with no results and can clear it", async ({
-    page,
-  }) => {
-    await gotoAndSettle(page, "/officials/");
-
-    await page.getByLabel("Name").fill("zzzz nobody");
-    await expect(page.getByText("No officials found")).toBeVisible();
-    await page.getByRole("button", { name: "Clear all filters" }).click();
-    await expect(
-      page.getByRole("heading", { level: 2, name: /^U\.S\. Senate/ }),
-    ).toBeVisible();
-    await expect(page.getByLabel("Name")).toHaveValue("");
-  });
-
-  test("works without JavaScript", async ({ browser, baseURL }) => {
-    const context = await browser.newContext({
-      javaScriptEnabled: false,
-      baseURL,
-    });
-    const page = await context.newPage();
-    await page.goto("/officials/");
-    const senator = page.locator("#senate a").first();
+    await gotoAndSettle(page, "/officials/state/ga/");
     const name = (
-      await senator.locator("span span").first().innerText()
+      await page.locator("#congress .person-name").first().innerText()
     ).trim();
-    await page.goto((await senator.getAttribute("href")) ?? "");
+
+    await gotoAndSettle(page, "/officials/");
+    await page.getByLabel("Search by name, office or place").fill(name);
+    const hit = page
+      .getByTestId("officials-results")
+      .getByRole("link", { name })
+      .first();
+    await expect(hit).toBeVisible();
+    await expect(page).toHaveURL(/\?q=/);
+    await hit.focus();
+    await page.keyboard.press("Enter");
     await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
-    await context.close();
+  });
+
+  test("says when a search finds nobody", async ({ page }) => {
+    await gotoAndSettle(page, "/officials/?q=zzzz+nobody");
+    await expect(page.getByText("No officials or places found.")).toBeVisible();
+  });
+
+  test("keeps links to the old filtered list useful", async ({ page }) => {
+    await page.goto("/officials/?state=GA");
+    await expect(page).toHaveURL(/\/officials\/state\/ga\/$/);
+
+    await gotoAndSettle(page, "/officials/?office=senate");
+    await expect(page.locator("#senate a").first()).toBeVisible();
+  });
+});
+
+test.describe("state officials", () => {
+  test("shows the delegation and is honest about gaps", async ({ page }) => {
+    await gotoAndSettle(page, "/officials/state/tx/");
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Texas officials" }),
+    ).toBeVisible();
+    expect(await page.locator("#congress .person").count()).toBeGreaterThan(30);
+    await expect(
+      page.getByText(/gap in our work|unevenly/).first(),
+    ).toBeVisible();
+  });
+
+  test("covers every state from the entry page", async ({ page }) => {
+    await gotoAndSettle(page, "/officials/");
+    await expect(page.locator("#states .state-link")).toHaveCount(56);
+    await page.locator("#states").getByRole("link", { name: "Guam" }).click();
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Guam officials" }),
+    ).toBeVisible();
   });
 });
 
 test.describe("official profile", () => {
-  test("shows the office, term, positions note and sources", async ({
+  test("shows the office, contact, positions note and sources", async ({
     page,
   }) => {
-    await gotoAndSettle(page, "/officials/?office=governor");
-    const card = page.locator("#governor a").first();
-    const href = (await card.getAttribute("href")) ?? "";
-    await card.click();
+    await gotoAndSettle(page, "/officials/state/ga/");
+    const link = page.locator("#congress .person-name").first();
+    const href = (await link.getAttribute("href")) ?? "";
+    await link.click();
     await expect(page).toHaveURL(new RegExp(`${href}$`));
 
-    for (const name of ["Office and term", "Links and sources"])
-      await expect(page.getByRole("heading", { level: 2, name })).toBeVisible();
-    await expect(page.locator("#research")).toBeVisible();
-    await expect(page.getByText(/Governor of /).first()).toBeVisible();
+    await expect(page.getByText("Governor", { exact: true })).toBeVisible();
     await expect(
-      page.locator("#sources").getByRole("link", {
-        name: "Report a correction",
-      }),
+      page.getByRole("navigation", { name: "Breadcrumb" }),
+    ).toContainText("Georgia");
+    await expect(
+      page.getByRole("heading", { level: 2, name: "Positions on key issues" }),
+    ).toBeVisible();
+    await expect(
+      page
+        .locator("#sources")
+        .getByRole("link", { name: "Report a correction" }),
     ).toHaveAttribute("href", "/corrections/");
     await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
       "href",
       `https://smarter.vote${href}`,
     );
+    await expect(page.locator('meta[name="robots"]')).toHaveCount(0);
   });
 
   test("says when the listed term is over", async ({ page }) => {
     // Every listed term will be over by then.
     await page.clock.setFixedTime(new Date("2040-01-05T17:00:00Z"));
-    await gotoAndSettle(page, "/officials/?office=senate");
-    await expect(page.getByTestId("terms-ended")).toBeVisible();
+    await gotoAndSettle(page, "/officials/state/ga/");
+    await expect(page.getByTestId("terms-ended").first()).toBeVisible();
 
-    await page.locator("#senate a").first().click();
+    await page
+      .locator("#congress .person")
+      .filter({ hasText: "U.S. Senator" })
+      .first()
+      .getByRole("link")
+      .first()
+      .click();
     await expect(page.getByTestId("term-ended")).toContainText(
       /Term ended .+; this page may be out\s+of\s+date/,
     );
-    await expect(page.getByText("Current term")).toHaveCount(0);
+    await expect(page.getByText(/In office since/)).toHaveCount(0);
   });
 
-  test("returns the standard 404 for an unknown slug", async ({ page }) => {
-    const response = await page.goto("/officials/nobody-at-all/");
-    expect(response?.status()).toBe(404);
-    await expect(
-      page.getByRole("heading", { name: "Page not found" }),
-    ).toBeVisible();
+  test("returns the standard 404 for an unknown page", async ({ page }) => {
+    for (const path of ["nobody-at-all", "state/zz", "state/ga/nowhere"]) {
+      const response = await page.goto(`/officials/${path}/`);
+      expect(response?.status()).toBe(404);
+      await expect(
+        page.getByRole("heading", { name: "Page not found" }),
+      ).toBeVisible();
+    }
   });
+});
+
+test("officials pages work without JavaScript", async ({
+  browser,
+  baseURL,
+}) => {
+  const context = await browser.newContext({
+    javaScriptEnabled: false,
+    baseURL,
+  });
+  const page = await context.newPage();
+  await page.goto("/officials/");
+  await page
+    .locator("#states")
+    .getByRole("link", { name: "Ohio", exact: true })
+    .click();
+  const person = page.locator("#congress .person-name").first();
+  const name = (await person.innerText()).trim();
+  await person.click();
+  await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
+  await context.close();
 });
