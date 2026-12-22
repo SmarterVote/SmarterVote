@@ -26,7 +26,12 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
-from shared.config import FIRESTORE_QUEUE_COLLECTION, FIRESTORE_RACES_COLLECTION, FIRESTORE_RUNS_COLLECTION
+from shared.config import (
+    FIRESTORE_QUEUE_COLLECTION,
+    FIRESTORE_RACES_COLLECTION,
+    FIRESTORE_RUNS_COLLECTION,
+    OFFICIAL_QUEUE_KIND,
+)
 from shared.pipeline_config import RetentionConfig
 from shared.race_catalog import build_race_summary_fields, build_versioned_catalog_fields
 from shared.run_health import RunFailureReason, RunHealthStatus, classify_exception
@@ -502,6 +507,11 @@ async def process_claimed_item(
     reason is returned rather than raised because this function deliberately
     absorbs run failures into Firestore state.
     """
+    if item_data.get("kind") == OFFICIAL_QUEUE_KIND:
+        from pipeline_client.backend.official_processor import process_official_item
+
+        return await process_official_item(db, gcs, bucket_name, item_id, item_data, lease_owner)
+
     from google.cloud.firestore_v1 import SERVER_TIMESTAMP, Increment  # type: ignore
 
     from pipeline_client.backend.handlers.agent import AgentCancelled, HandoffTriggered

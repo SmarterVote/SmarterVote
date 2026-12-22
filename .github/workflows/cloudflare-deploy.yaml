@@ -105,6 +105,18 @@ jobs:
           BUCKET_NAME="${{ vars.GCP_PROJECT_ID }}-sv-data-${ENVIRONMENT}"
           echo "Syncing published static files from gs://${BUCKET_NAME}/races/..."
           gcloud storage cp "gs://${BUCKET_NAME}/races/*.json" web/static/
+          # Research on sitting officials. A folder with no files is normal, so
+          # list first: cp fails when its pattern matches nothing. Any other
+          # listing error still stops the deploy.
+          mkdir -p web/static/official_research
+          if officials="$(gcloud storage ls "gs://${BUCKET_NAME}/officials/*.json" 2>&1)"; then
+            gcloud storage cp "gs://${BUCKET_NAME}/officials/*.json" web/static/official_research/
+          elif grep -q "matched no objects" <<< "$officials"; then
+            echo "No published research on officials yet."
+          else
+            echo "$officials" >&2
+            exit 1
+          fi
           # Published race files keep pipeline_state (the pipeline builds on it
           # with baseline_source="published"), but the public site never reads
           # it, agent_metrics or run_audit. The script first derives what needs

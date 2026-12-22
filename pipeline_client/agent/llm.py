@@ -28,6 +28,7 @@ from .model_registry import MODEL_CATALOG, accepts_forced_tool_choice, escalatio
 from .roster_adjudicator import collect_roster_adjudications
 from .run_budget import RunBudget
 from .source_types import normalize_source_type
+from .spend_guard import active_spend_guard
 from .tools import (
     BALLOTPEDIA_ELECTION_TOOL,
     BALLOTPEDIA_TOOL,
@@ -239,7 +240,11 @@ async def _create_chat_completion(
     timeout = _openrouter_request_timeout_seconds()
     if run_budget:
         timeout = run_budget.bounded_timeout(timeout, minimum_seconds=5.0, operation="OpenRouter request")
-    return await asyncio.wait_for(client.chat.completions.create(**kwargs), timeout=timeout)
+    guard = active_spend_guard()
+    if guard is None:
+        return await asyncio.wait_for(client.chat.completions.create(**kwargs), timeout=timeout)
+    # Dollar-capped runs reserve each attempt's worst-case price before it is sent.
+    return await guard.chat(kwargs, lambda capped: asyncio.wait_for(client.chat.completions.create(**capped), timeout=timeout))
 
 
 async def _await_with_run_budget(

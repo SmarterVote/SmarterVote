@@ -32,6 +32,12 @@ async def test_smartervote_mcp_exposes_lean_tool_surface():
     tool_names = {tool.name for tool in tools}
 
     assert tool_names == {
+        "queue_officials",
+        "get_officials_budget",
+        "list_official_drafts",
+        "get_official_draft",
+        "publish_official",
+        "unpublish_official",
         "health",
         "refresh_race_results",
         "publish_race_results",
