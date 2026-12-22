@@ -55,6 +55,7 @@ const fixedPrerenderEntries = [
   "/funding-and-editorial-independence/",
   "/methodology/",
   "/my-ballot/",
+  "/officials/",
   "/partners/",
   "/privacy/",
   "/results/",

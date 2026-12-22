@@ -17,6 +17,9 @@ export const INDEXNOW_CHANGES_PATH = path.resolve(
     "node_modules/.cache/smartervote/indexnow-urls.json",
 );
 
+/** Committed list of sitting officials, one page each. */
+const OFFICIALS_DATA_PATH = path.resolve("src/lib/officials/officials.json");
+
 /**
  * Static pages with the source they are built from: their lastmod is the
  * last commit that touched that source. `data: true` pages also show
@@ -59,6 +62,30 @@ function gitLastModified(source) {
   } catch {
     return null;
   }
+}
+
+/**
+ * URLs of the official pages. Their lastmod is the date the committed data
+ * was gathered, never the build date, so an unchanged file does not report
+ * every official to IndexNow on each deploy.
+ * @param {{ as_of?: string, officials?: Array<{ slug: string }> }} file
+ * @param {string | null} [directorySourceDate] last change to the directory page
+ * @returns {Array<{ path: string, lastmod: string | undefined }>}
+ */
+export function officialPages(file, directorySourceDate = null) {
+  const asOf = /^\d{4}-\d{2}-\d{2}/.test(file.as_of ?? "")
+    ? file.as_of
+    : undefined;
+  return [
+    {
+      path: "/officials/",
+      lastmod: latestDate(directorySourceDate, asOf) ?? undefined,
+    },
+    ...(file.officials ?? []).map(({ slug }) => ({
+      path: `/officials/${encodeURIComponent(slug)}/`,
+      lastmod: asOf,
+    })),
+  ];
 }
 
 /** @param {Array<string | null | undefined>} dates */
@@ -255,6 +282,13 @@ async function main() {
       );
     }
   }
+
+  const officialsFile = JSON.parse(
+    await fs.readFile(OFFICIALS_DATA_PATH, "utf8"),
+  );
+  const officialsSourceDate = gitLastModified("src/routes/officials");
+  for (const page of officialPages(officialsFile, officialsSourceDate))
+    entries.push(urlEntry(`${SITE_URL}${page.path}`, page.lastmod));
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${entries.join(
     "\n",

@@ -7,7 +7,7 @@ test("global navigation and search stay accessible and within the viewport", asy
   await page.waitForLoadState("networkidle");
 
   const search = page.getByRole("combobox", {
-    name: "Search elections and candidates",
+    name: "Search elections, candidates and officials",
   });
   if ((page.viewportSize()?.width ?? 0) < 1024) {
     await page.getByRole("button", { name: "Open search" }).click();

@@ -1,5 +1,6 @@
 <script lang="ts">
   const links = [
+    { href: "/officials/", label: "Officials" },
     { href: "/about/", label: "About" },
     { href: "/about/#methodology", label: "Methodology" },
     { href: "/support/", label: "Support" },

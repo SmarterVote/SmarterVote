@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RaceSummary } from "$lib/types";
+import type { SearchIndex } from "$lib/utils/searchIndex";
 import SiteHeader from "./SiteHeader.svelte";
 
 const {
@@ -8,12 +9,15 @@ const {
   replaceState,
   afterNavigateCallbacks,
   getRaceSummaries,
+  indexOfficials,
   pageControl,
 } = vi.hoisted(() => ({
   goto: vi.fn(),
   replaceState: vi.fn(),
   afterNavigateCallbacks: [] as Array<(nav: { to: { url: URL } }) => void>,
   getRaceSummaries: vi.fn(),
+  // Officials in the prebuilt index; undefined is an older index file.
+  indexOfficials: { value: undefined as unknown },
   // Filled in by the $app/stores factory below so tests can drive the route.
   pageControl: { setUrl: (_: string) => {} },
 }));
@@ -36,7 +40,10 @@ vi.mock("$app/stores", async () => {
 vi.mock("$lib/api", async () => {
   const { buildSearchIndex } = await import("$lib/utils/searchIndex");
   return {
-    getSearchIndex: async () => buildSearchIndex(await getRaceSummaries()),
+    getSearchIndex: async () => ({
+      ...buildSearchIndex(await getRaceSummaries()),
+      officials: indexOfficials.value,
+    }),
   };
 });
 
@@ -100,6 +107,7 @@ beforeEach(() => {
   replaceState.mockReset();
   getRaceSummaries.mockReset();
   getRaceSummaries.mockResolvedValue([race()]);
+  indexOfficials.value = undefined;
 });
 
 afterEach(() => {
@@ -543,7 +551,7 @@ describe("SiteHeader global shortcuts", () => {
     await type(searchBox(container), "zzzz-no-match");
     await waitFor(() =>
       expect(status?.textContent).toContain(
-        "No matching elections or candidates.",
+        "No matching elections, candidates or officials.",
       ),
     );
     expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
@@ -581,7 +589,7 @@ describe("SiteHeader result options", () => {
     await type(searchBox(container), "Missouri");
 
     const seeAll = await waitFor(() =>
-      getByRole("option", { name: /See all 1 result/ }),
+      getByRole("option", { name: /See all 1 election/ }),
     );
     await fireEvent.click(seeAll);
 
@@ -633,5 +641,79 @@ describe("SiteHeader result options", () => {
         container.querySelector("#site-search-option-0")?.textContent,
       ).toContain("Texas U.S. Senate"),
     );
+  });
+});
+
+describe("SiteHeader officials", () => {
+  const officials: SearchIndex["officials"] = [
+    { n: "Jane Doe", o: "S", c: "MO", p: "Democratic" },
+    { i: "sam-poe-mo", n: "Sam Poe", o: "H", c: "MO-05", p: "Republican" },
+  ];
+
+  async function search(query: string) {
+    const { container } = renderHeader({ races: [] });
+    const input = searchBox(container);
+    await type(input, query);
+    await waitFor(() =>
+      expect(container.querySelector("#site-search-results")).not.toBeNull(),
+    );
+    return { container, input };
+  }
+
+  it("lists a person who is both a candidate and an official in both groups", async () => {
+    indexOfficials.value = officials;
+    const { container } = await search("Jane Doe");
+
+    const groups = [
+      ...container.querySelectorAll('#site-search-results [role="group"]'),
+    ].map((group) => ({
+      label: document
+        .getElementById(group.getAttribute("aria-labelledby")!)
+        ?.textContent?.trim(),
+      text: group.textContent,
+    }));
+    expect(groups.map((group) => group.label)).toEqual([
+      "Candidates",
+      "Current officials",
+    ]);
+    expect(groups[1].text).toContain("U.S. Senator, Missouri · Democratic");
+  });
+
+  it("walks every option in order and opens the official's profile", async () => {
+    indexOfficials.value = officials;
+    const { container, input } = await search("Missouri");
+    const options = [...container.querySelectorAll('[role="option"]')];
+    // Race, senator, representative, "See all".
+    expect(options.map((option) => option.id)).toEqual(
+      [0, 1, 2, 3].map((n) => `site-search-option-${n}`),
+    );
+
+    for (let i = 0; i < 3; i += 1)
+      await fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input.getAttribute("aria-activedescendant")).toBe(
+      "site-search-option-2",
+    );
+    expect(options[2].getAttribute("aria-selected")).toBe("true");
+    await fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(goto).toHaveBeenCalledWith("/officials/sam-poe-mo/");
+  });
+
+  it("leads to the officials directory when no election matches", async () => {
+    indexOfficials.value = officials;
+    const { container, input } = await search("Sam Poe");
+    expect(
+      container.querySelector("#site-search-option-1")?.textContent,
+    ).toContain("Browse all officials");
+
+    await fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(goto).toHaveBeenCalledWith("/officials/");
+  });
+
+  it("still searches with an index that predates officials", async () => {
+    const { container } = await search("Missouri");
+    expect(container.textContent).toContain("Missouri U.S. Senate");
+    expect(container.querySelector("#site-search-group-officials")).toBeNull();
   });
 });

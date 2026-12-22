@@ -1,6 +1,6 @@
 /**
- * Header search: a compact index of races and candidates, and relevance
- * ranking over it.
+ * Header search: a compact index of races, candidates and sitting officials,
+ * and relevance ranking over it.
  *
  * The index is built at build time (src/routes/search-index.json/+server.ts,
  * prerendered) so the header no longer downloads the full ~2 MB
@@ -8,11 +8,18 @@
  * as a fallback when the prebuilt file is unavailable (local dev without
  * data, an older deployment).
  */
+import {
+  officeLabel,
+  officialStateName,
+  type OfficeSeat,
+} from "$lib/officials/labels";
+import type { Official } from "$lib/officials/types";
 import type { RaceSummary } from "$lib/types";
 import {
   officeDisplayName,
   raceShortLabel,
 } from "$lib/utils/forecastPresentation";
+import { candidateSlug } from "$lib/utils/format";
 import { raceDisplayTitle } from "$lib/utils/raceTitle";
 import {
   getSearchTokens,
@@ -43,9 +50,27 @@ export interface SearchIndexRace {
   p: Array<[string, string] | [string]>;
 }
 
+/** One sitting official. Same short keys as a race. */
+export interface SearchIndexOfficial {
+  /** Name. */
+  n: string;
+  /** Profile slug, only when it is not the slug of `n` (see officialSlug). */
+  i?: string;
+  /** Office kind: S, G and H as for races, P(resident) or V(ice President). */
+  o: "S" | "G" | "H" | "P" | "V";
+  /** Short code as for races ("GA-05", "WY-AL", "GA"); "" when nationwide. */
+  c: string;
+  /** Party. */
+  p: string;
+  /** Extra normalized name words (from aliases); omitted when there are none. */
+  w?: string;
+}
+
 export interface SearchIndex {
   v: number;
   races: SearchIndexRace[];
+  /** Absent from an index built before official pages existed. */
+  officials?: SearchIndexOfficial[];
 }
 
 function officeKind(office: string | null | undefined): SearchIndexRace["o"] {
@@ -75,8 +100,60 @@ function extraWords(
   return extra.join(" ");
 }
 
-export function buildSearchIndex(races: RaceSummary[]): SearchIndex {
+const OFFICIAL_KINDS: Record<Official["office"], SearchIndexOfficial["o"]> = {
+  president: "P",
+  vice_president: "V",
+  us_senate: "S",
+  us_house: "H",
+  governor: "G",
+};
+const OFFICE_BY_KIND = Object.fromEntries(
+  Object.entries(OFFICIAL_KINDS).map(([office, kind]) => [kind, office]),
+) as Record<SearchIndexOfficial["o"], Official["office"]>;
+
+function officialEntry(official: Official): SearchIndexOfficial {
+  const state = official.state?.toUpperCase() ?? "";
+  const isHouse = official.office === "us_house";
+  const district = official.district
+    ? String(official.district).padStart(2, "0")
+    : "AL";
+  const words = extraWords([official.name], ...official.aliases);
   return {
+    n: official.name,
+    ...(official.slug === candidateSlug(official.name)
+      ? {}
+      : { i: official.slug }),
+    o: OFFICIAL_KINDS[official.office],
+    c: isHouse ? `${state}-${district}` : state,
+    p: official.party,
+    ...(words ? { w: words } : {}),
+  };
+}
+
+export function officialSlug(entry: SearchIndexOfficial): string {
+  return entry.i ?? candidateSlug(entry.n);
+}
+
+function officialSeat({ o, c }: SearchIndexOfficial): OfficeSeat {
+  const [state, district] = c.split("-");
+  return {
+    office: OFFICE_BY_KIND[o],
+    state: state || null,
+    district: district ? Number(district.replace("AL", "0")) : null,
+  };
+}
+
+/** "U.S. Representative, Georgia's 5th District", "U.S. Senator, Ohio". */
+export function officialSearchLabel(entry: SearchIndexOfficial): string {
+  return officeLabel(officialSeat(entry));
+}
+
+export function buildSearchIndex(
+  races: RaceSummary[],
+  officials: Official[] = [],
+): SearchIndex {
+  return {
+    ...(officials.length ? { officials: officials.map(officialEntry) } : {}),
     v: SEARCH_INDEX_VERSION,
     races: races.map((race) => {
       const code = raceShortLabel(race) ?? "";
@@ -192,24 +269,80 @@ export interface PreparedSearchRace {
   }>;
 }
 
-export function prepareSearchIndex(index: SearchIndex): PreparedSearchRace[] {
-  return index.races.map((entry) => {
-    const [stateCode, districtCode] = entry.c.toLowerCase().split("-");
-    const doc = prepareSearchDoc(entry.t, entry.s, entry.w);
-    return {
-      entry,
-      doc,
-      state: stateCode && STATE_NAMES_BY_CODE[stateCode] ? stateCode : null,
-      district:
-        districtCode === "al" ? 0 : districtCode ? Number(districtCode) : null,
-      candidates: entry.p.map(([name, party]) => ({
-        name,
-        party,
-        nameDoc: prepareSearchDoc(name),
-        doc: prepareSearchDoc(name, party, entry.t, entry.s, entry.w),
-      })),
-    };
-  });
+export interface PreparedSearchOfficial {
+  entry: SearchIndexOfficial;
+  state: string | null;
+  district: number | null;
+  nameDoc: SearchDoc;
+  /** Office and place words, without the name or party. */
+  officeDoc: SearchDoc;
+  doc: SearchDoc;
+}
+
+export interface PreparedSearchIndex {
+  races: PreparedSearchRace[];
+  officials: PreparedSearchOfficial[];
+}
+
+/** "GA-05" -> { state: "ga", district: 5 }; "WY-AL" is district 0. */
+function parseSeatCode(code: string): {
+  state: string | null;
+  district: number | null;
+} {
+  const [stateCode, districtCode] = code.toLowerCase().split("-");
+  return {
+    state: stateCode && STATE_NAMES_BY_CODE[stateCode] ? stateCode : null,
+    district:
+      districtCode === "al" ? 0 : districtCode ? Number(districtCode) : null,
+  };
+}
+
+/** Words people use for an office beyond its title. */
+const OFFICIAL_OFFICE_WORDS: Record<SearchIndexOfficial["o"], string> = {
+  P: "president white house",
+  V: "vice president vp",
+  S: "senate congress",
+  G: "",
+  H: "house congress congressman congresswoman",
+};
+
+export function prepareSearchIndex(index: SearchIndex): PreparedSearchIndex {
+  return {
+    races: index.races.map(prepareRace),
+    officials: (index.officials ?? []).map(prepareOfficial),
+  };
+}
+
+function prepareOfficial(entry: SearchIndexOfficial): PreparedSearchOfficial {
+  const seat = parseSeatCode(entry.c);
+  const office = [
+    officialSearchLabel(entry),
+    OFFICIAL_OFFICE_WORDS[entry.o],
+    entry.c,
+    officialStateName(entry.c.split("-")[0]),
+  ];
+  return {
+    entry,
+    ...seat,
+    nameDoc: prepareSearchDoc(entry.n, entry.w),
+    officeDoc: prepareSearchDoc(...office),
+    doc: prepareSearchDoc(entry.n, entry.w, entry.p, ...office),
+  };
+}
+
+function prepareRace(entry: SearchIndexRace): PreparedSearchRace {
+  const doc = prepareSearchDoc(entry.t, entry.s, entry.w);
+  return {
+    entry,
+    doc,
+    ...parseSeatCode(entry.c),
+    candidates: entry.p.map(([name, party]) => ({
+      name,
+      party,
+      nameDoc: prepareSearchDoc(name),
+      doc: prepareSearchDoc(name, party, entry.t, entry.s, entry.w),
+    })),
+  };
 }
 
 /** How well one term matches a doc: 3 exact word, 2 word prefix, 1 substring. */
@@ -229,18 +362,98 @@ export interface SearchResults {
     raceId: string;
     raceTitle: string;
   }>;
+  officials: SearchIndexOfficial[];
   /** Distinct races matched by either list (what the directory would show). */
   totalRaces: number;
 }
 
+/** Points for a person whose name matches every query word somewhere. */
+function nameMatchScore(
+  { terms, district }: ParsedSearchQuery,
+  nameDoc: SearchDoc,
+  doc: SearchDoc,
+): number {
+  // A district code names a seat: "GA-5" is not a search for people whose
+  // name starts with "Ga" and whose district is a 5th.
+  if (district !== null) return 0;
+  // A person is a hit when the query names them; "Texas" alone should not
+  // list every candidate running in Texas.
+  const nameScores = terms.map((term) => termQuality(term, nameDoc));
+  if (!nameScores.some((value) => value >= 2)) return 0;
+  if (!matchesSearchDoc(terms, doc)) return 0;
+  const allName = nameScores.every((value) => value >= 2);
+  const firstNamePrefix = nameDoc.tokens[0]?.startsWith(terms[0]);
+  return (
+    100 +
+    (allName ? 100 : 0) +
+    (firstNamePrefix ? 20 : 0) +
+    nameScores.reduce((sum, value) => sum + value, 0) * 10
+  );
+}
+
+/**
+ * Seat score shared by races and officials for a query that is only a place:
+ * the exact seat for a district code, otherwise the state's statewide offices
+ * and then its House seats in order. Null when the query is not just a place.
+ */
+function placeScore(
+  parsed: ParsedSearchQuery,
+  seat: { state: string | null; district: number | null },
+  statewide: boolean,
+): number | null {
+  if (!parsed.state || (parsed.district === null && parsed.rest.length > 0))
+    return null;
+  if (seat.state !== parsed.state) return 0;
+  // A district code ("TX-10", "nebraska 2"): exactly that seat.
+  if (parsed.district !== null)
+    return seat.district === parsed.district ? 1000 : 0;
+  // A state on its own: statewide offices first, then House seats in order.
+  return statewide ? 600 : 300 - (seat.district ?? 0) * 0.01;
+}
+
+function textScore(
+  parsed: ParsedSearchQuery,
+  doc: SearchDoc,
+  state: string | null,
+): number {
+  if (!matchesSearchDoc(parsed.terms, doc)) return 0;
+  return (
+    100 +
+    (parsed.state !== null && state === parsed.state ? 200 : 0) +
+    parsed.terms.reduce((sum, term) => sum + termQuality(term, doc), 0)
+  );
+}
+
+function searchOfficials(
+  officials: PreparedSearchOfficial[],
+  parsed: ParsedSearchQuery,
+  limit: number,
+): SearchIndexOfficial[] {
+  const hits: Array<{ entry: SearchIndexOfficial; score: number }> = [];
+  for (const official of officials) {
+    const { entry, nameDoc, officeDoc, doc } = official;
+    const statewide = entry.o === "S" || entry.o === "G";
+    const place = placeScore(parsed, official, statewide);
+    const score = Math.max(
+      place ?? textScore(parsed, officeDoc, official.state),
+      nameMatchScore(parsed, nameDoc, doc),
+    );
+    if (score > 0) hits.push({ entry, score });
+  }
+  // Stable sort keeps file order among equal scores.
+  hits.sort((a, b) => b.score - a.score);
+  return hits.slice(0, limit).map((hit) => hit.entry);
+}
+
 export function searchIndex(
-  prepared: PreparedSearchRace[],
+  prepared: PreparedSearchIndex,
   query: string,
   limit = 5,
 ): SearchResults {
   const parsed = parseSearchQuery(query);
   const { terms } = parsed;
-  if (terms.length === 0) return { races: [], candidates: [], totalRaces: 0 };
+  if (terms.length === 0)
+    return { races: [], candidates: [], officials: [], totalRaces: 0 };
 
   const raceHits: Array<{ entry: SearchIndexRace; score: number }> = [];
   const candidateHits: Array<{
@@ -249,41 +462,19 @@ export function searchIndex(
   }> = [];
   const matchedRaceIds = new Set<string>();
 
-  for (const race of prepared) {
-    const inState = parsed.state !== null && race.state === parsed.state;
-    let score = 0;
-    if (parsed.state && parsed.district !== null) {
-      // A district code ("TX-10", "nebraska 2"): exactly that seat.
-      if (inState && race.district === parsed.district) score = 1000;
-    } else if (parsed.state && parsed.rest.length === 0) {
-      // A state on its own: statewide races first, then House seats in order.
-      if (inState) {
-        score =
-          race.entry.o === "S" || race.entry.o === "G"
-            ? 600
-            : 300 - (race.district ?? 0) * 0.01;
-      }
-    } else if (matchesSearchDoc(terms, race.doc)) {
-      score =
-        100 +
-        (inState ? 200 : 0) +
-        terms.reduce((sum, term) => sum + termQuality(term, race.doc), 0);
-    }
+  for (const race of prepared.races) {
+    const statewide = race.entry.o === "S" || race.entry.o === "G";
+    const score =
+      placeScore(parsed, race, statewide) ??
+      textScore(parsed, race.doc, race.state);
     if (score > 0) {
       raceHits.push({ entry: race.entry, score });
       matchedRaceIds.add(race.entry.i);
     }
 
     for (const candidate of race.candidates) {
-      // A candidate is a hit when the query names them; "Texas" alone should
-      // not list every candidate running in Texas.
-      const nameScores = terms.map((term) =>
-        termQuality(term, candidate.nameDoc),
-      );
-      if (!nameScores.some((value) => value >= 2)) continue;
-      if (!matchesSearchDoc(terms, candidate.doc)) continue;
-      const allName = nameScores.every((value) => value >= 2);
-      const firstNamePrefix = candidate.nameDoc.tokens[0]?.startsWith(terms[0]);
+      const score = nameMatchScore(parsed, candidate.nameDoc, candidate.doc);
+      if (score === 0) continue;
       candidateHits.push({
         result: {
           name: candidate.name,
@@ -291,11 +482,7 @@ export function searchIndex(
           raceId: race.entry.i,
           raceTitle: race.entry.t,
         },
-        score:
-          100 +
-          (allName ? 100 : 0) +
-          (firstNamePrefix ? 20 : 0) +
-          nameScores.reduce((sum, value) => sum + value, 0) * 10,
+        score,
       });
       matchedRaceIds.add(race.entry.i);
     }
@@ -307,6 +494,7 @@ export function searchIndex(
   return {
     races: raceHits.slice(0, limit).map((hit) => hit.entry),
     candidates: candidateHits.slice(0, limit).map((hit) => hit.result),
+    officials: searchOfficials(prepared.officials, parsed, limit),
     totalRaces: matchedRaceIds.size,
   };
 }

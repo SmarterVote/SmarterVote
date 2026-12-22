@@ -36,7 +36,10 @@
     raceDisplayTitle,
   } from "$lib/utils/raceTitle";
 
-  export let data: { prerenderedRace?: Race | null };
+  export let data: {
+    prerenderedRace?: Race | null;
+    currentOffice?: { label: string; href: string } | null;
+  };
 
   let race: Race | null = data.prerenderedRace ?? null;
   let loading = !race;
@@ -484,6 +487,14 @@
               <p class="mt-2 text-sm text-content-subtle">
                 {raceDisplayTitle(race)}
               </p>
+              {#if data.currentOffice}
+                <p class="mt-1 text-sm text-content-subtle">
+                  Current office: {data.currentOffice.label}.
+                  <a href={data.currentOffice.href} class="inline-link">
+                    View official profile
+                  </a>
+                </p>
+              {/if}
             </div>
           </div>
 
