@@ -64,8 +64,8 @@ cd services/races-api && PYTHONPATH=../.. python -m pytest . -v
 cd services/races-api && PYTHONPATH=../.. python -m pytest ../../tests/test_races_api_admin.py -v
 
 # Python formatting check
-python -m black --check shared smartervote_mcp services/races-api tests pipeline_client scripts
-python -m isort --check-only shared smartervote_mcp services/races-api tests pipeline_client scripts
+python -m black --check shared smartervote_mcp services/races-api tests pipeline_client officials_discovery scripts
+python -m isort --check-only shared smartervote_mcp services/races-api tests pipeline_client officials_discovery scripts
 
 # Frontend (always npm ci first; CI creates minimal static JSON fixtures before build)
 cd web && npm ci && npm run check && npm run lint && npm run build && npm run test:e2e && npm run test:unit -- --run

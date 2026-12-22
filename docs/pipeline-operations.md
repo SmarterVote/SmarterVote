@@ -733,6 +733,52 @@ After deployment:
 - metrics endpoints return current runs and costs
 - one bounded run succeeds through the intended runner
 
+## State and Local Officials (discovery)
+
+`officials_discovery/` lists the people in state, county, city and school offices.
+It reads public pages over plain HTTP: no LLM, no paid search, no keys, no cost.
+Federal officials and governors stay in `scripts/generate_officials.py`.
+
+```bash
+python -m officials_discovery ar            # read every source, write web/src/lib/officials/states/ar.json
+python -m officials_discovery ar --check    # validate the committed file, offline
+python -m officials_discovery ar --report   # seats expected, found and vacant per office
+```
+
+Needs `npm ci` in `web/` (the file is formatted with prettier). A run takes about
+30 minutes because one site asks for 20 seconds between requests. While
+developing, pass `--cache DIR` with a directory outside the repository.
+
+Before committing, read what the run prints:
+
+- **Disagreements**: the first source listed in the state module wins. When it is
+  the outdated one, add an entry with its source to `states/ar/resolutions.py`.
+- **Problems** make the command exit 1. A source that cannot be read keeps its
+  people from the committed file, with a note in their coverage rows. A page
+  read by hand that no longer names someone drops that person.
+- **Not written**: an office lost more than 10% of its people. Check why, then
+  pass `--allow-drop`.
+
+Refresh Arkansas soon after each January 1 and after the legislature convenes.
+Most county terms end on that day, and the file lists only people in office on
+its `as_of` date. At that point:
+
+1. Move `TERM_END` in `states/ar/__init__.py` and `SESSION` in
+   `states/ar/legislature.py` to the new term.
+2. Add the latest certified election to `ELECTIONS` in `states/ar/elections.py`.
+3. Read the pages in `states/ar/washington.py` again. Several of those sites
+   refuse programs, so nothing else will notice a change there.
+
+Contacts pass through `privacy.py`: only office mailboxes, telephones and public
+buildings are kept. Do not bypass it, and do not add a source whose robots.txt or
+terms forbid automated reading.
+
+To add a state, create `officials_discovery/states/<code>/` with a `STATE` that
+declares its offices, its sources in order of authority, and its known gaps. Each
+source is one module whose `load(context)` returns a `Roster`. `adapters/` has
+ones that work for any state (Open States, Tally election results, hand-read
+pages). The framework itself should not need a change.
+
 ## Failure Recovery
 
 ### Pending local item

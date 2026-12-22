@@ -141,7 +141,8 @@ def test_batch_stops_when_the_shared_money_is_gone_but_not_when_one_person_is_do
 
 
 @pytest.mark.parametrize(
-    "args", [("--run-label", "../x"), ("--model", "review_grok=openai/gpt-6.2-sol"), ("--model", "small"), ("--city", "Nowhere")]
+    "args",
+    [("--run-label", "../x"), ("--model", "review_grok=openai/gpt-6.2-sol"), ("--model", "small"), ("--city", "Nowhere")],
 )
 def test_bad_arguments(cli, args):
     assert cli("research", "--slug", "terry-star", *args)[0] == 2

@@ -29,24 +29,36 @@ from __future__ import annotations
 import argparse
 import asyncio
 import html
-import json
 import re
-import subprocess
 import sys
-import unicodedata
 import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import quote, unquote
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
+from officials_discovery.model import SourceProblem  # noqa: E402
+from officials_discovery.output import prettier_json  # noqa: E402
+from officials_discovery.text import (  # noqa: E402
+    SUFFIXES,
+    candidate_slug,
+    clean_url,
+    dash_phone,
+    has_surname,
+    long_date,
+    party_label,
+    same_surname,
+    source,
+    table_rows,
+    text_of,
+    words,
+)
 from shared.officials import NON_VOTING_CODES, STATE_CODES, OfficialsFile, completeness_errors  # noqa: E402
-from shared.party_labels import normalize_party  # noqa: E402
 
 WEB = REPO_ROOT / "web"
 TARGET = WEB / "src" / "lib" / "officials" / "officials.json"
@@ -175,10 +187,6 @@ STATE_NAMES = dict(
 )
 
 
-class SourceProblem(Exception):
-    """The sources cannot be trusted or reconciled; nothing may be written."""
-
-
 @dataclass
 class Report:
     """What the run settled by rule. Printed, so a reviewer sees every one."""
@@ -198,41 +206,6 @@ class Report:
 # Small helpers
 # --------------------------------------------------------------------------
 
-_LETTER_FOLDS = str.maketrans(
-    {
-        "ø": "o",
-        "Ø": "O",
-        "đ": "d",
-        "Đ": "D",
-        "ð": "d",
-        "Ð": "D",
-        "æ": "ae",
-        "Æ": "AE",
-        "œ": "oe",
-        "Œ": "OE",
-        "ł": "l",
-        "Ł": "L",
-        "ß": "ss",
-        "þ": "th",
-        "Þ": "TH",
-        "ı": "i",
-    }
-)
-_SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
-
-
-def fold(text: str) -> str:
-    decomposed = unicodedata.normalize("NFD", text.translate(_LETTER_FOLDS))
-    return "".join(ch for ch in decomposed if not unicodedata.category(ch).startswith("M"))
-
-
-def candidate_slug(name: str) -> str:
-    """Python twin of candidateSlug in web/src/lib/utils/format.ts."""
-    slug = re.sub(r"[^a-z0-9]+", "-", fold(name).lower()).strip("-")
-    if not slug:
-        raise SourceProblem(f"no slug for {name!r}")
-    return slug
-
 
 def assign_slugs(people: Sequence[Dict[str, Any]]) -> None:
     """Set each slug; everyone in a collision gets "-<state>"."""
@@ -249,68 +222,8 @@ def assign_slugs(people: Sequence[Dict[str, Any]]) -> None:
         raise SourceProblem(f"slugs still collide after adding the state: {repeated}")
 
 
-def words(name: str) -> List[str]:
-    parts = re.split(r"[^a-z0-9]+", fold(name).lower())
-    return [part for part in parts if part and part not in _SUFFIXES]
-
-
-def same_surname(left: str, right: str) -> bool:
-    return bool(words(left)) and bool(words(right)) and words(left)[-1] == words(right)[-1]
-
-
-def has_surname(name: str, surname: str) -> bool:
-    """True when every word of the surname is in the name ("Hernández" in "Pablo Hernández Rivera")."""
-    return bool(words(surname)) and set(words(surname)) <= set(words(name))
-
-
-def text_of(fragment: str) -> str:
-    """Visible text of an HTML fragment, without footnotes."""
-    fragment = re.sub(r"<(script|style|sup)\b.*?</\1>", "", fragment, flags=re.S)
-    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", fragment))).strip()
-
-
-def table_rows(page: str) -> Iterable[List[str]]:
-    """Every table row in a page, as raw HTML cells."""
-    page = re.sub(r"\sdata-mw='[^']*'", "", page)
-    for row in re.findall(r"<tr\b.*?</tr>", page, flags=re.S):
-        yield re.findall(r"<t[hd]\b.*?</t[hd]>", row, flags=re.S)
-
-
-def long_date(text: str) -> Optional[str]:
-    match = re.match(r"([A-Z][a-z]+) (\d{1,2}), (\d{4})", text)
-    if not match:
-        return None
-    return datetime.strptime(" ".join(match.groups()), "%B %d %Y").date().isoformat()
-
-
 def days_between(first: str, second: str) -> int:
     return (date.fromisoformat(second) - date.fromisoformat(first)).days
-
-
-def dash_phone(phone: Optional[str]) -> Optional[str]:
-    digits = re.sub(r"\D", "", phone or "")
-    return f"{digits[:3]}-{digits[3:6]}-{digits[6:]}" if len(digits) == 10 else None
-
-
-def clean_url(url: Optional[str]) -> Optional[str]:
-    if not url:
-        return None
-    url = re.sub(r"^h+ttp", "http", url.strip())  # the dataset has an "hhttps://"
-    return url if urlsplit(url).scheme in ("http", "https") and urlsplit(url).hostname else None
-
-
-def party_label(raw: str) -> str:
-    """The site's label. State affiliates of the Democratic Party are shown as
-    Democratic, as Congress and the NGA list them, so one delegation is one party."""
-    label = normalize_party(raw)
-    squeezed = re.sub(r"[^a-z]", "", label.lower())
-    if squeezed.startswith("democratic") or squeezed in ("dfl", "democrat"):
-        return "Democratic"
-    return "Republican" if squeezed == "republican" else label
-
-
-def source(title: str, url: str) -> Dict[str, str]:
-    return {"title": title, "url": url}
 
 
 # --------------------------------------------------------------------------
@@ -425,8 +338,8 @@ def parse_wiki_governors(page: str) -> Dict[str, Listed]:
         sort = re.search(r'data-sort-value="([^",]+), ([^"]+)"', raw[2])
         end = re.match(r"\d{4}", cells[start + 1]) if start is not None and start + 1 < len(cells) else None
         # The sort key says how many trailing words are the surname, but may drop accents.
-        bare = [w for w in cells[2].split() if w.rstrip(".").lower() not in _SUFFIXES]
-        count = len(sort[1].split()) - (sort[1].split()[-1].rstrip(".").lower() in _SUFFIXES) if sort else 1
+        bare = [w for w in cells[2].split() if w.rstrip(".").lower() not in SUFFIXES]
+        count = len(sort[1].split()) - (sort[1].split()[-1].rstrip(".").lower() in SUFFIXES) if sort else 1
         count = SURNAME_WORDS.get(state, count)
         if start is None or not link or not end or not (sort or len(bare) == 2):
             raise SourceProblem(f"Wikipedia governors: cannot read the row for {state}: {cells}")
@@ -1019,21 +932,7 @@ async def collect(today: str, report: Report) -> OfficialsFile:
 
 
 def render(data: OfficialsFile) -> str:
-    """Serialize as Prettier would, so the frontend's format check stays green."""
-    prettier = WEB / "node_modules" / "prettier" / "bin" / "prettier.cjs"
-    if not prettier.exists():
-        raise SourceProblem("Prettier is not installed: run `npm ci` in web/ first")
-    raw = json.dumps(data.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n"
-    result = subprocess.run(
-        ["node", str(prettier), "--stdin-filepath", str(TARGET)],
-        input=raw.encode("utf-8"),
-        capture_output=True,
-        cwd=WEB,
-        check=False,
-    )
-    if result.returncode:
-        raise SourceProblem(f"Prettier failed: {result.stderr.decode('utf-8', 'replace')}")
-    return result.stdout.decode("utf-8")
+    return prettier_json(data.model_dump(mode="json"), TARGET)
 
 
 def check_file(path: Path = TARGET) -> OfficialsFile:
