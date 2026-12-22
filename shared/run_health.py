@@ -1,27 +1,11 @@
-"""Structured failure taxonomy and health-verdict computation for pipeline runs.
+"""Did a pipeline run produce trustworthy data, not just finish?
 
-A pipeline run's Firestore ``status`` (``pending``/``running``/``completed``/...)
-and a race's ``pipeline_state.complete`` flag both answer "did the run finish
-without raising" — neither answers "did the run actually produce trustworthy
-data". A run can finish with ``status == "completed"`` and
-``pipeline_state.complete == True`` while:
+A run can be "completed" while its review failed, a step filled in nothing, a
+provider refused its key, or a stance is literally "DRAFT". This module names
+those failures and folds them into one :class:`RunHealthVerdict`.
 
-  * review/validation actually failed (``validation_grade.passed`` is False),
-  * a step (e.g. ``finance``) silently populated nothing for every candidate,
-  * an LLM provider call 403'd on an exhausted/invalid API key,
-  * a candidate's stance is literal placeholder junk like ``"DRAFT"``.
-
-This module defines a small, dependency-free taxonomy of failure reasons plus
-pure helper functions that classify exceptions and detect the silent-failure
-patterns above, and aggregates them into a single :class:`RunHealthVerdict` —
-the "did this actually succeed" field referenced throughout the pipeline.
-
-Deliberately has no dependency on ``pipeline_client`` so it can be imported
-from ``shared/``, ``services/races-api/``, and ``pipeline_client/`` alike
-without introducing a layering cycle. Exception classification is duck-typed
-(``getattr(exc, "code", None)`` / ``getattr(exc, "retryable", None)`` /
-``exc.__class__.__name__``) rather than importing pipeline_client's error
-types directly.
+It does not import ``pipeline_client``, because ``services/races-api`` uses it
+too; exceptions are recognised by their attributes and class name instead.
 """
 
 from __future__ import annotations

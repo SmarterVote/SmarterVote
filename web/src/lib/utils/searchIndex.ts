@@ -8,6 +8,7 @@
  * as a fallback when the prebuilt file is unavailable (local dev without
  * data, an older deployment).
  */
+import { classifyOffice } from "./office";
 import {
   officeLabel,
   officialStateName,
@@ -76,12 +77,11 @@ export interface SearchIndex {
   local?: 1;
 }
 
-function officeKind(office: string | null | undefined): SearchIndexRace["o"] {
-  const o = (office ?? "").toLowerCase();
-  if (o.includes("senate") || o.includes("senator")) return "S";
-  if (o.includes("governor") || o.includes("gubernatorial")) return "G";
-  if (o.includes("house") || o.includes("representative")) return "H";
-  return "O";
+function officeCode(office: string | null | undefined): SearchIndexRace["o"] {
+  const kind = classifyOffice(office);
+  if (kind === "senate") return "S";
+  if (kind === "governor") return "G";
+  return kind === "house" ? "H" : "O";
 }
 
 /** Words of `values` not already among the words of `known`, de-duplicated. */
@@ -171,7 +171,7 @@ export function buildSearchIndex(
         t: title,
         s: subtitle,
         c: code,
-        o: officeKind(race.office),
+        o: officeCode(race.office),
         // The code is indexed as words too ("tx 10"), so "TX-10" matches.
         w: extraWords(
           [title, subtitle],

@@ -47,7 +47,7 @@ PYTHONPATH=. python -m mypy shared/pipeline_options.py shared/race_titles.py sha
 ## Step 5 — Frontend (TypeScript check, lint, build, browser and unit tests)
 
 ```bash
-(cd web && npm ci && npm run check && npm run lint && npm run build && npm run test:e2e && npm run test:coverage -- --run)
+(cd web && npm ci && npm run check && npm run lint && npm run build:crawl && npm run test:e2e && npm run test:coverage -- --run)
 (cd design-system && npm ci && npm run typecheck && npm run build)
 ```
 
