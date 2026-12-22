@@ -68,29 +68,28 @@
   $: research = data.research;
   $: found = research.status === "found" ? research.research : null;
 
-  // The header already gives the start and end; repeat a date only when the
-  // current term says something more, or when the record is out of date.
+  // The status line gives the term; dates are listed only when the record is
+  // out of date and has no status line.
   $: old = ended || undatedStale;
+  $: hasTermDates = !!(
+    official.in_office_since ||
+    official.term_start ||
+    official.term_end
+  );
   $: facts = [
     {
       label: "Held this office from",
       value: old ? formatOfficialDate(official.in_office_since) : null,
     },
     {
-      label: old ? "Last term we have on file" : "Current term",
-      value:
-        official.term_start && official.term_end
-          ? old || official.term_start !== official.in_office_since
-            ? `${formatOfficialDate(official.term_start)} – ${formatOfficialDate(official.term_end)}`
-            : null
+      label: "Last term we have on file",
+      value: !old
+        ? null
+        : official.term_start && official.term_end
+          ? `${formatOfficialDate(official.term_start)} – ${formatOfficialDate(official.term_end)}`
           : official.term_end
-            ? old
-              ? `Ended ${formatOfficialDate(official.term_end)}`
-              : null
-            : official.term_start &&
-                official.term_start !== official.in_office_since
-              ? `Began ${formatOfficialDate(official.term_start)}`
-              : null,
+            ? `Ended ${formatOfficialDate(official.term_end)}`
+            : null,
     },
     { label: "Took office", value: official.entry_note },
     {
@@ -166,11 +165,16 @@
         {/if}
       </div>
       <div class="profile-more">
-        <p class="text-base text-content">{status}</p>
+        {#if hasTermDates && !old}
+          <p class="text-base text-content">{status}</p>
+        {/if}
         {#if official.description}
-          <p class="mt-1 text-sm leading-6 text-content-muted">
+          <p class="text-sm leading-6 text-content-muted">
             {official.description}
           </p>
+        {/if}
+        {#if !hasTermDates && !old}
+          <p class="text-sm leading-6 text-content-muted">{status}</p>
         {/if}
         {#if hasContact}
           <ul class="contact" aria-label="Contact {official.name}">

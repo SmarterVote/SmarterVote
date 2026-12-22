@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
    * People in one group. `feature` gives a few top offices a large photo;
-   * `grid` is a compact card grid; `table` is one line each, for bodies whose
-   * members have no photos: seat, name and phone.
+   * `grid` is a compact card grid, and `plain` the same without photos;
+   * `table` is one line each: name, seat and phone.
    */
   import CandidateAvatar from "$lib/components/CandidateAvatar.svelte";
   import PartyTag from "./PartyTag.svelte";
@@ -18,9 +18,9 @@
   export let people: readonly PersonRow[];
   /** YYYY-MM-DD used to decide whether a listed term is over. */
   export let today: string;
-  export let layout: "feature" | "grid" | "table" = "grid";
+  export let layout: "feature" | "grid" | "plain" | "table" = "grid";
 
-  const AVATAR = { feature: 88, grid: 44, table: 0 };
+  const AVATAR = { feature: 88, grid: 44, plain: 0, table: 0 };
   $: size = AVATAR[layout];
 </script>
 
@@ -88,6 +88,10 @@
     @apply grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4;
   }
 
+  .people--plain {
+    @apply grid gap-2 sm:grid-cols-2 xl:grid-cols-3;
+  }
+
   .people--table {
     @apply overflow-hidden rounded-xl border border-stroke bg-surface;
   }
@@ -100,7 +104,8 @@
     @apply gap-4 rounded-xl border border-stroke bg-surface p-4 shadow-xs hover:border-primary-300;
   }
 
-  .people--grid .person {
+  .people--grid .person,
+  .people--plain .person {
     @apply min-h-16 rounded-xl border border-stroke bg-surface px-3 py-2 hover:border-primary-300;
   }
 

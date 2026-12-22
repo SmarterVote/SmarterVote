@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { indexStateFile } from "./data.server";
 import {
+  countyPlaces,
   coverageNotes,
   hasOwnPage,
   houseSeatFor,
@@ -11,9 +12,9 @@ import {
   placePage,
   statePage,
 } from "./pages";
-import type { OfficialsCoverage } from "./state-types";
+import type { OfficialsCoverage, StateOfficial } from "./state-types";
 import { makeOfficial, OFFICIALS_FIXTURE } from "./__fixtures__/officials";
-import { STATE_FIXTURE } from "./__fixtures__/state";
+import { makeLocal, STATE_FIXTURE } from "./__fixtures__/state";
 
 const TODAY = "2026-12-22";
 const state = indexStateFile(STATE_FIXTURE);
@@ -64,8 +65,9 @@ describe("statePage", () => {
       OFFICIALS_FIXTURE,
       state,
       TODAY,
-    ).sections.find((section) => section.id === "state-senate")!;
-    expect(senate.people.map((person) => person.role)).toEqual([
+    ).sections.flatMap(({ groups }) => groups ?? [])[0];
+    expect(senate.heading).toBe("State Senate");
+    expect(senate.areas[0].people.map((person) => person.role)).toEqual([
       "District 2",
       "District 10",
     ]);
@@ -73,6 +75,94 @@ describe("statePage", () => {
       "1 seat is vacant.",
       "We have found 2 of 35 seats.",
     ]);
+  });
+});
+
+describe("courts on the state page", () => {
+  const judge = (n: number, circuit: string, title = "Circuit Judge") =>
+    makeLocal({
+      slug: `judge-${n}-ar`,
+      name: `Judge ${n}`,
+      level: "state",
+      branch: "judicial",
+      office: "trial_court",
+      title,
+      seat: `Division ${n}`,
+      jurisdiction_id: `ar/judicial-circuit-${circuit}`,
+    });
+  const circuit = (n: string, counties: string[]) => ({
+    ...place("judicial-circuit-19-west"),
+    id: `ar/judicial-circuit-${n}`,
+    slug: `judicial-circuit-${n}`,
+    name: `Circuit ${n}`,
+    county_ids: counties,
+  });
+  const courts = (officials: StateOfficial[]) =>
+    statePage(
+      "ar",
+      OFFICIALS_FIXTURE,
+      indexStateFile({
+        ...STATE_FIXTURE,
+        jurisdictions: [
+          ...STATE_FIXTURE.jurisdictions,
+          { ...place("elm-county"), id: "ar/oak-county", name: "Oak County" },
+          circuit("2", ["ar/elm-county", "ar/oak-county"]),
+          circuit("10", ["ar/elm-county"]),
+        ],
+        officials,
+      }),
+      TODAY,
+    )
+      .sections.find(({ id }) => id === "courts")!
+      .groups!.find(({ id }) => id === "trial-courts")!;
+
+  it("puts judges under their circuit and its counties", () => {
+    const group = courts([judge(1, "10"), judge(2, "2"), judge(1, "2")]);
+    expect(group).toMatchObject({ heading: "Circuit Judges", count: 3 });
+    expect(
+      group.areas.map((area) => [
+        area.name,
+        area.detail,
+        area.people.map((person) => person.role),
+      ]),
+    ).toEqual([
+      ["Circuit 2", "Elm and Oak counties", ["Division 1", "Division 2"]],
+      ["Circuit 10", "Elm County", ["Division 1"]],
+    ]);
+  });
+
+  it("uses one list when each circuit has one person", () => {
+    const [area, ...rest] = courts([judge(1, "10"), judge(2, "2")]).areas;
+    expect(rest).toEqual([]);
+    expect(area.people.map((person) => person.role)).toEqual([
+      "Circuit 2 (Elm and Oak counties), Division 2",
+      "Circuit 10 (Elm County), Division 1",
+    ]);
+  });
+
+  it("lists whoever leads the court first", () => {
+    const [area] = courts([
+      judge(1, "2", "Associate Judge"),
+      judge(2, "2", "Vice President Judge"),
+      judge(3, "2", "Chief Judge"),
+    ]).areas;
+    expect(area.people.map((person) => person.name)).toEqual([
+      "Judge 3",
+      "Judge 2",
+      "Judge 1",
+    ]);
+  });
+});
+
+describe("countyPlaces", () => {
+  it("holds the county and the places in it", () => {
+    const places = countyPlaces(place("elm-county"), state);
+    expect(places.map(({ slug }) => slug)).toEqual([
+      "elm-county",
+      "elm-springs",
+      "elm-springs-school-district",
+    ]);
+    expect(places[1].sections[0].people[0].name).toBe("Pat Placeholder");
   });
 });
 
@@ -149,7 +239,8 @@ describe("placePage", () => {
     );
     expect(people[0]).toBe("cody-county-elm-county-ar");
     expect(people).not.toContain("pat-placeholder-elm-springs-ar");
-    expect(page.covering.map((person) => person.name)).toEqual(["Jo Judge"]);
+    expect(page.covering.map((group) => group.id)).toEqual(["trial-courts"]);
+    expect(page.covering[0].areas[0].people[0].name).toBe("Jo Judge");
     expect(page.cities.map((link) => link.href)).toEqual([
       "/officials/state/ar/elm-springs/",
     ]);

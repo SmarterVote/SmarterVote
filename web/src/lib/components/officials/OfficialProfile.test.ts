@@ -54,8 +54,10 @@ describe("OfficialProfile", () => {
     expect(
       screen.getByRole("heading", { level: 1, name: "Dana Example" }),
     ).toBeTruthy();
-    expect(screen.getByText("Current term")).toBeTruthy();
-    expect(screen.getByText("January 3, 2025 – January 3, 2027")).toBeTruthy();
+    // The term is given once.
+    expect(document.querySelector("header")?.textContent).toMatch(
+      /^(?!.*January 3, 2027.*January 3, 2027).*Term ends January 3, 2027\./s,
+    );
     expect(
       screen
         .getByRole("link", { name: "Call 202-225-0000" })
@@ -70,7 +72,6 @@ describe("OfficialProfile", () => {
     expect(
       screen.getByTestId("term-ended").textContent?.replace(/\s+/g, " "),
     ).toContain("Term ended January 3, 2027; this page may be out of date.");
-    expect(screen.queryByText("Current term")).toBeNull();
     expect(screen.queryByText("In office since")).toBeNull();
     expect(screen.queryByText(/– present/)).toBeNull();
   });
@@ -93,7 +94,6 @@ describe("OfficialProfile", () => {
     await waitFor(() =>
       expect(screen.getByTestId("term-undated")).toBeTruthy(),
     );
-    expect(screen.queryByText("Current term")).toBeNull();
     expect(screen.queryByText(/– present/)).toBeNull();
   });
 

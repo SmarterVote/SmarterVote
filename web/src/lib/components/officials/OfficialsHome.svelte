@@ -5,8 +5,10 @@
   import AddressForm from "$lib/components/AddressForm.svelte";
   import USMap from "$lib/components/USMap.svelte";
   import AsOfNotice from "./AsOfNotice.svelte";
+  import Disclosure from "./Disclosure.svelte";
   import OfficialsSearch from "./OfficialsSearch.svelte";
   import PeopleList from "./PeopleList.svelte";
+  import { areasQuery, type LocalAreas } from "$lib/officials/areas";
   import type { OfficialsHomeData, PersonRow } from "$lib/officials/pages";
   import { listText } from "$lib/officials/pages";
   import { allStateNames } from "$lib/officials/labels";
@@ -46,16 +48,25 @@
   }
 
   /** The state page picks the visitor's own officials out by district. */
-  function yourOfficialsPath(state: string, district: string): string | null {
+  function yourOfficialsPath(
+    state: string,
+    district: string,
+    areas?: LocalAreas,
+  ): string | null {
     const code = codeOf(state);
     const normalized = normalizeDistrictCode(district);
-    return code && normalized
-      ? `${statePath(code)}?district=${normalized}`
-      : null;
+    if (!code || !normalized) return null;
+    // Smaller areas are of no use where we have no local officials.
+    const local = data.states.some((s) => s.code === code && s.local);
+    return `${statePath(code)}?${areasQuery(normalized, local ? areas : null)}`;
   }
 
-  function showOfficials({ state, congressionalDistrict }: ElectionGeography) {
-    const href = yourOfficialsPath(state, congressionalDistrict);
+  function showOfficials({
+    state,
+    congressionalDistrict,
+    areas,
+  }: ElectionGeography) {
+    const href = yourOfficialsPath(state, congressionalDistrict, areas);
     if (href) {
       announcement = `Opening your ${state} officials.`;
       window.location.assign(href);
@@ -196,8 +207,8 @@
         Find your officials
       </h2>
       <p class="mt-2 text-sm leading-6 text-content-muted">
-        Enter your home address to see who represents you in Washington and in
-        your state.
+        Enter your home address to see who represents you, from Congress down to
+        your city council where we have it.
       </p>
       <noscript>
         <p class="alert-info mt-4">
@@ -244,8 +255,9 @@
       {/if}
       <p class="mt-4 text-xs leading-5 text-content-subtle">
         Optional suggestions come directly from Google. Your address goes to the
-        U.S. Census Geocoder through our server, which does not save it. Only
-        your state and district appear in the page link.
+        U.S. Census Geocoder through our server, which does not save it. The
+        link to your results names your districts, county, city and schools,
+        never your address.
       </p>
     </div>
 
@@ -316,24 +328,16 @@
     </div>
     <div class="mt-4 space-y-3">
       {#each rosters as roster (roster.id)}
-        <details id={roster.id} class="anchor card" open={roster.open}>
-          <summary class="roster-summary">
-            <span class="min-w-0 flex-1">
-              <h3 class="inline text-base font-semibold text-content">
-                {roster.heading}
-              </h3>
-              <span class="block text-sm text-content-muted">
-                {partyCounts(roster.people)}{roster.vacant > 0
-                  ? ` · ${roster.vacant} vacant`
-                  : ""}
-              </span>
-            </span>
-            <span class="roster-toggle" aria-hidden="true"></span>
-          </summary>
-          <div class="border-t border-stroke p-3 sm:p-4">
-            <PeopleList people={roster.people} {today} />
-          </div>
-        </details>
+        <Disclosure
+          id={roster.id}
+          heading={roster.heading}
+          detail="{partyCounts(roster.people)}{roster.vacant > 0
+            ? ` · ${roster.vacant} vacant`
+            : ''}"
+          open={roster.open}
+        >
+          <PeopleList people={roster.people} {today} />
+        </Disclosure>
       {/each}
       <p id="house" class="anchor card px-4 py-4 text-sm text-content-muted">
         <span class="block text-base font-semibold text-content">
@@ -376,21 +380,5 @@
 
   .local-mark {
     @apply shrink-0 rounded-full bg-teal-100 px-2 py-0.5 text-xs font-semibold text-teal-900 dark:bg-teal-900 dark:text-teal-100;
-  }
-
-  .roster-summary {
-    @apply flex min-h-16 cursor-pointer list-none items-center gap-3 rounded-xl px-4 py-3 hover:bg-surface-alt;
-  }
-
-  .roster-summary::-webkit-details-marker {
-    display: none;
-  }
-
-  .roster-toggle {
-    @apply h-2.5 w-2.5 shrink-0 rotate-45 border-b-2 border-r-2 border-content-subtle transition-transform duration-200;
-  }
-
-  details[open] .roster-toggle {
-    @apply -rotate-135;
   }
 </style>

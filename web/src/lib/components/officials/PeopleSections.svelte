@@ -1,27 +1,17 @@
 <script lang="ts">
-  /**
-   * Sections of officials with their gaps spelled out. A long section starts
-   * closed, so a page with a whole legislature is still easy to cross.
-   */
+  /** Sections of officials with their gaps spelled out. */
+  import PeopleGroups from "./PeopleGroups.svelte";
   import PeopleList from "./PeopleList.svelte";
-  import type { PeopleSection } from "$lib/officials/pages";
+  import { sectionPeople, type PeopleSection } from "$lib/officials/pages";
 
   export let sections: readonly PeopleSection[];
   export let today: string;
-  /** Sections with more people than this start closed. */
-  export let collapseAbove = Infinity;
 
   // Gaps go together at the end, not between the people we did find.
-  $: empty = sections.filter(({ people }) => people.length === 0);
-
-  /** Photos earn their space only when most people have one. */
-  const layoutFor = ({ people }: PeopleSection) =>
-    people.filter((person) => person.image).length * 2 > people.length
-      ? "grid"
-      : "table";
+  $: empty = sections.filter((section) => sectionPeople(section).length === 0);
 </script>
 
-{#each sections.filter(({ people }) => people.length > 0) as section (section.id)}
+{#each sections.filter((section) => !empty.includes(section)) as section (section.id)}
   <section
     id={section.id}
     class="people-section"
@@ -33,28 +23,13 @@
         {section.notes.join(" ")}
       </p>
     {/if}
-    {#if section.people.length > collapseAbove}
-      <details class="mt-3">
-        <summary class="show-all">
-          Show all {section.people.length} officials
-        </summary>
-        <div class="mt-3">
-          <PeopleList
-            people={section.people}
-            {today}
-            layout={layoutFor(section)}
-          />
-        </div>
-      </details>
-    {:else}
-      <div class="mt-3">
-        <PeopleList
-          people={section.people}
-          {today}
-          layout={layoutFor(section)}
-        />
-      </div>
-    {/if}
+    <div class="mt-3">
+      {#if section.groups}
+        <PeopleGroups groups={section.groups} {today} />
+      {:else}
+        <PeopleList people={section.people} {today} layout="table" />
+      {/if}
+    </div>
   </section>
 {/each}
 
@@ -80,9 +55,5 @@
 
   .people-section {
     scroll-margin-top: calc(var(--site-header-height, 0px) + 1rem);
-  }
-
-  .show-all {
-    @apply inline-flex min-h-11 cursor-pointer items-center rounded-lg border border-stroke bg-surface px-4 text-sm font-semibold text-content hover:bg-surface-alt;
   }
 </style>

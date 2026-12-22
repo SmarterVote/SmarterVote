@@ -2,14 +2,21 @@ import type { RaceSummary } from "$lib/types";
 import { daysUntilElection } from "$lib/utils/electionDate";
 import { canonicalRaceState, canonicalStateName } from "$lib/utils/states";
 import { racesApiBase } from "$lib/config/api";
+import {
+  areasFromResponse,
+  type AreasResponse,
+  type LocalAreas,
+} from "$lib/officials/areas";
 
 export interface ElectionGeography {
   state: string;
   congressionalDistrict: string;
+  /** County, city, school and legislative districts, when the API has them. */
+  areas?: LocalAreas;
 }
 
 /** Response of the races-api Census proxy (`POST /geocode/census`). */
-interface CensusProxyResponse {
+interface CensusProxyResponse extends AreasResponse {
   state?: unknown;
   /** Raw Census fields: CD### (named for the Congress), GEOID, BASENAME, NAME. */
   congressional_district?: Record<string, unknown> | null;
@@ -25,7 +32,12 @@ export function parseCensusProxyResponse(
     entry && typeof entry === "object" ? censusDistrictCode(entry) : null;
   if (typeof state !== "string" || !state.trim() || district == null)
     return null;
-  return { state: state.trim(), congressionalDistrict: district };
+  const areas = areasFromResponse(body ?? {});
+  return {
+    state: state.trim(),
+    congressionalDistrict: district,
+    ...(areas ? { areas } : {}),
+  };
 }
 
 /**
@@ -70,7 +82,7 @@ const NO_MATCH = "We could not match that address.";
 const UNAVAILABLE = "The address service is unavailable right now.";
 
 /**
- * Resolve an address to its state and congressional district through the
+ * Resolve an address to its state and districts through the
  * races-api Census proxy. The address goes to that endpoint only (it is not
  * logged or stored there) and never into the page URL or storage.
  */

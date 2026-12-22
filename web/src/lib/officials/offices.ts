@@ -98,6 +98,8 @@ export interface OfficeSection {
   id: string;
   heading: string;
   offices: readonly StateOfficeKind[];
+  /** Long sections are split into groups that open on their own. */
+  groups?: readonly OfficeSection[];
 }
 
 /** Sections of a state page, below the federal delegation and governor. */
@@ -114,14 +116,53 @@ export const STATE_SECTIONS: readonly OfficeSection[] = [
       "other_state_executive",
     ],
   },
-  { id: "state-senate", heading: "State Senate", offices: ["state_senate"] },
-  { id: "state-house", heading: "State House", offices: ["state_house"] },
+  {
+    id: "legislature",
+    heading: "State legislature",
+    offices: ["state_senate", "state_house"],
+    groups: [
+      {
+        id: "state-senate",
+        heading: "State Senate",
+        offices: ["state_senate"],
+      },
+      { id: "state-house", heading: "State House", offices: ["state_house"] },
+    ],
+  },
   {
     id: "courts",
-    heading: "Courts",
-    offices: ["supreme_court", "appeals_court", "trial_court", "limited_court"],
+    heading: "Courts and prosecutors",
+    offices: [
+      "supreme_court",
+      "appeals_court",
+      "trial_court",
+      "limited_court",
+      "prosecutor",
+    ],
+    groups: [
+      {
+        id: "supreme-court",
+        heading: "Supreme Court",
+        offices: ["supreme_court"],
+      },
+      {
+        id: "appeals-court",
+        heading: "Appeals Court",
+        offices: ["appeals_court"],
+      },
+      {
+        id: "trial-courts",
+        heading: "Trial Court Judges",
+        offices: ["trial_court"],
+      },
+      {
+        id: "local-courts",
+        heading: "Local Court Judges",
+        offices: ["limited_court"],
+      },
+      { id: "prosecutors", heading: "Prosecutors", offices: ["prosecutor"] },
+    ],
   },
-  { id: "prosecutors", heading: "Prosecutors", offices: ["prosecutor"] },
 ];
 
 /** Sections of a county, city or school district page. */

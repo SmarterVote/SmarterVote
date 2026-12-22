@@ -12,7 +12,12 @@ import PlaceOfficials from "./PlaceOfficials.svelte";
 import StateOfficials from "./StateOfficials.svelte";
 import { indexStateFile } from "$lib/officials/data.server";
 import { buildLocalIndex } from "$lib/officials/localIndex";
-import { officialsHome, placePage, statePage } from "$lib/officials/pages";
+import {
+  countyPlaces,
+  officialsHome,
+  placePage,
+  statePage,
+} from "$lib/officials/pages";
 import { buildSearchIndex } from "$lib/utils/searchIndex";
 import { OFFICIALS_FIXTURE } from "$lib/officials/__fixtures__/officials";
 import { STATE_FIXTURE } from "$lib/officials/__fixtures__/state";
@@ -165,6 +170,81 @@ describe("StateOfficials", () => {
     await waitFor(() =>
       expect(text()).toContain("Your U.S. House seat was vacant"),
     );
+  });
+
+  describe("for an address in a state with local data", () => {
+    const show = (query: string) => {
+      window.history.replaceState({}, "", `/officials/state/ar/?${query}`);
+      render(StateOfficials, {
+        data: statePage("ar", OFFICIALS_FIXTURE, state, TODAY),
+      });
+      return screen.findByTestId("your-officials");
+    };
+    const elm = STATE_FIXTURE.jurisdictions.find(
+      ({ slug }) => slug === "elm-county",
+    )!;
+    const FULL =
+      "district=03&senate=2&house=9&county=elm-county&city=elm-springs&school=elm-springs-public-schools";
+    const fetchMock = vi.fn();
+
+    beforeEach(() => {
+      fetchMock.mockResolvedValue(Response.json(countyPlaces(elm, state)));
+      vi.stubGlobal("fetch", fetchMock);
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("shows every level down to the school board", async () => {
+      const yours = within(await show(FULL));
+      await waitFor(() =>
+        expect(yours.getByText("Pat Placeholder")).toBeTruthy(),
+      );
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/officials/state/ar/elm-county/officials.json",
+      );
+      expect(yours.getByText("Sal Senator")).toBeTruthy();
+      expect(yours.queryByText("Tess Tenth")).toBeNull();
+      expect(yours.getByText("Cody County")).toBeTruthy();
+      expect(yours.getByText("Sky School")).toBeTruthy();
+      expect(
+        yours.getAllByRole("heading", { level: 2 }).map((h) => h.textContent),
+      ).toEqual([
+        "President and Vice President",
+        "Your members of Congress",
+        "Statewide",
+        "Your state legislators",
+        "Your county: Elm County",
+        "Your city or town: Elm Springs",
+        "Your school district: Elm Springs School District",
+      ]);
+      expect(text()).toContain("We can’t tell which district you live in");
+      expect(text()).toContain("We can’t tell which ward you live in");
+      expect(text()).toContain(
+        "no state representative on file for District 9",
+      );
+    });
+
+    it("explains an address outside city limits", async () => {
+      await show("district=03&senate=2&county=elm-county&city=none");
+      expect(text()).toContain("outside city limits");
+      expect(text()).toContain("not collected your school board yet");
+    });
+
+    it("links to the places when their officials do not load", async () => {
+      fetchMock.mockRejectedValue(new Error("offline"));
+      const yours = within(await show(FULL));
+      const link = await yours.findByRole("link", {
+        name: "See who serves Elm Springs",
+      });
+      expect(link.getAttribute("href")).toBe(
+        "/officials/state/ar/elm-springs/",
+      );
+    });
+
+    it("keeps working for a link with only a district", async () => {
+      await show("district=03");
+      expect(text()).toContain("so we can’t say which of them are yours");
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
   });
 
   it("filters places and names the ones without officials", async () => {

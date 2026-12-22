@@ -2,8 +2,9 @@
   import { onMount } from "svelte";
   import AsOfNotice from "./AsOfNotice.svelte";
   import Breadcrumbs from "./Breadcrumbs.svelte";
-  import PeopleList from "./PeopleList.svelte";
+  import PeopleGroups from "./PeopleGroups.svelte";
   import PeopleSections from "./PeopleSections.svelte";
+  import SectionNav from "./SectionNav.svelte";
   import UiIcon from "$lib/components/UiIcon.svelte";
   import type { PlacePageData } from "$lib/officials/pages";
   import { documentLink, statePath } from "$lib/officials/paths";
@@ -32,6 +33,17 @@
   $: website = isExternalUrl(data.website) ? data.website.trim() : null;
   $: phone = phoneHref(data.phone);
   $: people = data.sections.flatMap((section) => section.people);
+  // Only counties are long enough to need them.
+  $: links =
+    data.covering.length > 0
+      ? [
+          ...data.sections
+            .filter((section) => section.people.length > 0)
+            .map(({ id, heading }) => ({ id, label: heading })),
+          { id: "courts", label: "Legislature and courts" },
+          { id: "related", label: "Places" },
+        ]
+      : [];
   $: related = [
     { heading: `Cities and towns in ${data.name}`, places: data.cities },
     { heading: `School districts in ${data.name}`, places: data.schools },
@@ -94,6 +106,7 @@
     </div>
   </header>
 
+  <div class="mt-4"><SectionNav {links} /></div>
   <div class="mt-4"><AsOfNotice {people} asOf={data.asOf} {today} /></div>
 
   <div class="place-layout">
@@ -101,21 +114,25 @@
       <PeopleSections sections={data.sections} {today} />
 
       {#if data.covering.length > 0}
-        <section aria-labelledby="covering-heading">
+        <section id="courts" class="anchor" aria-labelledby="covering-heading">
           <h2 id="covering-heading" class="h-section">
-            Courts and legislature
+            Legislature and courts
           </h2>
           <p class="mt-2 max-w-3xl text-sm leading-6 text-content-muted">
             Their districts include some or all of {data.name}.
           </p>
           <div class="mt-3">
-            <PeopleList people={data.covering} {today} layout="table" />
+            <PeopleGroups groups={data.covering} {today} openUpTo={8} />
           </div>
         </section>
       {/if}
     </div>
 
-    <aside class="min-w-0 space-y-6" aria-label="Related places">
+    <aside
+      id="related"
+      class="anchor min-w-0 space-y-6"
+      aria-label="Related places"
+    >
       {#each related as group (group.heading)}
         <div class="card p-4">
           <h2 class="text-base font-semibold text-content">{group.heading}</h2>
@@ -154,6 +171,10 @@
 
 <style lang="postcss">
   @reference "../../../app.css";
+
+  .anchor {
+    scroll-margin-top: calc(var(--site-header-height, 0px) + 1rem);
+  }
 
   .place-layout {
     @apply mt-6 grid items-start gap-10 lg:grid-cols-[minmax(0,1fr)_19rem];

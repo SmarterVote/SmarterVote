@@ -17,6 +17,11 @@ export function placePath(code: string, place: string): string {
   return `${statePath(code)}${encodeURIComponent(place)}/`;
 }
 
+/** Officials of a county and every place in it, for the address results. */
+export function countyFilePath(code: string, county: string): string {
+  return `${placePath(code, county)}officials.json`;
+}
+
 /**
  * True for profiles, state pages and place pages. The build ships those as one
  * HTML file each, without the `__data.json` SvelteKit's client router needs

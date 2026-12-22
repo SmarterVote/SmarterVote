@@ -1,12 +1,14 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import AsOfNotice from "./AsOfNotice.svelte";
   import Breadcrumbs from "./Breadcrumbs.svelte";
+  import Disclosure from "./Disclosure.svelte";
   import PeopleList from "./PeopleList.svelte";
   import PeopleSections from "./PeopleSections.svelte";
   import SectionNav from "./SectionNav.svelte";
   import YourOfficials from "./YourOfficials.svelte";
-  import { houseSeatFor, listText } from "$lib/officials/pages";
+  import { areasFromQuery, type LocalAreas } from "$lib/officials/areas";
+  import { houseSeatFor, listText, sectionPeople } from "$lib/officials/pages";
   import type {
     PersonRow,
     PlaceTuple,
@@ -22,13 +24,18 @@
   // The build date first, so hydration matches; then the reader's real date.
   let clientToday = "";
   let ready = false;
-  /** From ?district=, set by the address lookup on /officials/. */
+  /** From the link the address lookup on /officials/ opens. */
   let district: string | null = null;
+  let areas: LocalAreas | null = null;
   onMount(() => {
     clientToday = todayIso();
     ready = true;
     const params = new URLSearchParams(window.location.search);
     district = normalizeDistrictCode(params.get("district") ?? "");
+    areas = areasFromQuery(params);
+    void tick().then(() =>
+      document.documentElement.removeAttribute("data-officials-pending"),
+    );
   });
   $: today = clientToday > data.today ? clientToday : data.today;
 
@@ -40,6 +47,10 @@
   $: own = houseSeatFor(data.house, district ?? "")?.person;
   $: others = district ? members.filter((person) => person !== own) : members;
   $: vacantSeats = data.house.filter((seat) => !seat.person);
+
+  $: sections = district
+    ? data.sections.filter(({ id }) => id !== "statewide")
+    : data.sections;
 
   // Places --------------------------------------------------------------
   let placeQuery = "";
@@ -83,8 +94,8 @@
       id: "congress",
       label: district || !data.governor ? "Congress" : "Governor and Congress",
     },
-    ...data.sections
-      .filter(({ people }) => people.length > 0)
+    ...sections
+      .filter((section) => sectionPeople(section).length > 0)
       .map(({ id, heading }) => ({ id, label: heading })),
     ...(placeGroups.length > 0 ? [{ id: "places", label: placesHeading }] : []),
     ...(hasLocal ? [{ id: "coverage", label: "Coverage" }] : []),
@@ -103,11 +114,11 @@
   </ul>
 {/snippet}
 
-<div class="page-container py-4 sm:py-6">
+<div class="state-page page-container py-4 sm:py-6">
   <Breadcrumbs />
 
   {#if district}
-    <YourOfficials {data} {district} {today} />
+    <YourOfficials {data} {district} {areas} {today} />
   {/if}
 
   <header class="max-w-3xl" class:mt-12={!!district} class:mt-3={!district}>
@@ -154,7 +165,7 @@
       </section>
     {/if}
 
-    <PeopleSections sections={data.sections} {today} collapseAbove={24} />
+    <PeopleSections {sections} {today} />
 
     {#if placeGroups.length > 0}
       <section id="places" class="anchor" aria-labelledby="places-heading">
@@ -198,20 +209,15 @@
           {/if}
         {:else}
           {#each placeGroups as group (group.id)}
-            <details class="card mt-3" open={group.id === "counties"}>
-              <summary class="group-summary">
-                <h3 class="inline text-base font-semibold text-content">
-                  {group.heading}
-                </h3>
-                <span class="text-sm text-content-muted">
-                  {group.places.length}
-                </span>
-                <span class="group-toggle" aria-hidden="true"></span>
-              </summary>
-              <div class="border-t border-stroke px-2 pb-3 pt-1">
+            <div class="mt-3">
+              <Disclosure
+                id={group.id}
+                heading={group.heading}
+                count={group.places.length}
+              >
                 {@render placeList(group.places)}
-              </div>
-            </details>
+              </Disclosure>
+            </div>
           {/each}
         {/if}
       </section>
@@ -262,36 +268,27 @@
 <style lang="postcss">
   @reference "../../../app.css";
 
+  /* Set in app.html; the page shows itself if the script never runs. */
+  :global(html[data-officials-pending]) .state-page {
+    animation: wait-for-script 4s step-end;
+  }
+
+  @keyframes wait-for-script {
+    from {
+      visibility: hidden;
+    }
+  }
+
   .anchor {
     scroll-margin-top: calc(var(--site-header-height, 0px) + 1rem);
   }
 
   .place-list {
-    @apply mt-2 grid grid-cols-2 gap-x-4 md:grid-cols-3 lg:grid-cols-4;
+    @apply grid grid-cols-2 gap-x-4 md:grid-cols-3 lg:grid-cols-4;
   }
 
   .place-link {
     @apply flex min-h-11 items-center rounded-lg px-2 text-sm text-content no-underline wrap-break-word hover:bg-surface-alt hover:text-primary;
-  }
-
-  .group-summary h3 {
-    @apply flex-1;
-  }
-
-  .group-summary::-webkit-details-marker {
-    display: none;
-  }
-
-  .group-toggle {
-    @apply mr-1 h-2.5 w-2.5 rotate-45 border-b-2 border-r-2 border-content-subtle transition-transform duration-200;
-  }
-
-  details[open] .group-toggle {
-    @apply -rotate-135;
-  }
-
-  .group-summary {
-    @apply flex min-h-14 cursor-pointer list-none items-center gap-3 rounded-xl px-4 hover:bg-surface-alt;
   }
 
   .coverage-line {
