@@ -416,7 +416,7 @@ _OFFICES = {"sen": "us_senate", "rep": "us_house", "prez": "president", "vicepre
 
 
 def to_terms(person: Dict[str, Any]) -> List[Dict[str, Any]]:
-    return [
+    terms = [
         {
             "office": _OFFICES[term["type"]],
             "state": term.get("state"),
@@ -427,6 +427,17 @@ def to_terms(person: Dict[str, Any]) -> List[Dict[str, Any]]:
         }
         for term in person["terms"]
     ]
+    return [merged for term in terms if (merged := _whole_term(term))]
+
+
+def _whole_term(term: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Puerto Rico's Resident Commissioner serves four years (48 U.S.C. 891), which the source splits by Congress."""
+    if (term["office"], term["state"]) != ("us_house", "PR"):
+        return term
+    start, end = int(term["start"][:4]), int(term["end"][:4])
+    if start % 4 == 1 and end == start + 2:
+        return {**term, "end": f"{start + 4}{term['end'][4:]}"}
+    return None if start % 4 == 3 and term["start"][5:] == "01-03" else term
 
 
 def continuous_run(terms: Sequence[Dict[str, Any]]) -> int:

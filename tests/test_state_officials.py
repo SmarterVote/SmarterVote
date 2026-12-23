@@ -26,6 +26,7 @@ from officials_discovery.model import (
 )
 from officials_discovery.states.ar import (
     assessors,
+    ballots,
     cities,
     counties,
     courts,
@@ -573,3 +574,31 @@ def test_fayetteville(ar):
     assert held["ar/washington-county", K.COUNTY_LEGISLATOR] == 15
     covering = {p.id for p in ar.jurisdictions if "ar/washington-county" in p.county_ids}
     assert {"ar/judicial-circuit-4", "ar/district-court-3", "ar/senate-district-30", "ar/house-district-21"} <= covering
+
+
+def test_ballot_years_keep_only_what_settles_a_cycle():
+    def on_ballot(title):
+        return tally.Contest(title, {"BENTON": (tally.Candidate("Pat Placeholder", None, 1),)})
+
+    places = [
+        {"id": "ar/benton-county", "name": "Benton County", "kind": "county", "county_ids": [], "population": 1},
+        *(
+            {
+                "id": f"ar/{name.lower()}",
+                "name": name,
+                "kind": "municipality",
+                "county_ids": ["ar/benton-county"],
+                "population": size,
+            }
+            for name, size in (("Alpha", 60_000), ("Beta", 900), ("Gamma", 900), ("Delta", 900))
+        ),
+    ]
+    contests = {
+        2022: [on_ballot(f"CITY MAYOR {name}") for name in ("BETA", "GAMMA")] + [on_ballot("State Senate District 02")],
+        2024: [on_ballot(f"CITY MAYOR {name}") for name in ("ALPHA", "GAMMA", "DELTA")]
+        + [on_ballot("State Senate District 01")],
+    }
+    found = ballots.ballot_years(contests, places)
+    # Gamma was on both ballots and Delta is small, so either 2024 contest may have filled a vacancy.
+    assert found["mayor"] == {"ar/alpha": 2024, "ar/beta": 2022}
+    assert found["state_senate_2024"] == [1]

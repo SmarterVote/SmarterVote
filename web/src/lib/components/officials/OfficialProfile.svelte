@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { nextElectionText } from "$lib/officials/elections";
   import { onMount } from "svelte";
   import CandidateAvatar from "$lib/components/CandidateAvatar.svelte";
   import SourceLink from "$lib/components/SourceLink.svelte";
@@ -101,6 +102,13 @@
             ? `Ended ${formatOfficialDate(official.term_end)}`
             : null,
     },
+    {
+      label: "Next regular election",
+      value:
+        official.election &&
+        nextElectionText(official.election, official, today),
+    },
+    { label: "Term limits", value: official.election?.limit },
     { label: "Took office", value: official.entry_note },
     {
       label: "Voting",
@@ -364,6 +372,16 @@
             <li><SourceLink source={asSource(source)} /></li>
           {/each}
         </ul>
+        {#if official.election && official.election.sources.length > 0}
+          <h3 class="mt-4 text-sm font-semibold text-content">
+            Elections and term limits
+          </h3>
+          <ul class="mt-1 wrap-break-word">
+            {#each official.election.sources as source}
+              <li><SourceLink source={asSource(source)} /></li>
+            {/each}
+          </ul>
+        {/if}
         {#if links.length > 0}
           <h3 class="mt-4 text-sm font-semibold text-content">Read more</h3>
           <ul class="mt-1 flex flex-wrap gap-x-5">
