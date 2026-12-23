@@ -23,13 +23,15 @@
   let federal: PreparedSearchIndex | null = null;
   let local = prepareLocalIndex(null);
   let failed = false;
+  /** Local names arrive last; until then a missing name proves nothing. */
+  let settled = false;
   /** Local people did not load, so a missing name proves nothing. */
   let localFailed = false;
   let request: Promise<void> | null = null;
 
   function load(): Promise<void> {
     request ??= (async () => {
-      failed = localFailed = false;
+      failed = localFailed = settled = false;
       try {
         const index = await getSearchIndex();
         federal = prepareSearchIndex(index);
@@ -39,6 +41,7 @@
           } catch {
             localFailed = true;
           }
+        settled = true;
       } catch {
         failed = true;
         request = null;
@@ -74,7 +77,7 @@
     ? ""
     : failed
       ? "Search is unavailable right now. You can still browse by state below."
-      : !federal
+      : !federal || (total === 0 && !settled)
         ? "Loading…"
         : total === 0
           ? "No officials or places found."
@@ -176,7 +179,7 @@
   @reference "../../../app.css";
 
   .result-heading {
-    @apply mb-2 text-sm font-semibold text-content-subtle;
+    @apply mb-2 text-sm font-semibold text-content-muted;
   }
 
   .result-grid {
@@ -188,6 +191,6 @@
   }
 
   .result-link {
-    @apply block h-full min-h-14 rounded-xl border border-stroke bg-surface px-3 py-2 text-sm no-underline transition-colors duration-200 wrap-break-word hover:border-primary-300 hover:bg-surface-alt;
+    @apply block h-full min-h-14 rounded-xl border border-white/25 bg-white/10 px-3 py-2 text-sm no-underline transition-colors duration-200 wrap-break-word hover:border-white/50 hover:bg-white/20;
   }
 </style>

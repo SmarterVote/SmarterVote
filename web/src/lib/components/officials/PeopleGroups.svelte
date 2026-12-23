@@ -1,5 +1,5 @@
 <script lang="ts">
-  /** Parts of a long section, each opening on its own. */
+  /** Parts of a long section, one row each in a single card. */
   import Disclosure from "./Disclosure.svelte";
   import PeopleList from "./PeopleList.svelte";
   import type { PeopleGroup, PersonRow } from "$lib/officials/pages";
@@ -9,14 +9,15 @@
   /** Groups with no more people than this start open. */
   export let openUpTo = 0;
 
-  /** Photos earn their space only when most people have one. */
+  /** Cards for a few people, or when most have a photo; else one line each. */
   const layoutFor = (people: readonly PersonRow[]) =>
+    people.length <= 12 ||
     people.filter((person) => person.image).length * 2 > people.length
       ? "grid"
       : "table";
 </script>
 
-<div class="space-y-3">
+<div class="card overflow-hidden">
   {#each groups as group (group.id)}
     <Disclosure
       id={group.id}
@@ -30,12 +31,12 @@
           <div class="area">
             {#if area.name}
               <h4 class="text-sm font-semibold text-content">{area.name}</h4>
-              <p class="mb-2 text-sm text-content-muted">{area.detail}</p>
+              <p class="mb-1 text-sm text-content-muted">{area.detail}</p>
             {/if}
             <PeopleList
               people={area.people}
               {today}
-              layout={layoutFor(area.people)}
+              layout={area.name ? "table" : layoutFor(area.people)}
             />
           </div>
         {/each}
@@ -47,20 +48,16 @@
 <style lang="postcss">
   @reference "../../../app.css";
 
-  /* The card around the group is border enough. */
-  .area :global(.people--table) {
-    @apply rounded-none border-0 bg-transparent;
-  }
-
-  .area :global(.people--table .person) {
-    @apply px-1 not-first:border-t;
-  }
-
   .areas {
-    @apply gap-6 md:columns-2;
+    @apply gap-8 md:columns-2 lg:columns-3;
   }
 
   .areas .area {
-    @apply mb-6 break-inside-avoid;
+    @apply mb-7 break-inside-avoid;
+  }
+
+  /* The areas are the columns here. */
+  .areas .area :global(.people--table) {
+    columns: auto;
   }
 </style>

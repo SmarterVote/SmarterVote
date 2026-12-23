@@ -331,10 +331,9 @@
   <header>
     <h1 class="h-page">2026 Election Results</h1>
     <p class="mt-2 max-w-3xl text-base text-content-muted">
-      Follow the count, then see where the candidates stand. Results stay
-      unofficial until each state certifies them, and we name a winner only when
-      a named organization has called the race and two independent sources
-      report it.
+      See who won, then who they are. Results stay unofficial until each state
+      certifies them, and we name a winner only when a named organization has
+      called the race and two independent sources report it.
     </p>
     <!-- Only the state (live, behind, unavailable) is announced; the
          "N min ago" text re-renders every 30 seconds, so it sits outside

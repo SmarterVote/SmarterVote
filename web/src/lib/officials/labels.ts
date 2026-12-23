@@ -37,6 +37,17 @@ export function allStateNames(): Array<{ code: string; name: string }> {
   );
 }
 
+/** The code for a state's name or code, in any case. */
+export function stateCodeOf(state: string): string | null {
+  const wanted = state.trim().toLowerCase();
+  return (
+    allStateNames().find(
+      ({ code, name }) =>
+        code.toLowerCase() === wanted || name.toLowerCase() === wanted,
+    )?.code ?? null
+  );
+}
+
 function placeInText(code: string): string {
   const name = officialStateName(code) ?? code;
   return TAKES_ARTICLE.has(code.toLowerCase()) ? `the ${name}` : name;

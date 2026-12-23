@@ -2,7 +2,7 @@
   /** The visitor's county, city or school district: who runs it, then its board. */
   import PeopleList from "./PeopleList.svelte";
   import UiIcon from "$lib/components/UiIcon.svelte";
-  import type { CountyPlace } from "$lib/officials/pages";
+  import { sharedPhone, type CountyPlace } from "$lib/officials/pages";
   import { documentLink, placePath } from "$lib/officials/paths";
   import { phoneHref } from "$lib/officials/terms";
 
@@ -15,7 +15,9 @@
   $: officers = place.sections
     .filter(({ id }) => id !== "body" && id !== "constables")
     .flatMap(({ people }) => people);
-  $: phone = phoneHref(place.phone);
+  $: bodyPhone = sharedPhone(body?.people ?? []);
+  $: phone = place.phone ?? bodyPhone;
+  $: callable = phoneHref(phone);
   // "Ward 1, Position 2": the lookup finds the city but not the ward.
   $: divisions = ["District", "Ward", "Zone"].filter((word) =>
     body?.people.some(({ role }) => role.includes(`${word} `)),
@@ -24,7 +26,7 @@
 
 <div class="space-y-4">
   {#if officers.length > 0}
-    <PeopleList people={officers} {today} layout="plain" />
+    <PeopleList people={officers} {today} />
   {/if}
   {#if body && body.people.length > 0}
     <div class="min-w-0">
@@ -38,7 +40,7 @@
         {/if}
         {body.notes.join(" ")}
       </p>
-      <PeopleList people={body.people} {today} layout="plain" />
+      <PeopleList people={body.people} {today} hidePhone={bodyPhone !== null} />
     </div>
   {/if}
 </div>
@@ -52,9 +54,9 @@
       : `More about ${place.name}`}
     <UiIcon name="arrow-right" size="sm" />
   </a>
-  {#if phone}
-    <a href={phone} class="inline-flex min-h-11 items-center text-primary">
-      Call {place.phone}
+  {#if callable}
+    <a href={callable} class="inline-flex min-h-11 items-center text-primary">
+      Call {place.phone ? "" : `${body?.heading.toLowerCase()}: `}{phone}
     </a>
   {/if}
 </p>

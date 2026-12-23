@@ -42275,7 +42275,7 @@
       "non_voting": true,
       "in_office_since": "2025-01-03",
       "term_start": "2025-01-03",
-      "term_end": "2027-01-03",
+      "term_end": "2029-01-03",
       "elected": true,
       "image_url": "https://unitedstates.github.io/images/congress/450x550/H001103.jpg",
       "website": "https://hernandez.house.gov",
@@ -42289,7 +42289,7 @@
           "district": 0,
           "party": "Democratic",
           "start": "2025-01-03",
-          "end": "2027-01-03"
+          "end": "2029-01-03"
         }
       ],
       "links": [
@@ -53989,14 +53989,6 @@
           "district": 0,
           "party": "Republican",
           "start": "2021-01-03",
-          "end": "2023-01-03"
-        },
-        {
-          "office": "us_house",
-          "state": "PR",
-          "district": 0,
-          "party": "Republican",
-          "start": "2023-01-03",
           "end": "2025-01-03"
         },
         {

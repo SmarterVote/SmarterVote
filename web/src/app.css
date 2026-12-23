@@ -394,6 +394,20 @@
   }
 }
 
+/* On the dark band atop officials pages, fields, quiet buttons and initials
+   tint the band instead of punching holes in it. Unlayered to outrank their
+   own utilities. */
+.band :is(input, .btn-secondary, .candidate-avatar.candidate-avatar--initials) {
+  border-color: rgb(255 255 255 / 0.35);
+  background-color: rgb(255 255 255 / 0.1);
+}
+.band .btn-secondary:hover {
+  background-color: rgb(255 255 255 / 0.2);
+}
+.band input::placeholder {
+  color: rgb(255 255 255 / 0.7);
+}
+
 /* Fallback focus indicator for keyboard users. Many controls strip the UA
    outline (focus:outline-hidden) without supplying their own ring; this rule
    is unlayered, so it outranks Tailwind's layered utilities and focus stays

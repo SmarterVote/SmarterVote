@@ -24,7 +24,7 @@ import { STATE_FIXTURE } from "$lib/officials/__fixtures__/state";
 
 const { afterNavigateCallbacks, localIndex } = vi.hoisted(() => ({
   afterNavigateCallbacks: [] as Array<(nav: { to: { url: URL } }) => void>,
-  localIndex: { fail: false },
+  localIndex: { fail: false, wait: Promise.resolve() },
 }));
 vi.mock("$app/navigation", () => ({
   replaceState: vi.fn(),
@@ -39,6 +39,7 @@ vi.mock("$lib/api", () => ({
   getSearchIndex: async () =>
     buildSearchIndex([], OFFICIALS_FIXTURE.officials, true),
   getLocalSearchIndex: async () => {
+    await localIndex.wait;
     if (localIndex.fail) throw new Error("offline");
     return buildLocalIndex([indexStateFile(STATE_FIXTURE)]);
   },
@@ -51,6 +52,7 @@ const text = () => document.body.textContent?.replace(/\s+/g, " ") ?? "";
 beforeEach(() => {
   afterNavigateCallbacks.length = 0;
   localIndex.fail = false;
+  localIndex.wait = Promise.resolve();
   sessionStorage.clear();
   vi.useFakeTimers({
     now: new Date(`${TODAY}T17:00:00Z`),
@@ -80,7 +82,7 @@ describe("OfficialsHome", () => {
       screen.getByRole("link", { name: /^Texas$/ }).getAttribute("href"),
     ).toBe("/officials/state/tx/");
     expect(screen.getByRole("link", { name: /Arkansas.*local/ })).toBeTruthy();
-    expect(text()).toContain("2 members, 1 vacant seats");
+    expect(text()).toContain("2 members and 1 vacant seat.");
   });
 
   it("searches people and places of every level from the URL", async () => {
@@ -95,6 +97,20 @@ describe("OfficialsHome", () => {
         .getByRole("link", { name: /^Elm Springs Arkansas$/ })
         .getAttribute("href"),
     ).toBe("/officials/state/ar/elm-springs/");
+  });
+
+  it("does not report nobody while local names are still loading", async () => {
+    let arrive = () => {};
+    localIndex.wait = new Promise((resolve) => (arrive = resolve));
+    renderHome();
+    await fireEvent.input(screen.getByLabelText(/Search by name/), {
+      target: { value: "Pat Placeholder" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(text()).toContain("Loading…");
+    expect(text()).not.toContain("No officials or places found.");
+    arrive();
+    expect(await screen.findByText("Pat Placeholder")).toBeTruthy();
   });
 
   it("admits when local names could not be searched", async () => {
@@ -120,15 +136,14 @@ describe("OfficialsHome", () => {
     expect(link.getAttribute("href")).toBe("/officials/state/ar/?district=03");
   });
 
-  it("opens the section an old filter link asked for", async () => {
+  it("opens the roster an old filter link asked for", async () => {
     Element.prototype.scrollIntoView = vi.fn();
     renderHome();
-    navigate("/officials/?office=senate");
+    navigate("/officials/?office=governor");
     await waitFor(() =>
-      expect(
-        (document.getElementById("senate") as HTMLDetailsElement).open,
-      ).toBe(true),
+      expect(document.getElementById("governor")?.hidden).toBe(false),
     );
+    expect(document.getElementById("senate")?.hidden).toBe(true);
   });
 
   it("warns once terms are over", async () => {
@@ -253,8 +268,9 @@ describe("StateOfficials", () => {
     });
     const filter = await screen.findByLabelText(/Find your county/);
     await fireEvent.input(filter, { target: { value: "elm s" } });
-    expect(screen.getByRole("link", { name: "Elm Springs" })).toBeTruthy();
-    expect(screen.queryByRole("link", { name: "Elm County" })).toBeNull();
+    const found = within(screen.getByTestId("places-found"));
+    expect(found.getByRole("link", { name: "Elm Springs" })).toBeTruthy();
+    expect(found.queryByRole("link", { name: "Elm County" })).toBeNull();
     await fireEvent.input(filter, { target: { value: "quiet" } });
     expect(text()).toContain("have not found its officials yet");
     await fireEvent.input(filter, { target: { value: "zzz" } });

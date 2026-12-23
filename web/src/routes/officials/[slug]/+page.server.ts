@@ -17,6 +17,10 @@ import {
   type OfficialPageData,
 } from "$lib/officials/profile";
 import { loadOfficialResearch } from "$lib/officials/research.server";
+import {
+  federalElection,
+  stateElection,
+} from "$lib/officials/election-rules.server";
 import { todayIso } from "$lib/officials/terms";
 
 export const prerender = true;
@@ -32,7 +36,7 @@ export const load: PageServerLoad = async ({
   if (federal) {
     const file = loadOfficials();
     return {
-      official: federalView(federal),
+      official: federalView(federal, federalElection(federal)),
       asOf: file.as_of,
       today,
       research: await loadOfficialResearch(federal, fetch),
@@ -51,6 +55,7 @@ export const load: PageServerLoad = async ({
       state.file.state,
       place,
       !!place && hasOwnPage(place, state),
+      stateElection(official, state.file.state, place),
     ),
     asOf: state.file.as_of,
     today,

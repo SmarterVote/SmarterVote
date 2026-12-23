@@ -53,7 +53,7 @@ test("election directory and ballot lookup render their primary controls", async
 }) => {
   await page.goto("/elections/");
   await expect(
-    page.getByRole("heading", { name: /explore elections/i }),
+    page.getByRole("heading", { name: /candidate guides/i }),
   ).toBeVisible();
 
   await page.goto("/my-ballot/");

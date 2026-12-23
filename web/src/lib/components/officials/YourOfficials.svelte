@@ -4,6 +4,8 @@
    * address lookup found. Whatever it could not find is said, never guessed.
    */
   import { onMount } from "svelte";
+  import Breadcrumbs from "./Breadcrumbs.svelte";
+  import OfficialsHero from "./OfficialsHero.svelte";
   import PeopleList from "./PeopleList.svelte";
   import SectionNav from "./SectionNav.svelte";
   import YourPlace from "./YourPlace.svelte";
@@ -181,132 +183,151 @@
 </script>
 
 <section aria-labelledby="your-officials" data-testid="your-officials">
-  <p class="eyebrow mt-3">
-    {data.name}{number ? `, ${ordinal(number)} Congressional District` : ""}
-  </p>
-  <h1 id="your-officials" class="h-page mt-1">Your officials</h1>
-  <p class="mt-2 text-sm text-content-muted">
+  <OfficialsHero
+    title="Your officials"
+    titleId="your-officials"
+    eyebrow="{data.name}{number
+      ? `, ${ordinal(number)} Congressional District`
+      : ''}"
+  >
+    <Breadcrumbs slot="before" />
     <a
-      href={OFFICIALS_PATH}
-      class="inline-flex min-h-11 items-center text-primary underline"
+      href="{OFFICIALS_PATH}#find"
+      class="mt-2 inline-flex min-h-11 items-center font-semibold text-primary"
     >
       Look up another address
     </a>
-  </p>
-  <div class="mt-2"><SectionNav {links} label="Your officials" /></div>
+    <SectionNav slot="nav" {links} label="Your officials" />
+  </OfficialsHero>
 
-  <ol
-    class="mt-6 space-y-10 border-primary-200 sm:border-l-2 sm:pl-6 dark:border-primary-900"
-  >
-    <li>
-      <h2 class="level">President and Vice President</h2>
-      <PeopleList people={data.national} {today} />
-    </li>
-    <li id="your-congress">
-      <h2 class="level">Your members of Congress</h2>
-      <PeopleList people={congress} {today} layout="feature" />
-      {#if !seat}
-        <p class="note">We have no House member on file for this district.</p>
-      {:else if !seat.person}
-        <p class="note">Your U.S. House seat was vacant when we checked.</p>
-      {/if}
-      {#if number}
-        <p class="note">
-          Some states drew new districts for the 2026 election. If yours did,
-          <a
-            href="https://www.house.gov/representatives/find-your-representative"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="text-primary underline"
-          >
-            confirm your member at House.gov
-          </a>.
-        </p>
-      {/if}
-    </li>
-    {#if data.governor || statewide?.length}
-      <li id="your-state">
-        <h2 class="level">Statewide</h2>
-        <PeopleList
-          people={[
-            ...(data.governor ? [data.governor] : []),
-            ...(statewide ?? []),
-          ]}
-          {today}
-        />
-      </li>
-    {/if}
-    {#if areas && hasLocal}
+  <div class="page-container py-8 sm:py-10">
+    <ol class="ladder">
       <li>
-        <h2 class="level">Your state legislators</h2>
-        <PeopleList
-          people={legislature.flatMap(({ title, people }) =>
-            people.map((person) => ({
-              ...person,
-              role: `${title}, ${person.role}`,
-            })),
-          )}
-          {today}
-          layout="feature"
-        />
-        {#each missingSeats as seat (seat.title)}
-          <p class="note">
-            {seat.district
-              ? `We have no ${seat.title.toLowerCase()} on file for District ${seat.district.toUpperCase()}. The seat may be vacant.`
-              : `The lookup did not say which ${seat.title.toLowerCase()} is yours.`}
-          </p>
-        {/each}
-        <p class="note">
-          These are the newest district lines. If yours just changed, the member
-          for your old district serves until the new term starts.
-        </p>
+        <h2 class="level">President and Vice President</h2>
+        <div class="min-w-0">
+          <PeopleList people={data.national} {today} />
+        </div>
       </li>
-      {#each levels as { id, heading, place, link, missing, pending } (id)}
-        <li {id}>
-          <h2 class="level">{heading}</h2>
-          {#if place}
-            <YourPlace {place} code={data.code} {today} />
-          {:else if county && pending && !failed}
-            <p class="note" role="status">Loading…</p>
-          {:else if link}
+      <li id="your-congress">
+        <h2 class="level">Your members of Congress</h2>
+        <div class="min-w-0">
+          <PeopleList people={congress} {today} layout="feature" />
+          {#if !seat}
             <p class="note">
-              {failed ? "We could not load these officials here." : ""}
+              We have no House member on file for this district.
+            </p>
+          {:else if !seat.person}
+            <p class="note">Your U.S. House seat was vacant when we checked.</p>
+          {/if}
+          {#if number}
+            <p class="note">
+              Some states drew new districts for the 2026 election. If yours
+              did,
               <a
-                {...documentLink(placePath(data.code, link[0]))}
+                href="https://www.house.gov/representatives/find-your-representative"
+                target="_blank"
+                rel="noopener noreferrer"
                 class="text-primary underline"
               >
-                See who serves {link[1]}
-              </a>
+                confirm your member at House.gov
+              </a>.
             </p>
-          {:else}
-            <p class="note">{missing}</p>
           {/if}
-        </li>
-      {/each}
-    {:else}
-      <li>
-        <h2 class="level">State legislature, county, city and schools</h2>
-        <p class="max-w-3xl text-sm leading-6 text-content-muted">
-          Our lookup finds your congressional district but not these smaller
-          areas, so we can’t say which of them are yours.
-          {#if hasPlaces}
-            <a href="#places" class="text-primary underline">
-              Choose your place from the list
-            </a>
-            to see who serves there.
-          {:else}
-            We have not collected these officials for {data.name} yet.
-          {/if}
-        </p>
+        </div>
       </li>
+      {#if data.governor || statewide?.length}
+        <li id="your-state">
+          <h2 class="level">Statewide</h2>
+          <div class="min-w-0">
+            <PeopleList
+              people={[
+                ...(data.governor ? [data.governor] : []),
+                ...(statewide ?? []),
+              ]}
+              {today}
+            />
+          </div>
+        </li>
+      {/if}
+      {#if areas && hasLocal}
+        <li>
+          <h2 class="level">Your state legislators</h2>
+          <div class="min-w-0">
+            <PeopleList
+              people={legislature.flatMap(({ title, people }) =>
+                people.map((person) => ({
+                  ...person,
+                  role: `${title}, ${person.role}`,
+                })),
+              )}
+              {today}
+              layout="feature"
+            />
+            {#each missingSeats as seat (seat.title)}
+              <p class="note">
+                {seat.district
+                  ? `We have no ${seat.title.toLowerCase()} on file for District ${seat.district.toUpperCase()}. The seat may be vacant.`
+                  : `The lookup did not say which ${seat.title.toLowerCase()} is yours.`}
+              </p>
+            {/each}
+            <p class="note">
+              These are the newest district lines. If yours just changed, the
+              member for your old district serves until the new term starts.
+            </p>
+          </div>
+        </li>
+        {#each levels as { id, heading, place, link, missing, pending } (id)}
+          <li {id}>
+            <h2 class="level">{heading}</h2>
+            <div class="min-w-0">
+              {#if place}
+                <YourPlace {place} code={data.code} {today} />
+              {:else if county && pending && !failed}
+                <p class="note" role="status">Loading…</p>
+              {:else if link}
+                <p class="note">
+                  {failed ? "We could not load these officials here." : ""}
+                  <a
+                    {...documentLink(placePath(data.code, link[0]))}
+                    class="text-primary underline"
+                  >
+                    See who serves {link[1]}
+                  </a>
+                </p>
+              {:else}
+                <p class="note">{missing}</p>
+              {/if}
+            </div>
+          </li>
+        {/each}
+      {:else}
+        <li>
+          <h2 class="level">State legislature, county, city and schools</h2>
+          <div class="min-w-0">
+            <p class="max-w-3xl text-sm leading-6 text-content-muted">
+              Our lookup finds your congressional district but not these smaller
+              areas, so we can’t say which of them are yours.
+              {#if hasPlaces}
+                <a href="#places" class="text-primary underline">
+                  Choose your place from the list
+                </a>
+                to see who serves there.
+              {:else}
+                We have not collected these officials for {data.name} yet.
+              {/if}
+            </p>
+          </div>
+        </li>
+      {/if}
+    </ol>
+    {#if areas && hasLocal}
+      <p class="mt-6 max-w-3xl text-sm leading-6 text-content-muted">
+        You can save or share this page’s link. It names the districts and
+        places above, not your address.
+      </p>
     {/if}
-  </ol>
-  {#if areas && hasLocal}
-    <p class="mt-6 max-w-3xl text-sm leading-6 text-content-muted">
-      You can save or share this page’s link. It names the districts and places
-      above, not your address.
-    </p>
-  {/if}
+    <div class="mt-8 space-y-6"><slot /></div>
+  </div>
 </section>
 
 <style lang="postcss">
@@ -316,8 +337,14 @@
     scroll-margin-top: calc(var(--site-header-height, 0px) + 1rem);
   }
 
+  .ladder > li {
+    @apply grid gap-x-10 gap-y-3 border-t border-stroke py-8 first:border-t-0 first:pt-0 lg:grid-cols-[13rem_minmax(0,1fr)];
+  }
+
+  /* The level's name stays beside its people while they scroll. */
   .level {
-    @apply mb-3 text-lg font-semibold text-content;
+    @apply text-lg font-semibold leading-6 text-content lg:sticky lg:self-start;
+    top: calc(var(--site-header-height, 0px) + 1rem);
   }
 
   .note {

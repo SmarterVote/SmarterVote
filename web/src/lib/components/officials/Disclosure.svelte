@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * A titled card that opens. Built on <details>, so it works without
+   * A titled row that opens, for use inside a card. Built on <details>, so it works without
    * JavaScript; a link to its id opens it.
    */
   import { onMount } from "svelte";
@@ -23,7 +23,7 @@
   });
 </script>
 
-<details {id} class="card" bind:open>
+<details {id} class="not-first:border-t not-first:border-stroke" bind:open>
   <summary>
     <span class="min-w-0 flex-1">
       <h3 class="inline text-base font-semibold text-content">{heading}</h3>
@@ -38,7 +38,7 @@
     {/if}
     <span class="toggle" aria-hidden="true"></span>
   </summary>
-  <div class="border-t border-stroke p-3 sm:p-4"><slot /></div>
+  <div class="px-4 pb-5 pt-2 sm:px-5"><slot /></div>
 </details>
 
 <style lang="postcss">
@@ -49,7 +49,11 @@
   }
 
   summary {
-    @apply flex min-h-14 cursor-pointer list-none items-center gap-3 rounded-xl px-4 py-2 hover:bg-surface-alt;
+    @apply flex min-h-14 cursor-pointer list-none items-center gap-3 px-4 py-2 sm:px-5 hover:bg-surface-alt;
+  }
+
+  summary:focus-visible {
+    outline-offset: -2px;
   }
 
   summary::-webkit-details-marker {

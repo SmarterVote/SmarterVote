@@ -2,7 +2,12 @@
   /** Sections of officials with their gaps spelled out. */
   import PeopleGroups from "./PeopleGroups.svelte";
   import PeopleList from "./PeopleList.svelte";
-  import { sectionPeople, type PeopleSection } from "$lib/officials/pages";
+  import {
+    sectionPeople,
+    sharedPhone,
+    type PeopleSection,
+  } from "$lib/officials/pages";
+  import { phoneHref } from "$lib/officials/terms";
 
   export let sections: readonly PeopleSection[];
   export let today: string;
@@ -12,12 +17,23 @@
 </script>
 
 {#each sections.filter((section) => !empty.includes(section)) as section (section.id)}
+  {@const shared = sharedPhone(section.people)}
   <section
     id={section.id}
     class="people-section"
     aria-labelledby="{section.id}-heading"
   >
-    <h2 id="{section.id}-heading" class="h-section">{section.heading}</h2>
+    <div class="flex flex-wrap items-center justify-between gap-x-6">
+      <h2 id="{section.id}-heading" class="h-section">{section.heading}</h2>
+      {#if shared}
+        <a
+          href={phoneHref(shared)}
+          class="inline-flex min-h-11 items-center text-sm font-semibold text-primary"
+        >
+          Call their office: {shared}
+        </a>
+      {/if}
+    </div>
     {#if section.notes.length > 0}
       <p class="mt-2 max-w-3xl text-sm leading-6 text-content-muted">
         {section.notes.join(" ")}
@@ -27,7 +43,12 @@
       {#if section.groups}
         <PeopleGroups groups={section.groups} {today} />
       {:else}
-        <PeopleList people={section.people} {today} layout="table" />
+        <PeopleList
+          people={section.people}
+          hidePhone={shared !== null}
+          {today}
+          layout={section.id === "leader" ? "feature" : "grid"}
+        />
       {/if}
     </div>
   </section>

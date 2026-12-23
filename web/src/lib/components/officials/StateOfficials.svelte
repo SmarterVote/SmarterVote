@@ -3,6 +3,7 @@
   import AsOfNotice from "./AsOfNotice.svelte";
   import Breadcrumbs from "./Breadcrumbs.svelte";
   import Disclosure from "./Disclosure.svelte";
+  import OfficialsHero from "./OfficialsHero.svelte";
   import PeopleList from "./PeopleList.svelte";
   import PeopleSections from "./PeopleSections.svelte";
   import SectionNav from "./SectionNav.svelte";
@@ -15,7 +16,12 @@
     PlaceTuple,
     StatePageData,
   } from "$lib/officials/pages";
-  import { documentLink, placePath, statePath } from "$lib/officials/paths";
+  import {
+    OFFICIALS_PATH,
+    documentLink,
+    placePath,
+    statePath,
+  } from "$lib/officials/paths";
   import { formatOfficialDate, todayIso } from "$lib/officials/terms";
   import { normalizeDistrictCode } from "$lib/services/electionLookup";
   import { normalizeSearchText } from "$lib/utils/search";
@@ -77,10 +83,19 @@
       places: group.places.filter(([, name]) => matches(name, wanted)),
     }))
     .filter((group) => group.places.length > 0);
+  const FOUND_LIMIT = 12;
+  $: foundPlaces = foundGroups
+    .flatMap((group) => group.places)
+    .slice(0, FOUND_LIMIT);
   $: foundUncollected = wanted
     ? data.uncollected.filter((name) => matches(name, wanted)).slice(0, 5)
     : [];
   $: foundCount = foundGroups.reduce((n, group) => n + group.places.length, 0);
+
+  /** The offices we are missing someone for; complete lists need no mention. */
+  $: gaps = data.coverage.filter(
+    ({ text }) => !/^([\d,]+) of \1 seats$/.test(text),
+  );
 
   $: hasLocal = data.localAsOf !== null;
   $: congressHeading = data.governor ? "Governor and Congress" : "Congress";
@@ -93,7 +108,6 @@
       .filter((section) => sectionPeople(section).length > 0)
       .map(({ id, heading }) => ({ id, label: heading })),
     ...(placeGroups.length > 0 ? [{ id: "places", label: placesHeading }] : []),
-    ...(hasLocal ? [{ id: "coverage", label: "Coverage" }] : []),
   ];
 </script>
 
@@ -132,12 +146,9 @@
   </p>
 {/snippet}
 
-<div class="state-page page-container py-4 sm:py-6">
-  <Breadcrumbs />
-
+<div class="state-page">
   {#if district}
-    <YourOfficials {data} {district} {areas} {today} />
-    <div class="mt-10 space-y-8">
+    <YourOfficials {data} {district} {areas} {today}>
       {#if !hasLocal}{@render gap()}{/if}
       <a
         {...documentLink(statePath(data.code))}
@@ -147,23 +158,77 @@
         <UiIcon name="arrow-right" size="sm" />
       </a>
       {@render correction()}
-    </div>
+    </YourOfficials>
   {:else}
-    <header class="mt-3 max-w-3xl">
-      <h1 class="h-page">{data.name} officials</h1>
-      <p class="mt-2 text-base text-content-muted">
+    <OfficialsHero title="{data.name} officials">
+      <Breadcrumbs slot="before" />
+      <p class="mt-3 text-lg text-content-muted">
         {hasLocal
           ? "From Congress down to local offices."
           : `${data.governor ? "Governor and members" : "Members"} of Congress.`}
-        Checked {formatOfficialDate(data.asOf)}.
       </p>
-    </header>
+      {#if placeGroups.length > 0 && ready}
+        <div class="mt-6 max-w-xl">
+          <label for="place-filter" class="text-sm font-semibold text-content">
+            Find your {placeWord}
+          </label>
+          <input
+            id="place-filter"
+            type="search"
+            autocomplete="off"
+            placeholder="Type a name"
+            bind:value={placeQuery}
+            class="mt-2 min-h-12 w-full rounded-lg border border-stroke bg-surface px-4 text-base text-content focus:border-primary-500 focus:outline-hidden focus:ring-2 focus:ring-primary-500"
+          />
+          <p class="sr-only" role="status" aria-live="polite">
+            {wanted
+              ? `${foundCount} ${foundCount === 1 ? "place" : "places"} found`
+              : ""}
+          </p>
+        </div>
+        {#if wanted}
+          <ul class="mt-3 flex flex-wrap gap-2" data-testid="places-found">
+            {#each foundPlaces as [slug, name] (slug)}
+              <li>
+                <a {...documentLink(placePath(data.code, slug))} class="found">
+                  {name}
+                </a>
+              </li>
+            {/each}
+          </ul>
+          {#if foundCount > foundPlaces.length}
+            <p class="mt-3 text-sm text-content-muted">
+              And {foundCount - foundPlaces.length} more. Keep typing to narrow the
+              list.
+            </p>
+          {/if}
+          {#each foundUncollected as name}
+            <p class="mt-3 text-sm text-content-muted">
+              {name}: we know this place but have not found its officials yet.
+            </p>
+          {/each}
+          {#if foundCount + foundUncollected.length === 0}
+            <p class="mt-3 text-sm text-content-muted">
+              No place in our {data.name} list matches “{placeQuery.trim()}”.
+            </p>
+          {/if}
+        {/if}
+      {/if}
+      <p class="mt-3 text-sm text-content-muted">
+        <a
+          href="{OFFICIALS_PATH}#find"
+          class="inline-flex min-h-11 items-center font-semibold text-primary"
+        >
+          {placeGroups.length > 0 ? "Or enter" : "Enter"} your address to see only
+          yours
+        </a>
+      </p>
+      <SectionNav slot="nav" links={sectionLinks} />
+    </OfficialsHero>
 
-    <div class="mt-5"><SectionNav links={sectionLinks} /></div>
-
-    <div class="mt-8 space-y-12">
+    <div class="page-container space-y-14 py-10">
       <section id="congress" class="anchor" aria-labelledby="congress-heading">
-        <h2 id="congress-heading" class="h-section mb-3">{congressHeading}</h2>
+        <h2 id="congress-heading" class="h-section mb-4">{congressHeading}</h2>
         <div class="space-y-4">
           <AsOfNotice
             people={[...leaders, ...members]}
@@ -174,7 +239,7 @@
             <PeopleList people={leaders} {today} layout="feature" />
           {/if}
           {#if data.house.length > 0}
-            <h3 class="h-card pt-2">U.S. House</h3>
+            <h3 class="h-card pt-4">U.S. House</h3>
             <PeopleList people={members} {today} />
             {#each vacantSeats as seat}
               <p class="text-sm text-content-muted">
@@ -190,87 +255,51 @@
       {#if placeGroups.length > 0}
         <section id="places" class="anchor" aria-labelledby="places-heading">
           <h2 id="places-heading" class="h-section">{placesHeading}</h2>
-          {#if ready}
-            <div class="mt-3 max-w-xl">
-              <label
-                for="place-filter"
-                class="text-sm font-semibold text-content"
-              >
-                Find your {placeWord}
-              </label>
-              <input
-                id="place-filter"
-                type="search"
-                autocomplete="off"
-                bind:value={placeQuery}
-                class="mt-2 min-h-12 w-full rounded-lg border border-stroke bg-surface px-4 text-base text-content focus:border-primary-500 focus:outline-hidden focus:ring-2 focus:ring-primary-500"
-              />
-            </div>
-            <p class="sr-only" role="status" aria-live="polite">
-              {wanted
-                ? `${foundCount} ${foundCount === 1 ? "place" : "places"} found`
-                : ""}
-            </p>
-          {/if}
-          {#if wanted}
-            {#each foundGroups as group (group.id)}
-              <h3 class="h-card mt-6">{group.heading}</h3>
-              {@render placeList(group.places)}
-            {/each}
-            {#each foundUncollected as name}
-              <p class="mt-3 text-sm text-content-muted">
-                {name}: we know this place but have not found its officials yet.
-              </p>
-            {/each}
-            {#if foundCount + foundUncollected.length === 0}
-              <p class="mt-4 text-sm text-content-muted">
-                No place in our {data.name} list matches “{placeQuery.trim()}”.
-              </p>
-            {/if}
-          {:else}
+          <div class="card mt-3 overflow-hidden">
             {#each placeGroups as group (group.id)}
-              <div class="mt-3">
-                <Disclosure
-                  id={group.id}
-                  heading={group.heading}
-                  count={group.places.length}
-                >
-                  {@render placeList(group.places)}
-                </Disclosure>
-              </div>
+              <Disclosure
+                id={group.id}
+                heading={group.heading}
+                count={group.places.length}
+              >
+                {@render placeList(group.places)}
+              </Disclosure>
             {/each}
-          {/if}
+          </div>
         </section>
       {/if}
 
-      {#if hasLocal}
-        <section
-          id="coverage"
-          class="anchor"
-          aria-labelledby="coverage-heading"
-        >
-          <h2 id="coverage-heading" class="h-section">How complete this is</h2>
-          <p class="mt-2 max-w-3xl text-sm leading-6 text-content-muted">
-            Local governments publish their officials unevenly. This is how much
-            we had found by {formatOfficialDate(data.localAsOf)}. An office not
-            shown here may still exist.
-          </p>
-          {#if data.coverage.length > 0}
-            <dl class="card mt-4 grid gap-x-8 px-4 py-2 sm:grid-cols-2 sm:px-6">
-              {#each data.coverage as line (line.label)}
+      {#if !hasLocal}
+        {@render gap()}
+      {:else if gaps.length > 0}
+        <div class="card overflow-hidden">
+          <Disclosure
+            id="coverage"
+            heading="What may be missing"
+            detail="Local governments publish their officials unevenly."
+          >
+            <p class="max-w-3xl text-sm leading-6 text-content-muted">
+              This is what we had found by {formatOfficialDate(data.localAsOf)}.
+              An office not shown here may still exist.
+            </p>
+            <dl class="mt-2 grid gap-x-8 sm:grid-cols-2">
+              {#each gaps as line (line.label)}
                 <div class="coverage-line">
                   <dt class="font-medium text-content">{line.label}</dt>
                   <dd class="text-right text-content-muted">{line.text}</dd>
                 </div>
               {/each}
             </dl>
-          {/if}
-        </section>
-      {:else}
-        {@render gap()}
+          </Disclosure>
+        </div>
       {/if}
 
-      {@render correction()}
+      <p class="text-sm text-content-subtle">
+        Checked {formatOfficialDate(data.asOf)}.
+        <a href="/corrections/" class="text-primary underline">
+          Report a correction
+        </a>.
+      </p>
     </div>
   {/if}
 </div>
@@ -299,6 +328,10 @@
 
   .place-link {
     @apply flex min-h-11 items-center rounded-lg px-2 text-sm text-content no-underline wrap-break-word hover:bg-surface-alt hover:text-primary;
+  }
+
+  .found {
+    @apply inline-flex min-h-11 items-center rounded-full border border-white/35 bg-white/10 px-4 text-sm font-medium text-content no-underline hover:bg-white/20;
   }
 
   .coverage-line {

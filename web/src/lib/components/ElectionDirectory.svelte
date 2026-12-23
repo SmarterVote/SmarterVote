@@ -260,10 +260,10 @@
 <div class="page-container py-8 sm:py-10">
   <!-- Hero -->
   <header class="text-center mb-8 sm:mb-10 flex flex-col items-center">
-    <h1 class="h-page mb-3">Explore elections.</h1>
+    <h1 class="h-page mb-3">2026 candidate guides</h1>
     <p class="text-base sm:text-lg text-content-muted max-w-xl mx-auto mb-6">
-      Browse sourced candidate research for U.S. House, Senate, and governor
-      races by state, office, or candidate.
+      Browse our sourced, pre-election research on U.S. House, Senate, and
+      governor races by state, office, or candidate.
     </p>
 
     <!-- Hero Search Bar -->

@@ -11,6 +11,7 @@ import type {
 } from "$lib/types";
 import type { Official, OfficialSource } from "./types";
 import type { Jurisdiction, StateOfficial } from "./state-types";
+import type { OfficeElection } from "./elections";
 import type {
   OfficialAction,
   OfficialResearchDocument,
@@ -98,6 +99,8 @@ export interface OfficialView {
   history: ProfilePeriod[];
   links: OfficialSource[];
   sources: OfficialSource[];
+  /** Term limits and election cycle; null when we have no rule for the office. */
+  election: OfficeElection | null;
 }
 
 const FEDERAL_DESCRIPTIONS: Record<Official["office"], string> = {
@@ -112,7 +115,10 @@ const FEDERAL_DESCRIPTIONS: Record<Official["office"], string> = {
   governor: "Heads the state's executive branch and signs or vetoes its laws.",
 };
 
-export function federalView(official: Official): OfficialView {
+export function federalView(
+  official: Official,
+  election: OfficeElection | null = null,
+): OfficialView {
   const stateName = officialStateName(official.state);
   return {
     slug: official.slug,
@@ -158,6 +164,7 @@ export function federalView(official: Official): OfficialView {
     })),
     links: official.links,
     sources: official.sources,
+    election,
   };
 }
 
@@ -171,6 +178,7 @@ export function stateOfficialView(
   state: string,
   place: Jurisdiction | undefined,
   ownPage: boolean,
+  election: OfficeElection | null = null,
 ): OfficialView {
   const parents: PlaceLink[] = [
     { name: officialStateName(state) ?? state, href: statePath(state) },
@@ -210,6 +218,7 @@ export function stateOfficialView(
     history: [],
     links: official.links,
     sources: official.sources,
+    election,
   };
 }
 

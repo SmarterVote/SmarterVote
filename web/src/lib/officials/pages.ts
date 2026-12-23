@@ -26,7 +26,8 @@ import {
   compareSeatText,
   type OfficeSection,
 } from "./offices";
-import { placePath, statePath } from "./paths";
+import { OFFICIALS_PATH, placePath, statePath } from "./paths";
+import { phoneHref } from "./terms";
 
 /** One person in a list. `role` says only what the heading above does not. */
 export interface PersonRow {
@@ -155,7 +156,6 @@ export interface OfficialsHomeData {
   states: StateTile[];
   house: { members: number; vacant: number };
   senateVacant: number;
-  /** State and local officials on file, and the states they are in. */
   /** States with more than federal officials, and the levels found there. */
   local: { states: string[]; levels: string[] };
 }
@@ -199,6 +199,59 @@ export function officialsHome(
         ),
       ).map(([, word]) => word),
     },
+  };
+}
+
+/** The number everyone in a list gives, to show once instead of on each. */
+export function sharedPhone(people: readonly PersonRow[]): string | null {
+  const numbers = new Set(people.map(({ phone }) => phone));
+  const [number] = numbers;
+  return people.length > 1 && numbers.size === 1 && phoneHref(number)
+    ? number!
+    : null;
+}
+
+/** What the site's home page says about officials. */
+export interface HomeOfficials {
+  /** Codes of the states where we have local officials. */
+  localStates: string[];
+  groups: Array<{ name: string; count: number; detail: string; href: string }>;
+}
+
+export function homeOfficials(
+  file: OfficialsFile,
+  states: readonly StateData[],
+): HomeOfficials {
+  const count = (office: Official["office"]) =>
+    file.officials.filter((official) => official.office === office).length;
+  return {
+    localStates: states.map(({ file: state }) => state.state),
+    groups: [
+      {
+        name: "Senators",
+        count: count("us_senate"),
+        detail: "Two for each state",
+        href: `${OFFICIALS_PATH}#senate`,
+      },
+      {
+        name: "Representatives",
+        count: count("us_house"),
+        detail: "U.S. House, by state and district",
+        href: `${OFFICIALS_PATH}#house`,
+      },
+      {
+        name: "Governors",
+        count: count("governor"),
+        detail: "States and territories",
+        href: `${OFFICIALS_PATH}#governor`,
+      },
+      ...states.map(({ file: state }) => ({
+        name: `${officialStateName(state.state)} officials`,
+        count: state.officials.length,
+        detail: "State, county, city and school",
+        href: statePath(state.state),
+      })),
+    ],
   };
 }
 

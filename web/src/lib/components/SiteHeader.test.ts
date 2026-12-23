@@ -189,7 +189,7 @@ describe("SiteHeader navigation", () => {
     const { container } = renderHeader();
     const input = searchBox(container);
 
-    await type(input, "Missouri");
+    await type(input, "Missouri U.S. Senate");
     await fireEvent.keyDown(input, { key: "ArrowDown" });
     await fireEvent.keyDown(input, { key: "Enter" });
 
@@ -282,7 +282,7 @@ describe("SiteHeader keyboard navigation", () => {
   it("steps backwards through results once one is highlighted", async () => {
     const { container } = renderHeader();
     const input = searchBox(container);
-    await type(input, "Missouri");
+    await type(input, "Missouri U.S. Senate");
 
     // Down to the race (0), down to the candidate (1), up back to the race (0).
     await fireEvent.keyDown(input, { key: "ArrowDown" });
@@ -572,10 +572,10 @@ describe("SiteHeader global shortcuts", () => {
   it("marks the current section's nav link with aria-current", () => {
     const { getByRole } = renderHeader();
     expect(
-      getByRole("link", { name: "Elections" }).getAttribute("aria-current"),
+      getByRole("link", { name: "2026 election" }).getAttribute("aria-current"),
     ).toBe("page");
     expect(
-      getByRole("link", { name: "Forecast" }).getAttribute("aria-current"),
+      getByRole("link", { name: "Officials" }).getAttribute("aria-current"),
     ).toBeNull();
   });
 
@@ -608,7 +608,7 @@ describe("SiteHeader result options", () => {
     expect(goto).toHaveBeenCalledWith("/elections/?q=Missouri");
   });
 
-  it("offers browse and address links when nothing matches", async () => {
+  it("offers elections and officials when nothing matches", async () => {
     const { container, getByRole } = renderHeader();
     await type(searchBox(container), "zzzz-no-match");
 
@@ -620,8 +620,8 @@ describe("SiteHeader result options", () => {
       ).toBe("/elections/"),
     );
     expect(
-      getByRole("link", { name: "Find races by address" }).getAttribute("href"),
-    ).toBe("/my-ballot/");
+      getByRole("link", { name: "Find your officials" }).getAttribute("href"),
+    ).toBe("/officials/#find");
   });
 
   it("ranks a state's Senate race ahead of its House seats", async () => {
@@ -650,7 +650,9 @@ describe("SiteHeader result options", () => {
 
     await waitFor(() =>
       expect(
-        container.querySelector("#site-search-option-0")?.textContent,
+        container.querySelector(
+          '[aria-labelledby="site-search-group-elections"] [role="option"]',
+        )?.textContent,
       ).toContain("Texas U.S. Senate"),
     );
   });
@@ -685,27 +687,27 @@ describe("SiteHeader officials", () => {
       text: group.textContent,
     }));
     expect(groups.map((group) => group.label)).toEqual([
-      "Candidates",
       "Current officials",
+      "Candidates",
     ]);
-    expect(groups[1].text).toContain("U.S. Senator, Missouri · Democratic");
+    expect(groups[0].text).toContain("U.S. Senator, Missouri · Democratic");
   });
 
   it("walks every option in order and opens the official's profile", async () => {
     indexOfficials.value = officials;
     const { container, input } = await search("Missouri");
     const options = [...container.querySelectorAll('[role="option"]')];
-    // Race, senator, representative, the state's page, "See all".
+    // Senator, representative, the state's page, race, "See all".
     expect(options.map((option) => option.id)).toEqual(
       [0, 1, 2, 3, 4].map((n) => `site-search-option-${n}`),
     );
 
-    for (let i = 0; i < 3; i += 1)
+    for (let i = 0; i < 2; i += 1)
       await fireEvent.keyDown(input, { key: "ArrowDown" });
     expect(input.getAttribute("aria-activedescendant")).toBe(
-      "site-search-option-2",
+      "site-search-option-1",
     );
-    expect(options[2].getAttribute("aria-selected")).toBe("true");
+    expect(options[1].getAttribute("aria-selected")).toBe("true");
     await fireEvent.keyDown(input, { key: "Enter" });
 
     expect(goto).toHaveBeenCalledWith("/officials/sam-poe-mo/");

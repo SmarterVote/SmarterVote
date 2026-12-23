@@ -15,7 +15,7 @@ describe("homepage explainer sections", () => {
     expect(steps).toHaveLength(3);
     expect(steps.map((step) => step.querySelector("h3")?.textContent)).toEqual([
       "Find",
-      "Compare",
+      "Read",
       "Inspect",
     ]);
     expect(steps[2].textContent).toContain("03");

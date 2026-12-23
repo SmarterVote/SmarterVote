@@ -150,6 +150,16 @@ def test_malformed_url_is_repaired_or_dropped():
     assert gen.clean_url("mailto:a@example.gov") is None
 
 
+def test_resident_commissioner_serves_four_years():
+    halves = [
+        term(state="PR", district=0, start="2021-01-03", end="2023-01-03"),
+        term(state="PR", district=0, start="2023-01-03", end="2025-01-03"),
+        term(state="PR", district=0, start="2025-01-03", end="2027-01-03"),
+    ]
+    built = gen.to_terms(person(terms=halves))
+    assert [(item["start"], item["end"]) for item in built] == [("2021-01-03", "2025-01-03"), ("2025-01-03", "2029-01-03")]
+
+
 def test_continuous_service():
     def since(*terms):
         built = gen.to_terms(person(terms=list(terms)))
