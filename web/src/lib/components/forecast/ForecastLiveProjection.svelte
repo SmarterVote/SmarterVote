@@ -41,6 +41,10 @@
   $: asOf = formatTime(projection.as_of ?? resultsUpdatedAt);
   $: swingNote = swingPosteriorNote(swingPosterior);
   $: governors = activeTab === "governors";
+  // Every race is decided, so nothing here is a projection any more.
+  $: final =
+    projection.total_count > 0 &&
+    projection.called_count >= projection.total_count;
   $: copy = controlCopy(activeTab);
   // Name the office so this chamber's count is not confused with the swing
   // note's all-office count of calls.
@@ -65,7 +69,9 @@
   data-testid="forecast-live-projection"
 >
   <div class="flex flex-wrap items-baseline justify-between gap-2">
-    <h2 id="forecast-live-heading" class="h-section">Live projection</h2>
+    <h2 id="forecast-live-heading" class="h-section">
+      {final ? "Final result" : "Results so far"}
+    </h2>
     <span class="text-xs font-semibold text-content-subtle">
       {projection.called_count} of {projection.total_count}
       {officeLabel} races called
@@ -77,7 +83,11 @@
       class="rounded-xl border border-stroke bg-surface-alt/40 p-3 text-center"
     >
       <div class="mb-1 text-xs font-semibold text-content-subtle">
-        {copy.chanceLabel}
+        {final
+          ? governors
+            ? "Most governorships"
+            : "Control"
+          : copy.chanceLabel}
       </div>
       <div
         class={`text-xl font-bold tabular-nums ${
@@ -88,9 +98,13 @@
               : "text-content"
         }`}
       >
-        {formatLiveControlProbability(projection.control_probability)}
+        {final
+          ? party
+          : formatLiveControlProbability(projection.control_probability)}
       </div>
-      <div class="mt-0.5 text-xs text-content-muted">{party}</div>
+      {#if !final}
+        <div class="mt-0.5 text-xs text-content-muted">{party}</div>
+      {/if}
       {#if preElectionParty && typeof preElectionProbability === "number"}
         <div
           class="mt-1 text-xs text-content-subtle"
@@ -107,7 +121,7 @@
     >
       {#if governors}
         <div class="mb-1 text-xs font-semibold text-content-subtle">
-          Projected governorships
+          {final ? "Governorships" : "Projected governorships"}
         </div>
         <div
           class="text-xl font-bold text-content tabular-nums"
@@ -117,7 +131,7 @@
         </div>
       {:else}
         <div class="mb-1 text-xs font-semibold text-content-subtle">
-          Most likely exact split
+          {final ? "Final split" : "Most likely exact split"}
         </div>
         <div class="text-xl font-bold text-content tabular-nums">
           {outcome.key || "—"}
@@ -134,13 +148,17 @@
         totalSeats={projection.total_seats}
         threshold={projection.threshold}
         label={governors
-          ? "Live projected governorships"
-          : "Live projected seats"}
+          ? final
+            ? "Final governorships"
+            : "Projected governorships"
+          : final
+            ? "Final seats"
+            : "Projected seats"}
       />
     </div>
   {/if}
 
-  {#if swingNote}
+  {#if swingNote && !final}
     <p
       class="mt-3 text-xs font-medium text-content-subtle"
       data-testid="forecast-live-swing"
@@ -150,7 +168,9 @@
   {/if}
 
   <p class="mt-3 text-xs text-content-muted">
-    {#if swingNote}
+    {#if final}
+      Every {officeLabel} race has been called.
+    {:else if swingNote}
       Called races count as decided; all other races use the pre-election
       forecast, shifted by the national swing the calls point to.
     {:else}

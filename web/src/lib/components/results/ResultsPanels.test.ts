@@ -56,6 +56,25 @@ describe("ResultsLatestCalls", () => {
 });
 
 describe("ResultsKeyRaces", () => {
+  it("mentions counting only while a race is still being counted", () => {
+    const race = {
+      id: "mi-senate-2026",
+      title: "Michigan U.S. Senate",
+      office: "senate" as const,
+      leader: "Mallory McMorrow",
+      party: "Democratic",
+      margin: 1.24,
+      pctReporting: 99,
+    };
+    const { unmount } = render(ResultsKeyRaces, {
+      races: [{ ...race, group: "called" }],
+    });
+    expect(screen.getByText("Closest races first")).toBeTruthy();
+    unmount();
+    render(ResultsKeyRaces, { races: [{ ...race, group: "counting" }] });
+    expect(screen.getByText(/Still counting first/)).toBeTruthy();
+  });
+
   it("shows leader, margin and share counted", () => {
     render(ResultsKeyRaces, {
       races: [

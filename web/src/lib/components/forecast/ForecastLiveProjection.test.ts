@@ -110,7 +110,7 @@ describe("formatLiveControlProbability", () => {
 describe("ForecastLiveProjection", () => {
   it("shows the live odds, the likeliest split, and how many races are called", () => {
     render(ForecastLiveProjection, { props: { projection: senate } });
-    expect(screen.getByText("Live projection")).toBeTruthy();
+    expect(screen.getByText("Results so far")).toBeTruthy();
     expect(screen.getByText("4 of 35 Senate races called")).toBeTruthy();
     expect(screen.getByText("62.0%")).toBeTruthy();
     expect(screen.getByText("Republican")).toBeTruthy();
@@ -144,9 +144,9 @@ describe("ForecastLiveProjection", () => {
         preElectionParty: "Democratic",
       },
     });
-    expect(screen.getByText("Live projected seats")).toBeTruthy();
+    expect(screen.getByText("Projected seats")).toBeTruthy();
     expect(
-      screen.getByRole("img", { name: /^Live projected seats: Democratic 49/ }),
+      screen.getByRole("img", { name: /^Projected seats: Democratic 49/ }),
     ).toBeTruthy();
     expect(
       screen.getByTestId("forecast-live-pre-election").textContent,
@@ -273,5 +273,24 @@ describe("fetchLiveForecastSnapshot", () => {
       throw new Error("timeout");
     }) as unknown as typeof fetch;
     expect(await fetchLiveForecastSnapshot(failing)).toBeNull();
+  });
+
+  it("drops the odds and projection wording once every race is called", () => {
+    render(ForecastLiveProjection, {
+      props: {
+        projection: { ...senate, called_count: 35, control_probability: 1 },
+        swingPosterior: {
+          calls: 35,
+          mean_logit: 0.4,
+          direction: "Republican",
+        } as never,
+      },
+    });
+    expect(screen.getByText("Final result")).toBeTruthy();
+    expect(screen.getByText("Final split")).toBeTruthy();
+    expect(screen.getByText("Final seats")).toBeTruthy();
+    expect(screen.getByText(/Every Senate race has been called/)).toBeTruthy();
+    expect(screen.queryByText(/project|chance|100%/i)).toBeNull();
+    expect(screen.queryByTestId("forecast-live-swing")).toBeNull();
   });
 });

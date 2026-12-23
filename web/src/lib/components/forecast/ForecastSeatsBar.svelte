@@ -6,7 +6,7 @@
   export let projectedSeats: Record<string, number>;
   export let totalSeats: number;
   export let threshold: number;
-  /** Heading above the bar; the live projection names itself "Live projected seats". */
+  /** Heading above the bar; the results card passes "Projected seats" or "Final seats". */
   export let label = "Projected seats";
 
   $: copy = controlCopy(activeTab);
