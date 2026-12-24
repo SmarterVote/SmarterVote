@@ -1,6 +1,6 @@
 """Inherited source timestamps must be repaired, not just newly written ones."""
 
-from pipeline_client.agent.agent import _sanitize_source_last_accessed
+from pipeline_client.agent.normalize import _sanitize_source_last_accessed
 
 
 def test_repairs_the_retrieval_status_value_copied_into_last_accessed():

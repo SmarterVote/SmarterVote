@@ -66,11 +66,7 @@ function matchesTerm(
   return false;
 }
 
-/**
- * Searchable fields normalized once up front. Normalization dominates the cost
- * of matching, so callers that search the same records on every keystroke
- * should build these when the records load, not per query.
- */
+/** Fields normalized once: normalizing dominates matching, so build these on load, not per query. */
 export interface SearchDoc {
   text: string;
   tokens: string[];
@@ -89,12 +85,4 @@ export function prepareSearchDoc(
 export function matchesSearchDoc(terms: string[], doc: SearchDoc): boolean {
   if (terms.length === 0 || doc.tokens.length === 0) return false;
   return terms.every((term) => matchesTerm(term, doc.tokens, doc.text));
-}
-
-/** Match every query term anywhere across the supplied searchable fields. */
-export function matchesSearchQuery(
-  query: string,
-  ...values: Array<string | null | undefined>
-): boolean {
-  return matchesSearchDoc(getSearchTokens(query), prepareSearchDoc(...values));
 }

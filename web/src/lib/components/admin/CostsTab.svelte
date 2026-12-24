@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { analyticsService } from "$lib/services/analyticsService";
+  import { errorMessage } from "./format";
   import type {
     GcpCostSummary,
     PipelineMetricsSummary,
@@ -107,8 +108,7 @@
 
   function reason(result: PromiseSettledResult<unknown>): string {
     if (result.status !== "rejected") return "";
-    const r = result.reason;
-    return r instanceof Error ? r.message : String(r);
+    return errorMessage(result.reason);
   }
 
   async function load() {

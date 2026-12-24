@@ -26,11 +26,9 @@ resource "google_project_iam_member" "pipeline_job_firestore" {
 #           artifacts/.
 #   WRITES  drafts/<race>.json       AgentHandler._upload_to_gcs (overwrite)
 #           retired/<race>/<ts>.json AgentHandler._archive_gcs_version (copy)
-#           checkpoints/<run>.json   handoff checkpoint in AgentHandler
-#           artifacts/<id>.json      GCPStorageBackend.save_artifact
-#   (GCPStorageBackend.save_race_json -> races/ and save_web_content ->
-#   <race>/<kind>/ exist but have no callers; they are intentionally not
-#   granted.) No GCS deletes; overwriting drafts/ needs objects.delete, which
+#           checkpoints/<run>.json   queue_processor._save_handoff
+#           artifacts/<id>.json      artifacts.save_run_artifact
+#   No GCS deletes; overwriting drafts/ needs objects.delete, which
 #   objectAdmin carries within the condition.
 #
 # Bucket IAM Conditions require uniform bucket-level access, which
@@ -45,7 +43,7 @@ resource "google_project_iam_member" "pipeline_job_firestore" {
 # brief 403; prefer applying with no runner="cloud_run" runs in flight. The
 # local Docker worker uses developer ADC and is unaffected.
 locals {
-  pipeline_job_write_prefixes = ["drafts/", "retired/", "checkpoints/", "artifacts/"]
+  pipeline_job_write_prefixes = ["drafts/", "official_drafts/", "retired/", "checkpoints/", "artifacts/"]
 }
 
 resource "google_storage_bucket_iam_member" "pipeline_job_storage_read" {
@@ -61,7 +59,7 @@ resource "google_storage_bucket_iam_member" "pipeline_job_storage" {
 
   condition {
     title       = "pipeline-job-write-prefixes"
-    description = "Pipeline job may write only ${join(", ", local.pipeline_job_write_prefixes)}; never races/ or summaries.json."
+    description = "Pipeline job may write only ${join(", ", local.pipeline_job_write_prefixes)}; never races/, officials/ or summaries.json."
     expression = join(" || ", [
       for prefix in local.pipeline_job_write_prefixes :
       "resource.name.startsWith(\"projects/_/buckets/${google_storage_bucket.sv_data.name}/objects/${prefix}\")"

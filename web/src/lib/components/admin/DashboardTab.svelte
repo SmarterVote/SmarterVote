@@ -18,7 +18,9 @@
   import type { AnalyticsOverview, TrafficAnalytics } from "$lib/types";
   import type { RaceRecord } from "$lib/types";
 
-  // Register Chart.js components once
+  import Spinner from "./Spinner.svelte";
+  import { pageviewsByRace } from "./raceTraffic";
+
   ChartJS.register(
     CategoryScale,
     LinearScale,
@@ -84,8 +86,9 @@
     },
   };
 
-  // Traffic grouped by race path.
-  $: raceRequests = aggregateRaceTraffic(traffic?.top_pages ?? []);
+  $: raceRequests = [...pageviewsByRace(traffic?.top_pages ?? [])]
+    .map(([race_id, requests_24h]) => ({ race_id, requests_24h }))
+    .sort((a, b) => b.requests_24h - a.requests_24h);
 
   // Discovery-only races
   let allRaces: RaceRecord[] = [];
@@ -289,19 +292,6 @@
           hour: "numeric",
         });
   }
-
-  function aggregateRaceTraffic(pages: { name: string; pageviews: number }[]) {
-    const totals = new Map<string, number>();
-    for (const page of pages) {
-      const match = page.name.match(/^\/races\/([^/?#]+)/);
-      if (!match) continue;
-      const raceId = decodeURIComponent(match[1]);
-      totals.set(raceId, (totals.get(raceId) ?? 0) + page.pageviews);
-    }
-    return [...totals.entries()]
-      .map(([race_id, requests_24h]) => ({ race_id, requests_24h }))
-      .sort((a, b) => b.requests_24h - a.requests_24h);
-  }
 </script>
 
 <!-- Time range selector -->
@@ -332,26 +322,7 @@
 {#if loading}
   <div class="flex items-center justify-center py-16">
     <div class="flex items-center space-x-3 text-content-subtle">
-      <svg
-        class="animate-spin h-5 w-5"
-        xmlns="http://www.w3.org/2000/svg"
-        fill="none"
-        viewBox="0 0 24 24"
-      >
-        <circle
-          class="opacity-25"
-          cx="12"
-          cy="12"
-          r="10"
-          stroke="currentColor"
-          stroke-width="4"
-        />
-        <path
-          class="opacity-75"
-          fill="currentColor"
-          d="m4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-        />
-      </svg>
+      <Spinner class="h-5 w-5" />
       <span>Loading dashboard...</span>
     </div>
   </div>

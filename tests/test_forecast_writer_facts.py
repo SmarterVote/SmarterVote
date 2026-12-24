@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import pytest
 
-from pipeline_client.agent.agent import _build_run_audit
-from pipeline_client.agent.phases.forecast import forecast_facts_block, poll_facts
+from pipeline_client.agent.phases.forecast_facts import forecast_facts_block, poll_facts
+from pipeline_client.agent.run_audit import build_run_audit
 from shared.run_health import RunHealthStatus, compute_run_health_verdict
 from tests.test_forecast_panel_phase import WRITER, _fake_loop, _race, _run, _writer_args
 
@@ -177,5 +177,5 @@ async def test_a_repair_that_still_fails_falls_back_and_degrades_the_run_after_e
     assert "Calls the open seat a Democratic hold." in failures[0]["detail"]
     verdict = compute_run_health_verdict(race, should_review=False)
     assert verdict.status == RunHealthStatus.DEGRADED
-    audit = _build_run_audit(None, race)
+    audit = build_run_audit(None, race)
     assert any("did not pass its fact-check after one revision" in note for note in audit["forecast_changes"])

@@ -9,19 +9,17 @@ import {
   forecastWinnerParty,
   normalizeForecastParty,
   parseSeatDistributionKey,
+  ratingCompetitiveness,
   type ForecastTab,
 } from "$lib/utils/forecast";
+import { formatWinProbability } from "./format";
 import { GOVERNOR_HOLDOVERS, SENATE_HOLDOVERS } from "./holdovers";
 import { raceDisplayTitle } from "./raceTitle";
 import { STATE_NAMES_BY_CODE } from "./states";
 
 type ControlParty = "Democratic" | "Republican" | "Other";
 
-/**
- * Wording for "who wins" on each tab. The House and Senate are chambers with a
- * majority to control; the governorships are 50 separate offices, so that tab
- * talks about holding most governorships instead of "control" or a "majority".
- */
+/** Governorships are 50 separate offices, so that tab never says "control" or "majority". */
 export interface ControlCopy {
   /** Label over the headline probability tile. */
   chanceLabel: string;
@@ -69,12 +67,7 @@ export function controlCopy(tab: ForecastTab): ControlCopy {
   };
 }
 
-/**
- * Compact race label for badges and cards: "AZ-01" for a House district,
- * "AK-AL" for an at-large seat, and the state code ("TX") otherwise. Parsed
- * from the stable race id (`az-house-01-2026`), so it never depends on the
- * free-text jurisdiction. Returns null when the id has no state prefix.
- */
+/** "AZ-01", "AK-AL" or "TX", parsed from the race id; null when the id has no state prefix. */
 export function raceShortLabel(race: {
   id?: string | null;
   office?: string | null;
@@ -95,30 +88,8 @@ export function raceShortLabel(race: {
   return state;
 }
 
-/**
- * Display name for an office in compact subtitles: the many spellings in the
- * data ("United States House of Representatives", "U.S. Representative",
- * "Governor of Ohio") collapse to "U.S. House", "U.S. Senate", "Governor".
- */
-export function officeDisplayName(office: string | null | undefined): string {
-  const value = (office ?? "").trim();
-  const o = value.toLowerCase();
-  if (!o) return "";
-  if (o.startsWith("state ")) return value;
-  if (o.includes("senate") || o.includes("senator")) return "U.S. Senate";
-  if (o.includes("house") || o.includes("representative")) return "U.S. House";
-  if (o.includes("lieutenant governor")) return "Lieutenant Governor";
-  if (o.includes("governor") || o.includes("gubernatorial")) return "Governor";
-  return value;
-}
-
-/**
- * Model text sometimes arrives with JSON escapes left in (`\"Medicare for
- * Y'all\"`). Strip the stray backslashes before rendering.
- */
-// One display sanitizer for the whole site (unescapes leaked JSON quotes and
-// drops inline "(https://…)" citations); re-exported for existing importers.
-export { cleanDisplayText } from "$lib/utils/racePage";
+// Search and other callers import both office labels from here.
+export { officeDisplayName } from "./office";
 
 export function partyClass(party: string): string {
   if (party === "Democratic") return "text-blue-600 dark:text-blue-400";
@@ -166,12 +137,21 @@ export function forecastMarginText(forecast: {
   return `${leader} +${Math.abs(margin).toFixed(1)} pts`;
 }
 
+const NEUTRAL_BADGE = "bg-slate-500! text-white!";
+
 function forecastBadgeClass(rating: ForecastRating | null | undefined): string {
   return rating?.endsWith("_d")
     ? "bg-blue-600! text-white!"
     : rating?.endsWith("_r")
       ? "bg-red-600! text-white!"
-      : "bg-slate-500! text-white!";
+      : NEUTRAL_BADGE;
+}
+
+function holdoverFill(parties: ("Democratic" | "Republican")[]): string {
+  if (new Set(parties).size > 1) return SPLIT_HOLDOVER_FILL;
+  return parties[0] === "Democratic"
+    ? "var(--color-holdover-d)"
+    : "var(--color-holdover-r)";
 }
 
 function forecastDetails(
@@ -187,7 +167,7 @@ function forecastDetails(
     };
   }
   const winProbText = forecast.win_probability
-    ? ` (${Math.round(forecast.win_probability * 100)}% prob.)`
+    ? ` (${formatWinProbability(forecast.win_probability)} prob.)`
     : "";
   const projected =
     forecast.predicted_winner_name ||
@@ -210,18 +190,6 @@ export function colorForRating(
 ): string {
   if (!rating) return NO_FORECAST_FILL;
   return `var(--color-${rating.replace("_", "-")})`;
-}
-
-export function ratingCompetitiveness(
-  rating: ForecastRating | null | undefined,
-): number {
-  if (!rating) return 5;
-  if (rating === "tossup") return 0;
-  if (rating.startsWith("tilt_")) return 1;
-  if (rating.startsWith("lean_")) return 2;
-  if (rating.startsWith("likely_")) return 3;
-  if (rating.startsWith("safe_")) return 4;
-  return 5;
 }
 
 export function summarizeStateForecast(stateRaces: RaceSummary[]) {
@@ -252,10 +220,9 @@ export function summarizeStateForecast(stateRaces: RaceSummary[]) {
       const party = normalizeForecastParty(
         forecast.predicted_winner_party,
         forecast.party_probabilities,
-        race.candidates,
       );
       const winProb = forecast.win_probability
-        ? `, ${Math.round(forecast.win_probability * 100)}% ${
+        ? `, ${formatWinProbability(forecast.win_probability)} ${
             party === "Democratic" ? "D" : party === "Republican" ? "R" : party
           }`
         : "";
@@ -266,29 +233,12 @@ export function summarizeStateForecast(stateRaces: RaceSummary[]) {
   };
 }
 
-export function probability(value?: number | null): string {
-  if (value === undefined || value === null) return "n/a";
-  // Clamp before rounding: 0.996 must read ">99%", never "100%" (no race is a
-  // certainty), and 0.004 must read "<1%", never "0%".
-  if (value >= 0.995) return ">99%";
-  if (value < 0.005) return "<1%";
-  return `${Math.round(value * 100)}%`;
-}
-
 export function probabilityOneDecimal(value?: number | null): string {
   if (value === undefined || value === null) return "n/a";
   return `${(value * 100).toFixed(1)}%`;
 }
 
-/**
- * A single chamber/control probability for display, to one decimal place so it
- * matches the model narrative, which quotes control odds to one decimal.
- *
- * Do not format the halves of a complementary set (D / R control) one at a
- * time with this: each side rounds independently, so 0.25% / 99.75% shows as
- * 0.3% / 99.8%. Use {@link controlProbabilities}, which derives the last value
- * as the complement of the others.
- */
+/** One control probability to one decimal. For D and R together use {@link controlProbabilities}. */
 export function controlProbability(value?: number | null): string {
   if (value === undefined || value === null) return "n/a";
   if (value >= 0.9995) return ">99.9%";
@@ -303,13 +253,8 @@ function formatTenths(tenths: number): string {
 }
 
 /**
- * Format a set of probabilities that together cover every outcome (D / R
- * control, or D / split / R) so the displayed values always add up to 100%.
- *
- * Every value but the last is rounded to one decimal; the last is shown as
- * 100 − (the sum of the displayed others). If the values do not actually sum
- * to 1 (missing or partial data) each is formatted on its own instead, since a
- * complement would then invent a number.
+ * Labels for probabilities covering every outcome: the last is 100 minus the
+ * others so they add up. Partial data is formatted value by value.
  */
 export function controlProbabilities(
   values: readonly (number | null | undefined)[],
@@ -461,15 +406,6 @@ export function buildSeatOutcomeChart(
   };
 }
 
-/** Returns a URL's hostname (without a leading "www.") for compact source display. */
-export function getHostname(urlString: string): string {
-  try {
-    return new URL(urlString).hostname.replace(/^www\./, "");
-  } catch {
-    return "Source Link";
-  }
-}
-
 export interface StateTooltip {
   title: string;
   subtitle?: string;
@@ -483,11 +419,7 @@ export interface StateMapData {
   tooltips: Record<string, StateTooltip>;
 }
 
-/**
- * Builds the per-state fill colors and hover tooltips for the electoral map,
- * for a given chamber tab. Handles holdover seats (no election this cycle) as well
- * as active races with or without a published forecast.
- */
+/** Per-state fills and hover tooltips for the electoral map. */
 export function buildStateMapData(
   races: RaceSummary[],
   activeTab: ForecastTab,
@@ -505,17 +437,45 @@ export function buildStateMapData(
     activeRaces.map(getRaceState).filter(Boolean) as string[],
   );
 
+  if (activeTab === "house") {
+    for (const state of activeStates) {
+      const stateRaces = activeRaces.filter((h) => getRaceState(h) === state);
+      const count = stateRaces.length;
+      const summary = summarizeStateForecast(stateRaces);
+      const forecast = summary.primary?.forecast;
+      const rating = controlRating(forecast);
+
+      colors[state] = colorForRating(rating);
+      tooltips[state] = {
+        title: state,
+        subtitle: `${count} House race${count > 1 ? "s" : ""} in scope`,
+        badge: forecast
+          ? `Closest race: ${formatRating(rating)}`
+          : `${summary.forecastedCount}/${count} Forecasted`,
+        badgeClass: forecast ? forecastBadgeClass(rating) : NEUTRAL_BADGE,
+        details: [
+          ...(summary.details.length > 0
+            ? [
+                ...summary.details,
+                `${summary.competitiveCount} competitive forecasted seat${
+                  summary.competitiveCount === 1 ? "" : "s"
+                }`,
+              ]
+            : ["No published model forecasts yet"]),
+          "Click state to filter races below",
+        ],
+      };
+    }
+    return { colors, tooltips };
+  }
+
   if (activeTab === "governors") {
-    // Process holdovers
     for (const [state, party] of Object.entries(GOVERNOR_HOLDOVERS)) {
-      colors[state] =
-        party === "Democratic"
-          ? "var(--color-holdover-d)"
-          : "var(--color-holdover-r)";
+      colors[state] = holdoverFill([party]);
       tooltips[state] = {
         title: state,
         subtitle: noElection,
-        badge: `${party === "Democratic" ? "Democratic" : "Republican"} holdover`,
+        badge: `${party} holdover`,
         badgeClass:
           party === "Democratic"
             ? "bg-blue-600/90! text-white!"
@@ -523,166 +483,49 @@ export function buildStateMapData(
         details: ["Incumbent Governor holds seat"],
       };
     }
-
-    // Process active races
-    for (const r of activeRaces) {
-      const state = getRaceState(r);
-      if (!state) continue;
-
-      if (r.forecast) {
-        const rating = controlRating(r.forecast);
-        colors[state] = colorForRating(rating);
-        const { lead, rationale } = forecastDetails(
-          r.forecast,
-          isUncontestedForecastRace(r),
-        );
-        tooltips[state] = {
-          title: state,
-          subtitle: `${cyclePrefix}Governor Race`,
-          badge: isUncontestedForecastRace(r)
-            ? "Uncontested"
-            : formatRating(rating),
-          badgeClass: forecastBadgeClass(rating),
-          details: rationale ? [...lead, rationale] : lead,
-        };
-      } else {
-        colors[state] = NO_FORECAST_FILL;
-        tooltips[state] = {
-          title: state,
-          subtitle: `${cyclePrefix}Governor Race`,
-          badge: "No forecast yet",
-          badgeClass: "bg-slate-500! text-white!",
-          details: ["No published model forecasts yet"],
-        };
-      }
-    }
-  } else if (activeTab === "senate") {
-    // Process holdovers
-    for (const [state, parties] of Object.entries(SENATE_HOLDOVERS)) {
-      const isActive = activeStates.has(state);
-      const holdoverSeats = isActive ? parties.slice(0, 1) : parties;
-
-      if (!isActive) {
-        if (holdoverSeats.length === 2) {
-          const p1 = holdoverSeats[0];
-          const p2 = holdoverSeats[1];
-          if (p1 === p2) {
-            colors[state] =
-              p1 === "Democratic"
-                ? "var(--color-holdover-d)"
-                : "var(--color-holdover-r)";
-          } else {
-            colors[state] = SPLIT_HOLDOVER_FILL;
-          }
-        } else {
-          colors[state] =
-            holdoverSeats[0] === "Democratic"
-              ? "var(--color-holdover-d)"
-              : "var(--color-holdover-r)";
-        }
-
-        const seatStrings = holdoverSeats.map((p) =>
-          p === "Democratic" ? "Democratic" : "Republican",
-        );
-        tooltips[state] = {
-          title: state,
-          subtitle: noElection,
-          badge: `${holdoverSeats.length} holdover seat${
-            holdoverSeats.length > 1 ? "s" : ""
-          }`,
-          badgeClass: "bg-slate-500! text-white!",
-          details: seatStrings.map((s, idx) => `Seat ${idx + 1}: ${s}`),
-        };
-      }
-    }
-
-    // Process active races
-    for (const r of activeRaces) {
-      const state = getRaceState(r);
-      if (!state) continue;
-
-      const parties = SENATE_HOLDOVERS[state] || [];
-      const holdoverSeat = parties.length > 0 ? parties[0] : null;
-
-      const holdoverDetail = holdoverSeat
-        ? `Holdover seat: ${
-            holdoverSeat === "Democratic" ? "Democratic" : "Republican"
-          }`
-        : null;
-
-      if (r.forecast) {
-        const rating = controlRating(r.forecast);
-        colors[state] = colorForRating(rating);
-        const { lead, rationale } = forecastDetails(
-          r.forecast,
-          isUncontestedForecastRace(r),
-        );
-        const details = [...lead];
-        if (holdoverDetail) details.push(holdoverDetail);
-        if (rationale) details.push(rationale);
-
-        tooltips[state] = {
-          title: state,
-          subtitle: `${cyclePrefix}Senate Election`,
-          badge: isUncontestedForecastRace(r)
-            ? "Uncontested"
-            : formatRating(rating),
-          badgeClass: forecastBadgeClass(rating),
-          details,
-        };
-      } else {
-        colors[state] = NO_FORECAST_FILL;
-        const details = ["No published model forecasts yet"];
-        if (holdoverDetail) details.push(holdoverDetail);
-        tooltips[state] = {
-          title: state,
-          subtitle: `${cyclePrefix}Senate Election`,
-          badge: "No forecast yet",
-          badgeClass: "bg-slate-500! text-white!",
-          details,
-        };
-      }
-    }
   } else {
-    // House
-    const states = new Set(
-      activeRaces.map(getRaceState).filter(Boolean) as string[],
-    );
-    for (const state of states) {
-      if (!state) continue;
-
-      const stateRaces = activeRaces.filter((h) => getRaceState(h) === state);
-      const count = stateRaces.length;
-      const summary = summarizeStateForecast(stateRaces);
-
-      colors[state] = summary.primary?.forecast
-        ? colorForRating(controlRating(summary.primary.forecast))
-        : NO_FORECAST_FILL;
-
+    for (const [state, parties] of Object.entries(SENATE_HOLDOVERS)) {
+      if (activeStates.has(state)) continue;
+      colors[state] = holdoverFill(parties);
       tooltips[state] = {
         title: state,
-        subtitle: `${count} House race${count > 1 ? "s" : ""} in scope`,
-        badge: summary.primary?.forecast
-          ? `Closest race: ${formatRating(controlRating(summary.primary.forecast))}`
-          : `${summary.forecastedCount}/${count} Forecasted`,
-        badgeClass: summary.primary?.forecast
-          ? forecastBadgeClass(controlRating(summary.primary.forecast))
-          : "bg-slate-500! text-white!",
-        details:
-          summary.details.length > 0
-            ? [
-                ...summary.details,
-                `${summary.competitiveCount} competitive forecasted seat${
-                  summary.competitiveCount === 1 ? "" : "s"
-                }`,
-                "Click state to filter races below",
-              ]
-            : [
-                "No published model forecasts yet",
-                "Click state to filter races below",
-              ],
+        subtitle: noElection,
+        badge: `${parties.length} holdover seat${parties.length > 1 ? "s" : ""}`,
+        badgeClass: NEUTRAL_BADGE,
+        details: parties.map((party, idx) => `Seat ${idx + 1}: ${party}`),
       };
     }
+  }
+
+  for (const race of activeRaces) {
+    const state = getRaceState(race);
+    if (!state) continue;
+    const uncontested = isUncontestedForecastRace(race);
+    const rating = controlRating(race.forecast);
+    const { lead, rationale } = race.forecast
+      ? forecastDetails(race.forecast, uncontested)
+      : { lead: ["No published model forecasts yet"], rationale: "" };
+    const holdover =
+      activeTab === "senate" ? SENATE_HOLDOVERS[state]?.[0] : undefined;
+
+    colors[state] = colorForRating(rating);
+    tooltips[state] = {
+      title: state,
+      subtitle:
+        cyclePrefix +
+        (activeTab === "senate" ? "Senate Election" : "Governor Race"),
+      badge: !race.forecast
+        ? "No forecast yet"
+        : uncontested
+          ? "Uncontested"
+          : formatRating(rating),
+      badgeClass: forecastBadgeClass(rating),
+      details: [
+        ...lead,
+        ...(holdover ? [`Holdover seat: ${holdover}`] : []),
+        ...(rationale ? [rationale] : []),
+      ],
+    };
   }
 
   return { colors, tooltips };

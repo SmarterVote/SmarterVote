@@ -4,6 +4,7 @@ import {
   candidateSlug,
   careerYears,
   formatModelName,
+  formatWinProbability,
   legacyCandidateSlug,
   matchesCandidateSlug,
 } from "./format";
@@ -134,5 +135,43 @@ describe("careerYears", () => {
     );
     expect(careerYears({ start_year: null, end_year: null })).toBe("");
     expect(careerYears({})).toBe("");
+  });
+});
+
+describe("formatWinProbability", () => {
+  it.each([
+    [undefined, "n/a"],
+    [null, "n/a"],
+    [Number.NaN, "n/a"],
+  ])("renders %s as n/a", (value, expected) => {
+    expect(formatWinProbability(value as number | null | undefined)).toBe(
+      expected,
+    );
+  });
+
+  // Certainty is never claimed: 1 and 0 are clamped to >99% / <1%, because a
+  // forecast that says "100%" reads as a promise rather than an estimate.
+  it.each([
+    [1, ">99%"],
+    [1.2, ">99%"],
+    [0, "<1%"],
+    [-0.5, "<1%"],
+    // Values that would round to 100% / 0% are clamped too.
+    [0.996, ">99%"],
+    [0.995, ">99%"],
+    [0.004, "<1%"],
+  ])("clamps %s to %s", (value, expected) => {
+    expect(formatWinProbability(value)).toBe(expected);
+  });
+
+  it.each([
+    [0.5, "50%"],
+    [0.674, "67%"],
+    [0.675, "68%"],
+    [0.009, "1%"],
+    [0.994, "99%"],
+    [0.005, "1%"],
+  ])("rounds %s to %s", (value, expected) => {
+    expect(formatWinProbability(value)).toBe(expected);
   });
 });

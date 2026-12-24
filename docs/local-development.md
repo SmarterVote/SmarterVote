@@ -62,19 +62,11 @@ Expected services:
 | ---------------- | ----- | ------------------------------------------------------------- |
 | Web              | 5173  | SvelteKit app                                                 |
 | Races API        | 8080  | Production-shaped API used by the frontend                    |
-| Pipeline dev API | 8001  | Local-only in-process agent runner                            |
 | MCP server       | stdio | Optional local assistant/tool integration backed by Races API |
 
 ## Manual Start
 
-Terminal 1, pipeline dev API:
-
-```powershell
-.venv\Scripts\Activate.ps1
-python -m uvicorn pipeline_client.backend.main:app --host 0.0.0.0 --port 8001 --reload
-```
-
-Terminal 2, races API:
+Terminal 1, races API:
 
 ```powershell
 .venv\Scripts\Activate.ps1
@@ -83,7 +75,7 @@ python -m uvicorn main:app --app-dir services/races-api --host 0.0.0.0 --port 80
 
 The `services/races-api` directory is not currently an importable Python package because of the hyphen in its name, so use `--app-dir` for local uvicorn runs.
 
-Terminal 3, web:
+Terminal 2, web:
 
 ```powershell
 cd web
@@ -158,9 +150,8 @@ The launcher requires local `gcloud` auth with access to `races-api-admin-key-de
 - Homepage: `http://localhost:5173`
 - Admin dashboard: `http://localhost:5173/admin/pipeline`
 - Races API health: `http://localhost:8080/health`
-- Pipeline dev API health: `http://localhost:8001/health`
 
-The admin UI should target `races-api` for production-shaped admin behavior. The pipeline dev API is retained only for local direct runs and debugging.
+The admin UI should target `races-api` for production-shaped admin behavior. To run the agent directly, without the queue, use `python -m pipeline_client.agent <race_id>`.
 
 Admin race list behavior:
 
@@ -240,4 +231,4 @@ Remove-Item -Recurse -Force data\cache
 
 ## Production Notes
 
-In production, the admin dashboard queues races through `services/races-api`. Items default to `runner=local` and are claimed by the workstation Docker worker (`WORKER_GIT_COMMIT=$(git rev-parse HEAD) docker compose -f docker-compose.worker.yml up -d --build`); `runner=cloud_run` instead starts a one-shot Cloud Run Job using the same shared worker and `AgentHandler`. The local pipeline API does not run in production.
+In production, the admin dashboard queues races through `services/races-api`. Items default to `runner=local` and are claimed by the workstation Docker worker (`WORKER_GIT_COMMIT=$(git rev-parse HEAD) docker compose -f docker-compose.worker.yml up -d --build`); `runner=cloud_run` instead starts a one-shot Cloud Run Job using the same shared worker and `AgentHandler`.

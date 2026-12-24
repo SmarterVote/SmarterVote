@@ -7,7 +7,7 @@ test("global navigation and search stay accessible and within the viewport", asy
   await page.waitForLoadState("networkidle");
 
   const search = page.getByRole("combobox", {
-    name: "Search elections and candidates",
+    name: "Search elections, candidates and officials",
   });
   if ((page.viewportSize()?.width ?? 0) < 1024) {
     await page.getByRole("button", { name: "Open search" }).click();
@@ -53,7 +53,7 @@ test("election directory and ballot lookup render their primary controls", async
 }) => {
   await page.goto("/elections/");
   await expect(
-    page.getByRole("heading", { name: /explore elections/i }),
+    page.getByRole("heading", { name: /candidate guides/i }),
   ).toBeVisible();
 
   await page.goto("/my-ballot/");

@@ -2,7 +2,10 @@ import { cleanup, fireEvent, render, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MODEL_CATALOG } from "$lib/config/modelCatalog";
 import ForecastsTab from "./ForecastsTab.svelte";
-import type { PipelineApiService } from "$lib/services/pipelineApiService";
+import {
+  ApiError,
+  type PipelineApiService,
+} from "$lib/services/pipelineApiService";
 
 /**
  * ForecastsTab receives its service as a prop, so no module mocking is needed —
@@ -321,7 +324,7 @@ describe("ForecastsTab load and generate safety", () => {
     const service = makeService({
       getChamberForecastDraft: vi
         .fn()
-        .mockRejectedValue(new Error("HTTP 404: no draft")),
+        .mockRejectedValue(new ApiError(404, "HTTP 404: no draft")),
     });
     const { container } = await renderLoaded(service);
 

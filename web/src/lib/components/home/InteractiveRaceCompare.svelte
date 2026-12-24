@@ -4,14 +4,12 @@
   import UiIcon from "$lib/components/UiIcon.svelte";
   import type { PublicRaceResult, Race } from "$lib/types";
   import { newestResult, resultGroup } from "$lib/utils/results";
-  import { neutralCandidateOrder } from "$lib/utils/candidates";
+  import { activeCandidates } from "$lib/utils/candidates";
   import { candidateSlug } from "$lib/utils/format";
   import { scrollBehavior } from "$lib/utils/motion";
-  import {
-    cleanDisplayText,
-    officeDisplayName,
-    raceShortLabel,
-  } from "$lib/utils/forecastPresentation";
+  import { raceShortLabel } from "$lib/utils/forecastPresentation";
+  import { officeDisplayName } from "$lib/utils/office";
+  import { cleanDisplayText } from "$lib/utils/racePage";
 
   /**
    * Some stored stance text still carries JSON escapes (`\"Medicare for
@@ -46,9 +44,7 @@
     selectedId = races[0].id;
   $: selectedIndex = races.findIndex((race) => race.id === selectedId);
   $: selectedRace = cleanStrings(races[selectedIndex] ?? races[0]);
-  $: candidates = neutralCandidateOrder(
-    selectedRace?.candidates.filter((candidate) => !candidate.withdrawn),
-  );
+  $: candidates = activeCandidates(selectedRace?.candidates);
   // After a race is called the comparison's forecast row becomes a record of
   // what was expected, and the result leads.
   $: currentResult = selectedRace

@@ -60,7 +60,6 @@ Test-Resource "Races API" "gcloud run services describe races-api-$Environment -
 Write-Host ""
 Write-Host "Validating Storage Buckets" -ForegroundColor Cyan
 Test-Resource "Data Bucket" "gsutil ls gs://$projectId-sv-data-$Environment"
-Test-Resource "ChromaDB Bucket" "gsutil ls gs://$projectId-chroma-storage-$Environment"
 
 # Test Secret Manager
 Write-Host ""

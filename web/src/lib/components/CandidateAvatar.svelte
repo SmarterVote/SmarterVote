@@ -66,7 +66,7 @@
   @reference "../../app.css";
 
   .candidate-avatar {
-    @apply shrink-0 border border-stroke object-cover;
+    @apply shrink-0 border border-stroke bg-surface-alt object-cover;
     /* A parent may resize responsively by setting --avatar-display-size. */
     width: var(--avatar-display-size, var(--avatar-size));
     height: var(--avatar-display-size, var(--avatar-size));

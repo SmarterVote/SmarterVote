@@ -1,6 +1,6 @@
 import { render } from "@testing-library/svelte";
 import { describe, it, expect } from "vitest";
-import CardTestWrapper from "./CardTestWrapper.svelte";
+import CardTestWrapper from "./testing/CardTestWrapper.svelte";
 
 describe("Card", () => {
   it("renders slot content and merges classes", () => {

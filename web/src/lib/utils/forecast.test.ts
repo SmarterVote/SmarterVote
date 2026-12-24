@@ -11,7 +11,7 @@ import {
   FORECAST_RATING_ORDER,
   electionCycleYear,
   ratingSortIndex,
-  ratingSortValue,
+  ratingCompetitiveness,
   officeGroup,
   fallbackPartyForRace,
   parseForecastTab,
@@ -45,19 +45,7 @@ describe("forecast utilities", () => {
       normalizeForecastParty(null, { Democratic: 0.45, Republican: 0.55 }),
     ).toBe("Republican");
 
-    // The incumbent's party is not a forecast: with no party or probability
-    // data the winner is unknown, which this display wrapper buckets as Other.
-    expect(
-      normalizeForecastParty(null, null, [
-        { name: "Alice", party: "Democratic", incumbent: true },
-      ]),
-    ).toBe("Other");
-    expect(
-      normalizeForecastParty(null, null, [
-        { name: "Bob", party: "Republican", incumbent: true },
-      ]),
-    ).toBe("Other");
-
+    // No party or probability data: the winner is unknown, bucketed as Other.
     expect(normalizeForecastParty(null)).toBe("Other");
   });
 
@@ -818,7 +806,7 @@ describe("summary forecasts without a rating", () => {
 
   it("sorts a missing rating after every rated race", () => {
     expect(ratingSortIndex(null)).toBe(FORECAST_RATING_ORDER.length);
-    expect(ratingSortValue(undefined)).toBe(5);
+    expect(ratingCompetitiveness(undefined)).toBe(5);
   });
 });
 
@@ -916,5 +904,32 @@ describe("same-party contests for chamber control", () => {
         filterRating: "likely_safe",
       }).map((race) => race.id),
     ).toEqual(["ca-house-07-2026", "ca-house-40-2026"]);
+  });
+});
+
+describe("ratingCompetitiveness", () => {
+  // Lower is more competitive; the ordering drives "closest race" selection.
+  it("orders ratings from tossup outward", () => {
+    const order = [
+      "tossup",
+      "tilt_d",
+      "lean_r",
+      "likely_d",
+      "safe_r",
+    ] as ForecastRating[];
+    const scores = order.map(ratingCompetitiveness);
+
+    expect(scores).toEqual([0, 1, 2, 3, 4]);
+    expect([...scores].sort((a, b) => a - b)).toEqual(scores);
+  });
+
+  it("scores an unknown rating as least competitive", () => {
+    expect(ratingCompetitiveness("other" as ForecastRating)).toBe(5);
+  });
+
+  it("scores both parties of a band identically", () => {
+    expect(ratingCompetitiveness("lean_d" as ForecastRating)).toBe(
+      ratingCompetitiveness("lean_r" as ForecastRating),
+    );
   });
 });

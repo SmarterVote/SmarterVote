@@ -1,7 +1,6 @@
 <script lang="ts">
   import type { Source } from "../types";
-  import { isExternalUrl } from "$lib/utils/url";
-  import { sourceHostname } from "$lib/utils/racePage";
+  import { hostname, isExternalUrl } from "$lib/utils/url";
 
   export let source: Source;
   export let text: string | undefined = undefined;
@@ -9,7 +8,7 @@
   // Only allow valid http/https URLs to prevent javascript: XSS and prerender crawler crashes.
   $: safeUrl = isExternalUrl(source.url) ? source.url.trim() : undefined;
 
-  $: domain = sourceHostname(source.url);
+  $: domain = hostname(source.url, source.url);
 </script>
 
 {#if safeUrl}

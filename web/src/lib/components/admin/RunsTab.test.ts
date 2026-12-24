@@ -1,8 +1,9 @@
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  PipelineApiService,
-  QueueItem,
+import {
+  ApiError,
+  type PipelineApiService,
+  type QueueItem,
 } from "$lib/services/pipelineApiService";
 import type {
   PipelineMetricsSummary,
@@ -58,6 +59,11 @@ const mockRuns: RunHistoryItem[] = [
     steps: [],
   } as unknown as RunHistoryItem,
 ];
+
+function apiError(status: number, statusText: string, detail: string) {
+  const body = JSON.stringify({ detail });
+  return new ApiError(status, `HTTP ${status}: ${statusText}. ${body}`, body);
+}
 
 describe("RunsTab", () => {
   let analyticsService: {
@@ -278,9 +284,7 @@ describe("RunsTab", () => {
   it("explains a 409 instead of deleting an already-finished run", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     apiService.cancelRun.mockRejectedValue(
-      new Error(
-        'HTTP 409: Conflict. {"detail":"Run is not active (status: completed)"}',
-      ),
+      apiError(409, "Conflict", "Run is not active (status: completed)"),
     );
     const module = await import("./RunsTab.svelte");
     const { getByRole, findByRole } = render(module.default, {
@@ -399,7 +403,7 @@ describe("RunsTab", () => {
   it("falls back to the active queue item when a collapsed continuation row 404s", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
     apiService.cancelRun.mockRejectedValue(
-      new Error('HTTP 404: Not Found. {"detail":"Run not found"}'),
+      apiError(404, "Not Found", "Run not found"),
     );
     const module = await import("./RunsTab.svelte");
     const collapsed = {

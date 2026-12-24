@@ -11,7 +11,7 @@
         </h2>
       </div>
       <ol class="grid gap-8 sm:grid-cols-3">
-        {#each [["Find", "See the elections that apply to your address."], ["Compare", "Explore structured positions, experience, and donors."], ["Inspect", "Open the original sources and verify each claim."]] as step, index}
+        {#each [["Find", "Enter your address to see who holds each office."], ["Read", "See their positions, their record, and how to reach them."], ["Inspect", "Open the original sources and verify each claim."]] as step, index}
           <li
             class="relative border-t-2 border-primary-600 pt-5 dark:border-primary-400"
           >

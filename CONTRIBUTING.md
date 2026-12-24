@@ -6,7 +6,7 @@ Thanks for helping improve Smarter.vote. This document covers how to open issues
 
 ### Before you open an issue
 
-1. **Search first.** Check [open and closed issues](https://github.com/loukotaj/SmarterVote/issues?q=is%3Aissue) before submitting. Duplicate issues will be closed without action.
+1. **Search first.** Check [open and closed issues](https://github.com/SmarterVote/SmarterVote/issues?q=is%3Aissue) before submitting. Duplicate issues will be closed without action.
 2. **Use the right template.** Pick the template that matches your report - it collects the information needed to act on it quickly.
 3. **One issue per topic.** Don't bundle multiple requests or bugs into a single issue. Open separate issues so each can be tracked and closed independently.
 

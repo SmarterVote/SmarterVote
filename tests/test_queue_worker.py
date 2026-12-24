@@ -1,4 +1,4 @@
-"""Tests for the local-worker queue processor (no-handoff execution)."""
+"""Tests for the queue processor and its leases."""
 
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -65,79 +65,60 @@ async def test_process_uses_far_future_deadline_and_completes():
     with patch.object(qp, "_run_agent", side_effect=fake_run):
         await qp.process_claimed_item(db, MagicMock(), "bucket", "item-1", item, "owner-1")
 
-    # Far-future deadline means _maybe_handoff/PipelineWorkRemaining never fire.
     assert captured["options"]["deadline_at"] > time.time() + 3600
     assert captured["options"]["run_id"] == "run-1"
     assert captured["options"]["queue_item_id"] == "item-1"
 
     item_updates = [c.args[0] for c in item_ref.update.call_args_list]
     assert any(u.get("status") == "completed" for u in item_updates)
-    race_sets = [c.args[0] for c in race_ref.set.call_args_list]
+    race_sets = [c.args[0] for c in race_ref.update.call_args_list]
     assert any(u.get("status") == "draft" and u.get("current_run_id") is None for u in race_sets)
 
 
 @pytest.mark.asyncio
-async def test_process_follows_handoff_in_process_instead_of_failing():
-    """A HandoffTriggered (e.g. from unconditional continue_incomplete_work retry
-    bookkeeping) must be followed in-process, not treated as fatal — otherwise the
-    far-future deadline the worker exists to provide is pointless and completed
-    research work gets discarded."""
+@pytest.mark.parametrize("upload_fails", [False, True])
+async def test_process_follows_handoff_in_process_with_its_checkpoint(upload_fails):
     from pipeline_client.backend import queue_processor as qp
     from pipeline_client.backend.handlers.agent import HandoffTriggered
 
-    item = {
-        "race_id": "ca-house-01-2026",
-        "run_id": "run-3",
-        "options": {"cheap_mode": True, "save_artifact": False},
-    }
-    db, item_ref, run_ref, race_ref = _fs_mock(item)
-
-    cont_doc = MagicMock()
-    cont_doc.exists = True
-    cont_doc.to_dict.return_value = {
-        "options": {"cheap_mode": True, "enabled_steps": ["issues"], "is_continuation": True},
-        "existing_data_gcs_path": None,
-    }
-    cont_ref = MagicMock()
-    cont_ref.get.return_value = cont_doc
-
-    def _pipeline_queue_document(doc_id):
-        if doc_id == "cont-1":
-            return cont_ref
-        return item_ref
-
-    db.collection.side_effect = None
-
-    def _collection(name):
-        if name == "pipeline_queue":
-            m = MagicMock()
-            m.document.side_effect = _pipeline_queue_document
-            return m
-        return {"pipeline_runs": run_ref, "races": race_ref}[name]
-
-    db.collection.side_effect = _collection
-
-    calls = []
-
-    async def fake_run(race_id, run_id, options, existing_data):
-        calls.append(dict(options))
-        if len(calls) == 1:
-            raise HandoffTriggered("cont-1", ["issues"], run_id)
+    item = {"race_id": "ca-house-01-2026", "run_id": "run-3", "options": {"save_artifact": False}}
+    db, item_ref, _run_ref, _race_ref = _fs_mock(item)
+    gcs = MagicMock()
+    upload = gcs.bucket.return_value.blob.return_value.upload_from_string
+    upload.side_effect = RuntimeError("gcs unavailable") if upload_fails else None
+    next_options = {"enabled_steps": ["issues"], "is_continuation": True, "save_artifact": False}
+    checkpoint = {"id": "ca-house-01-2026", "candidates": [{"name": "A"}]}
+    run_agent = AsyncMock(side_effect=[HandoffTriggered(["issues"], next_options, checkpoint), {}])
 
     with (
-        patch.object(qp, "_run_agent", side_effect=fake_run),
-        patch("pipeline_client.backend.storage.save_artifact") as save_artifact,
+        patch.object(qp, "_run_agent", run_agent),
+        patch.object(qp, "save_run_artifact") as save_artifact,
     ):
-        await qp.process_claimed_item(db, MagicMock(), "bucket", "item-1", item, "owner-1")
+        await qp.process_claimed_item(db, gcs, "bucket", "item-1", item, "owner-1")
 
-    assert len(calls) == 2, "must retry in-process after the handoff instead of giving up"
-    assert calls[1]["enabled_steps"] == ["issues"], "must resume with the continuation's own options"
-    cont_ref.delete.assert_called_once()
-    save_artifact.assert_not_called(), "a continuation must not override the caller's artifact preference"
-
+    assert run_agent.await_count == 2
+    _race, _run, options, existing_data = run_agent.await_args.args
+    assert options["enabled_steps"] == ["issues"] and options["queue_item_id"] == "item-1"
+    assert existing_data == checkpoint
+    save_artifact.assert_not_called(), "a hand-off must keep the caller's artifact preference"
     item_updates = [c.args[0] for c in item_ref.update.call_args_list]
-    assert any(u.get("status") == "completed" for u in item_updates)
-    assert not any(u.get("status") == "failed" for u in item_updates)
+    assert [u["status"] for u in item_updates if "status" in u] == ["completed"]
+    saved = [u["existing_data_gcs_path"] for u in item_updates if "existing_data_gcs_path" in u]
+    assert saved == ([] if upload_fails else ["gs://bucket/checkpoints/run-3.json"])
+
+
+@pytest.mark.asyncio
+async def test_process_gives_up_after_too_many_handoffs(monkeypatch):
+    from pipeline_client.backend import queue_processor as qp
+    from pipeline_client.backend.handlers.agent import HandoffTriggered
+
+    monkeypatch.setattr(qp, "_MAX_HANDOFFS", 2)
+    item = {"race_id": "ca-house-01-2026", "run_id": "run-loop", "options": {}}
+    db, _item_ref, _run_ref, _race_ref = _fs_mock(item)
+    run_agent = AsyncMock(side_effect=HandoffTriggered(["issues"], {}, None))
+    with patch.object(qp, "_run_agent", run_agent):
+        reason = await qp.process_claimed_item(db, MagicMock(), "bucket", "item-loop", item, "owner-1")
+    assert reason == "budget_exhausted" and run_agent.await_count == 3
 
 
 @pytest.mark.asyncio
@@ -241,21 +222,16 @@ async def test_process_saves_requested_artifact_and_persists_id():
         "options": {"cheap_mode": True, "save_artifact": True},
     }
     db, item_ref, run_ref, _race_ref = _fs_mock(item)
-    result = {"race_id": item["race_id"], "status": "draft", "agent_logs": [{"message": "large"}]}
+    result = {"race_id": item["race_id"], "status": "draft"}
 
     with (
         patch.object(qp, "_run_agent", AsyncMock(return_value=result)),
-        patch("pipeline_client.backend.storage.new_artifact_id", return_value="artifact-queue"),
-        patch("pipeline_client.backend.storage.save_artifact") as save_artifact,
+        patch.object(qp, "save_run_artifact", return_value="artifact-queue") as save_artifact,
     ):
         await qp.process_claimed_item(db, MagicMock(), "bucket", "item-artifact", item, "owner-artifact")
 
-    artifact_payload = save_artifact.call_args.args[1]
-    assert artifact_payload["run_id"] == "run-artifact"
-    assert artifact_payload["run_started_utc"]
-    assert artifact_payload["output"]["agent_log_count"] == 1
-    assert "agent_logs" not in artifact_payload["output"]
-    assert "deadline_at" not in artifact_payload["options"]
+    saved = save_artifact.call_args.kwargs
+    assert (saved["run_id"], saved["race_id"], saved["output"]) == ("run-artifact", item["race_id"], result)
     assert any(update.get("artifact_id") == "artifact-queue" for update in (c.args[0] for c in item_ref.update.call_args_list))
     assert any(update.get("artifact_id") == "artifact-queue" for update in (c.args[0] for c in run_ref.update.call_args_list))
 
@@ -273,7 +249,7 @@ async def test_process_can_disable_artifact_save():
 
     with (
         patch.object(qp, "_run_agent", AsyncMock(return_value={"status": "draft"})),
-        patch("pipeline_client.backend.storage.save_artifact") as save_artifact,
+        patch.object(qp, "save_run_artifact") as save_artifact,
     ):
         await qp.process_claimed_item(db, MagicMock(), "bucket", "item-no-artifact", item, "owner-no-artifact")
 
@@ -295,7 +271,7 @@ async def test_process_artifact_save_failure_is_non_fatal():
 
     with (
         patch.object(qp, "_run_agent", AsyncMock(return_value={"status": "draft"})),
-        patch("pipeline_client.backend.storage.save_artifact", side_effect=RuntimeError("gcs unavailable")),
+        patch.object(qp, "save_run_artifact", side_effect=RuntimeError("gcs unavailable")),
     ):
         await qp.process_claimed_item(db, MagicMock(), "bucket", "item-artifact-failure", item, "owner-artifact-failure")
 
@@ -373,12 +349,12 @@ async def test_process_records_live_provider_cost_when_cancelled():
 
 
 def test_claim_item_local_claims_pending_local():
-    from pipeline_client.backend import queue_processor as qp
+    from pipeline_client.backend import leases
 
     item = {"status": "pending", "runner": "local", "race_id": "x", "run_id": "r"}
     db, item_ref, _run_ref, _race_ref = _fs_mock(item)
 
-    claimed = qp.claim_item(db, item_ref, "owner-1", "local")
+    claimed = leases.claim_item(db, item_ref, "owner-1", "local")
 
     assert claimed is not None
     claim_updates = [c.args[1] for c in db.transaction.return_value.update.call_args_list]
@@ -386,23 +362,23 @@ def test_claim_item_local_claims_pending_local():
 
 
 def test_claim_item_local_skips_non_local():
-    from pipeline_client.backend import queue_processor as qp
+    from pipeline_client.backend import leases
 
     item = {"status": "pending", "runner": "cloud_run", "race_id": "x", "run_id": "r"}
     db, item_ref, _run_ref, _race_ref = _fs_mock(item)
 
-    assert qp.claim_item(db, item_ref, "owner-1", "local") is None
+    assert leases.claim_item(db, item_ref, "owner-1", "local") is None
     claim_updates = [c.args[1] for c in db.transaction.return_value.update.call_args_list]
     assert not any(u.get("status") == "running" for u in claim_updates)
 
 
 def test_claim_item_supports_cloud_run_runner():
-    from pipeline_client.backend import queue_processor as qp
+    from pipeline_client.backend import leases
 
     item = {"status": "pending", "runner": "cloud_run", "race_id": "x", "run_id": "r"}
     db, item_ref, _run_ref, _race_ref = _fs_mock(item)
 
-    assert qp.claim_item(db, item_ref, "job-owner", "cloud_run") is not None
+    assert leases.claim_item(db, item_ref, "job-owner", "cloud_run") is not None
 
 
 def test_pending_items_filters_runner_and_status_in_firestore():
@@ -549,65 +525,28 @@ async def test_process_skips_terminal_writes_after_losing_lease():
     assert not any(c.args[0].get("status") in ("failed", "completed") for c in run_ref.update.call_args_list)
 
 
-def test_lease_heartbeat_flags_lost_lease_for_agent(monkeypatch):
-    from pipeline_client.backend import queue_processor as qp
+def test_a_lost_lease_is_visible_to_the_agent(monkeypatch):
+    from pipeline_client.backend import leases
 
     item = {"status": "running", "lease_owner": "other-worker"}
     db, item_ref, _run_ref, _race_ref = _fs_mock(item)
-    monkeypatch.setattr(qp, "_LEASE_RENEW_SECONDS", 0.01)
+    monkeypatch.setattr(leases, "_LEASE_RENEW_SECONDS", 0.01)
 
-    stop, thread = qp._start_lease_heartbeat(db, item_ref, "owner-1", "item-hb")
-    thread.join(timeout=2)
-    try:
-        assert qp.lease_lost("item-hb")
-    finally:
-        stop.set()
-        qp._LOST_LEASE_ITEMS.discard("item-hb")
-
-
-@pytest.mark.asyncio
-async def test_process_follows_handoff_with_in_memory_checkpoint_when_gcs_save_failed():
-    """A handoff whose GCS checkpoint failed must resume from the in-memory data, not the stale draft."""
-    from pipeline_client.backend import queue_processor as qp
-    from pipeline_client.backend.handlers.agent import HandoffTriggered
-
-    item = {"race_id": "ca-house-01-2026", "run_id": "run-ck", "options": {"save_artifact": False}}
-    db, item_ref, run_ref, race_ref = _fs_mock(item)
-    cont_doc = MagicMock()
-    cont_doc.exists = True
-    cont_doc.to_dict.return_value = {"options": {"enabled_steps": ["review"]}, "existing_data_gcs_path": None}
-    cont_ref = MagicMock()
-    cont_ref.get.return_value = cont_doc
-
-    def _collection(name):
-        if name == "pipeline_queue":
-            m = MagicMock()
-            m.document.side_effect = lambda doc_id: cont_ref if doc_id == "cont-ck" else item_ref
-            return m
-        return {"pipeline_runs": run_ref, "races": race_ref}[name]
-
-    db.collection.side_effect = _collection
-    checkpoint = {"id": "ca-house-01-2026", "candidates": [{"name": "A", "issues": {"economy": "done"}}]}
-    seen = []
-
-    async def fake_run(race_id, run_id, options, existing_data):
-        seen.append(existing_data)
-        if len(seen) == 1:
-            raise HandoffTriggered("cont-ck", ["review"], run_id, checkpoint_data=checkpoint)
-
-    with patch.object(qp, "_run_agent", side_effect=fake_run):
-        await qp.process_claimed_item(db, MagicMock(), "bucket", "item-ck", item, "owner-1")
-
-    assert seen[1] == checkpoint
+    with leases.renewed_lease(db, item_ref, "owner-1", "item-hb"):
+        deadline = time.monotonic() + 2
+        while not leases.lease_lost("item-hb") and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert leases.lease_lost("item-hb")
+    assert not leases.lease_lost("item-hb")
 
 
 def test_claim_item_fails_item_and_run_after_max_expired_leases(monkeypatch):
     """An item whose lease keeps expiring (crash/OOM/hang) must not be re-leased forever."""
     from datetime import datetime, timedelta, timezone
 
-    from pipeline_client.backend import queue_processor as qp
+    from pipeline_client.backend import leases
 
-    monkeypatch.setattr(qp, "_MAX_LEASE_ATTEMPTS", 3)
+    monkeypatch.setattr(leases, "_MAX_LEASE_ATTEMPTS", 3)
     expired = datetime.now(timezone.utc) - timedelta(minutes=5)
     item = {
         "status": "running",
@@ -619,22 +558,22 @@ def test_claim_item_fails_item_and_run_after_max_expired_leases(monkeypatch):
     }
     db, item_ref, run_ref, race_ref = _fs_mock(item)
 
-    assert qp.claim_item(db, item_ref, "owner-1", "local") is None
+    assert leases.claim_item(db, item_ref, "owner-1", "local") is None
     claim_updates = [c.args[1] for c in db.transaction.return_value.update.call_args_list]
     assert any(u.get("status") == "failed" and "expired lease" in u.get("error", "") for u in claim_updates)
     assert not any(u.get("status") == "running" for u in claim_updates)
-    run_sets = [c.args[0] for c in run_ref.set.call_args_list]
+    run_sets = [c.args[0] for c in run_ref.update.call_args_list]
     assert any(u.get("status") == "failed" for u in run_sets)
-    race_sets = [c.args[0] for c in race_ref.set.call_args_list]
+    race_sets = [c.args[0] for c in race_ref.update.call_args_list]
     assert any(u.get("status") == "failed" and u.get("current_run_id") is None for u in race_sets)
 
 
 def test_claim_item_recovers_expired_lease_below_cap(monkeypatch):
     from datetime import datetime, timedelta, timezone
 
-    from pipeline_client.backend import queue_processor as qp
+    from pipeline_client.backend import leases
 
-    monkeypatch.setattr(qp, "_MAX_LEASE_ATTEMPTS", 3)
+    monkeypatch.setattr(leases, "_MAX_LEASE_ATTEMPTS", 3)
     item = {
         "status": "running",
         "runner": "local",
@@ -645,7 +584,7 @@ def test_claim_item_recovers_expired_lease_below_cap(monkeypatch):
     }
     db, item_ref, _run_ref, _race_ref = _fs_mock(item)
 
-    assert qp.claim_item(db, item_ref, "owner-1", "local") is not None
+    assert leases.claim_item(db, item_ref, "owner-1", "local") is not None
     claim_updates = [c.args[1] for c in db.transaction.return_value.update.call_args_list]
     assert any(u.get("status") == "running" and "recovered_at" in u for u in claim_updates)
 
@@ -677,7 +616,7 @@ async def test_cloud_run_deadline_is_below_job_timeout_and_fails_cleanly_on_hand
 
     async def fake_run(race_id, run_id, options, existing_data):
         calls.append(options["deadline_at"])
-        raise HandoffTriggered("cont-9", ["issues"], run_id)
+        raise HandoffTriggered(["issues"], options)
 
     with patch.object(qp, "_run_agent", side_effect=fake_run):
         reason = await qp.process_claimed_item(db, MagicMock(), "bucket", "item-9", item, "owner", runner="cloud_run")

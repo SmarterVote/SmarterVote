@@ -3,12 +3,14 @@ import { readable, writable } from "svelte/store";
 import { daysUntilElection } from "$lib/utils/electionDate";
 import { canonicalRaceState } from "$lib/utils/states";
 import {
+  CHAMBER_MAJORITY,
   CHAMBER_SEAT_TOTALS,
-  GOVERNOR_HOLDOVERS,
-  SENATE_HOLDOVERS,
+  chamberHoldovers,
 } from "$lib/utils/holdovers";
 import { fetchLiveFeed } from "$lib/utils/liveFeedUrl";
+import { classifyOffice } from "$lib/utils/office";
 import { partyKey } from "$lib/utils/party";
+import { hostname } from "$lib/utils/url";
 import type {
   LiveChamberProjection,
   PublicRaceResult,
@@ -21,10 +23,7 @@ import type {
 /** The 2026 U.S. general election, as a calendar date. */
 export const GENERAL_ELECTION_DATE = "2026-11-03";
 
-/**
- * Whether results are worth pointing to: Election Day (local calendar date)
- * or any day after it. It never switches back off.
- */
+/** True from Election Day (local calendar date) on; it never switches back off. */
 export function isResultsSeason(now: Date = new Date()): boolean {
   const days = daysUntilElection(GENERAL_ELECTION_DATE, now);
   return days !== null && days <= 0;
@@ -57,19 +56,11 @@ export interface ResultDirectoryRace {
   /** The pre-election forecast's pick, kept only when the summary has one. */
   predicted_winner_name?: string | null;
   predicted_winner_party?: string | null;
-  /**
-   * The party holding the seat now, kept only when exactly one candidate is
-   * flagged as the incumbent and their party is a named one. Open seats and
-   * member-vs-member races carry nothing, so no flip is ever guessed.
-   */
+  /** The lone incumbent's named party; empty otherwise, so no flip is ever guessed. */
   holder_party?: string | null;
 }
 
-/**
- * The seat's current party from the candidate list: the lone incumbent's
- * party, or null when there is no incumbent, more than one, or the party
- * label does not name a party.
- */
+/** The lone incumbent's party, or null when none, several, or no named party. */
 export function seatHolderParty(
   candidates:
     { incumbent?: boolean | null; party?: string | null }[] | null | undefined,
@@ -91,12 +82,11 @@ export function resultOffice(
   office: string | null | undefined,
   id = "",
 ): ResultOffice {
-  const text = `${office ?? ""} ${id}`.toLocaleLowerCase();
-  if (text.includes("governor") || text.includes("gubernatorial"))
-    return "governor";
-  if (text.includes("senate")) return "senate";
-  if (text.includes("house") || text.includes("representative")) return "house";
-  return "other";
+  const byOffice = classifyOffice(office);
+  const kind = byOffice === "other" ? classifyOffice(id) : byOffice;
+  return kind === "governor" || kind === "senate" || kind === "house"
+    ? kind
+    : "other";
 }
 
 /** A forecast's named pick, or null for a blank or a "Toss-up" placeholder. */
@@ -208,11 +198,8 @@ export function lastName(name: string): string {
 }
 
 /**
- * Who is ahead in a race still being counted, e.g. "Wittman leads by 0.7 pts",
- * from the candidates' shares (or votes when no shares are reported). Rows
- * are compared on one basis only: shares when every row has one, else votes
- * when every row has one, else the rows that have a share. When the shares
- * round to a tie, the vote counts break it ("Colom leads by 43 votes").
+ * Who is ahead, e.g. "Wittman leads by 0.7 pts". Rows are compared on one basis
+ * only, shares or votes; votes break a tie in rounded shares.
  */
 export function resultLeadLabel(
   result:
@@ -261,10 +248,7 @@ export const TIE_POINTS = 0.05;
 const finiteNumber = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 
-/**
- * A lead for a compact card: "+2.4" pts, "+43" votes when the shares round
- * to a tie, or "Tied". Null when there is no margin to show.
- */
+/** A lead for a compact card: "+2.4" pts, "+43" votes, "Tied", or null. */
 export function formatLead(
   margin: number | null | undefined,
   voteMargin: number | null | undefined = null,
@@ -279,9 +263,7 @@ export function formatLead(
   return { value: `+${margin.toFixed(1)}`, unit: "pts" };
 }
 
-// ---------------------------------------------------------------------------
-// Data-quality guards. The feed is assembled from many sources on election
-// night; these keep a bad row from being drawn as if it were a real count.
+// Guards that keep a bad feed row from being drawn as a real count.
 
 /** The earliest poll close on general Election Day (6 p.m. ET in Indiana and Kentucky). */
 export const FIRST_POLL_CLOSE = `${GENERAL_ELECTION_DATE}T23:00:00Z`;
@@ -289,10 +271,8 @@ export const FIRST_POLL_CLOSE = `${GENERAL_ELECTION_DATE}T23:00:00Z`;
 const FUTURE_TOLERANCE_MS = 5 * 60_000;
 
 /**
- * A call time that can be shown, in ms, or null. Rejects unparseable values,
- * a bare date or a zone-less midnight (the extractor's "time unknown"),
- * anything before the first polls closed, and anything later than
- * `reference` (the feed's generated time, else now) plus a few minutes.
+ * A showable call time in ms, or null: rejects a bare date or zone-less midnight
+ * ("time unknown"), and times before first poll close or after `reference`.
  */
 export function trustedCallTime(
   value: string | null | undefined,
@@ -331,10 +311,8 @@ export const HOUSE_MAX_VOTES = 600_000;
 export const HOUSE_MAX_IMPLIED_VOTES = 1_000_000;
 
 /**
- * Whether a House row's vote total is impossible for one district: above
- * 600k counted, or above 1M once scaled up by the share counted (from 20%
- * counted on, so a tiny early count is not blown up). Such rows are almost
- * always statewide or wrong-race numbers, so they are held "under review".
+ * True when a House row's votes are impossible for one district (over 600k, or
+ * over 1M projected): almost always statewide or wrong-race numbers.
  */
 export function implausibleCount(
   result:
@@ -364,10 +342,7 @@ export function implausibleCount(
   );
 }
 
-/**
- * Whether the reported shares cover far less than the whole vote (below
- * 90%), e.g. a winner listed alone at 51% or two of five candidates.
- */
+/** True when the reported shares cover under 90% of the vote, e.g. a winner listed alone. */
 export function isPartialCount(
   rows: { pct?: number | null }[] | null | undefined,
 ): boolean {
@@ -390,19 +365,7 @@ const SOCIAL_HOSTS =
 const AUTHORITATIVE_HOSTS =
   /(^|\.)(gov|us)$|(^|\.)(ap\.org|apnews\.com|nbcnews\.com|decisiondeskhq\.com)$/i;
 
-function hostOf(url: string): string {
-  try {
-    return new URL(url).hostname.replace(/^www\./, "");
-  } catch {
-    return "";
-  }
-}
-
-/**
- * Result sources in the order worth reading: official (.gov) and wire or
- * network desks first, then the rest. Social media posts are dropped, since
- * they are not one of the two independent sources a result rests on.
- */
+/** Official and wire sources first. Social posts are dropped: they are not independent sources. */
 export function rankResultSources<T extends { url: string | URL }>(
   sources: T[],
 ): T[] {
@@ -411,7 +374,7 @@ export function rankResultSources<T extends { url: string | URL }>(
     .map((source, index) => ({
       source,
       index,
-      host: hostOf(String(source.url)),
+      host: hostname(String(source.url), ""),
     }))
     .filter(({ host }) => !SOCIAL_HOSTS.test(host))
     .sort((a, b) => rank(a.host) - rank(b.host) || a.index - b.index)
@@ -476,10 +439,7 @@ export function sortResultRows(
   );
 }
 
-/**
- * The share of the expected vote counted, as a short label, or "" when the
- * feed has no usable figure. Never rounds a partial count up to 100%.
- */
+/** Share of the expected vote counted, or "". Never rounds a partial count up to 100%. */
 export function formatPctReporting(value: number | null | undefined): string {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0)
     return "";
@@ -494,14 +454,8 @@ export function compareHref(raceId: string): string {
 }
 
 /**
- * Clean one feed row before it is drawn:
- * - placeholder zeros (every candidate at 0 votes and 0%) mean no count has
- *   come in, so they become blanks, not a called winner at 0.0%;
- * - an explicit 0% beside a positive vote count is a blank share too;
- * - a blank share is filled from that candidate's votes, scaled by a
- *   candidate who has both (votes and share come from the same count);
- * - with no such candidate, when every candidate has votes, shares are each
- *   candidate's part of the votes listed.
+ * Clean one feed row: placeholder zeros become blanks, and blank shares are
+ * filled from votes, scaled by a candidate with both or else by the total.
  */
 export function normalizeResult<T extends RaceResult | PublicRaceResult>(
   result: T,
@@ -549,9 +503,6 @@ export function normalizeResult<T extends RaceResult | PublicRaceResult>(
   return { ...result, candidates: rows };
 }
 
-/** The same clean-up under its earlier name. */
-export const fillMissingShares = normalizeResult;
-
 /** The fresher of the copy built into the page and the live file. */
 export function newestResult(
   built: RaceResult | PublicRaceResult | null | undefined,
@@ -592,21 +543,14 @@ export async function fetchLiveResults(
   return (await fetchLiveResultsFile(fetchFn))?.results ?? null;
 }
 
-/**
- * Whether the live file has loaded, for the page's freshness line.
- * `updatedAt` is when this tab last fetched it; `generatedAt` is when the
- * feed was written, which is what goes stale if the pipeline stalls.
- */
+/** `updatedAt` is this tab's last fetch; `generatedAt` goes stale if the pipeline stalls. */
 export const liveResultsState = writable<{
   status: "loading" | "ready" | "error";
   updatedAt: Date | null;
   generatedAt: Date | null;
 }>({ status: "loading", updatedAt: null, generatedAt: null });
 
-/**
- * Live results, refreshed each minute while the tab is visible. A failed fetch
- * keeps the last good copy, which shows its own as-of time.
- */
+/** Live results, refreshed each minute while visible; a failed fetch keeps the last good copy. */
 export const liveResults = readable<Map<string, PublicRaceResult>>(
   new Map(),
   (set) => {
@@ -634,10 +578,6 @@ export const liveResults = readable<Map<string, PublicRaceResult>>(
     };
   },
 );
-
-// ---------------------------------------------------------------------------
-// Results-page statistics: pure helpers over the directory rows joined with
-// the live feed, so the stats section and its tests share one definition.
 
 /** A directory row with its live result, as the results page builds it. */
 export type ResultStatsRow = Pick<
@@ -669,11 +609,7 @@ export function seatParty(party: string | null | undefined): SeatParty {
   return key === "dem" ? "Democratic" : key === "rep" ? "Republican" : "Other";
 }
 
-/**
- * The candidate ahead, the margin over second place in points, and the
- * margin in votes when both have a count. Null for a row whose vote total
- * is under review, so it never ranks as a lead.
- */
+/** The leader and margins, or null when the row's total is under review. */
 export function resultLeader(result: PublicRaceResult | null | undefined): {
   name: string;
   party: string | null;
@@ -737,10 +673,7 @@ export interface ChamberSeats {
   called: SeatCounts;
   /** Races still counting, by the party of the candidate ahead. */
   leading: SeatCounts;
-  /**
-   * Races headed to a ranked-choice count or a runoff: no party lead is
-   * claimed for them, whoever is ahead on first choices.
-   */
+  /** Races headed to ranked-choice or a runoff: no party lead is claimed. */
   pending: number;
   /** Seats on the ballot with no call, no lead and nothing pending yet. */
   open: number;
@@ -751,21 +684,11 @@ const CHAMBER_KEY: Record<StatsChamber, "senate" | "house" | "governors"> = {
   house: "house",
   governor: "governors",
 };
-const DEFAULT_THRESHOLD: Record<StatsChamber, number> = {
-  senate: 51,
-  house: 218,
-  governor: 26,
-};
 
 const isCountValue = (value: unknown): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 0;
 
-/**
- * One chamber's seat picture: holdovers, called races, races leading, and the
- * rest. The live forecast file supplies the total and majority line when it
- * has them; holdovers come from the cycle tables, and when those disagree
- * with the live file's count of seats not up, the live count wins (unsplit).
- */
+/** One chamber's seats. The live file's total, majority line and seats-not-up count win over the tables. */
 export function chamberSeats(
   rows: ResultStatsRow[],
   office: StatsChamber,
@@ -778,20 +701,13 @@ export function chamberSeats(
   const threshold =
     live && isCountValue(live.threshold) && live.threshold > 0
       ? live.threshold
-      : DEFAULT_THRESHOLD[office];
+      : CHAMBER_MAJORITY[CHAMBER_KEY[office]];
   const scoped = rows.filter((row) => row.office === office);
 
   const holdovers = emptySeats();
-  if (office === "governor") {
-    for (const party of Object.values(GOVERNOR_HOLDOVERS))
-      holdovers[party] += 1;
-  } else if (office === "senate") {
-    const active = new Set(scoped.map((row) => row.state));
-    for (const [state, parties] of Object.entries(SENATE_HOLDOVERS)) {
-      for (const party of active.has(state) ? parties.slice(0, 1) : parties)
-        holdovers[party] += 1;
-    }
-  }
+  const activeStates = new Set(scoped.map((row) => row.state));
+  for (const seat of chamberHoldovers(CHAMBER_KEY[office], activeStates))
+    holdovers[seat.party] += seat.count;
   if (live && isCountValue(live.total_count) && live.total_count <= total) {
     const notUp = total - live.total_count;
     if (sumSeats(holdovers) !== notUp) {
@@ -898,11 +814,7 @@ export interface RaceMargin {
   contenders: ResultContender[];
 }
 
-/**
- * Races still counting with a measurable lead. A count that has not moved in
- * 12 hours (as of `now`) or whose total is under review is left out, so a
- * stalled or broken row never ranks as a live lead.
- */
+/** Counting races with a usable lead; a count unmoved for 12 hours or under review is left out. */
 function countingMargins(
   rows: ResultStatsRow[],
   now: Date | number = Date.now(),
@@ -986,11 +898,8 @@ export interface UpsetWatch {
 }
 
 /**
- * Races where the called winner, or the candidate ahead, is not the one the
- * pre-election forecast picked. Parties decide when both are known and
- * differ; otherwise surnames do, so "Mike" against "Michael" is no upset but
- * a same-party top-two race still can be. Called races first, then the
- * narrowest leads.
+ * Races where the leader is not the forecast's pick. Parties decide when known
+ * and different, else surnames ("Mike" vs "Michael" is no upset).
  */
 export function upsetWatch(rows: ResultStatsRow[], limit = 5): UpsetWatch[] {
   const out: (UpsetWatch & { margin: number })[] = [];

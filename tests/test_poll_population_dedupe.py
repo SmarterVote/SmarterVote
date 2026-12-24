@@ -7,8 +7,8 @@ from datetime import date
 import pytest
 
 from pipeline_client.agent import wikipedia_polls
-from pipeline_client.agent.agent import _sanitize_polling
 from pipeline_client.agent.handlers import _make_editing_handlers
+from pipeline_client.agent.normalize import _sanitize_polling
 from pipeline_client.agent.polling_quality import normalize_pollster_name, split_poll_population
 
 ROSTER = ["Graham Jackson", "Susan Collins"]

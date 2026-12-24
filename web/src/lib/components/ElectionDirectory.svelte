@@ -16,6 +16,7 @@
     prepareSearchDoc,
     type SearchDoc,
   } from "$lib/utils/search";
+  import { officeShortName } from "$lib/utils/office";
   import { debounce } from "$lib/utils/debounce";
 
   export let races: RaceSummary[] = [];
@@ -36,12 +37,8 @@
   let debouncedSearchQuery = "";
   let mapExpanded = false;
 
-  // Below `sm` the map is collapsed behind a toggle, and USMap downloads a
-  // 224 KB topology the moment it mounts — so on phones mount it only once the
-  // visitor asks for it. Read the breakpoint synchronously on the client so a
-  // wide screen mounts the map during hydration, with no flash of the skeleton
-  // the prerendered page already shows. Without matchMedia (tests, very old
-  // browsers) assume the map is visible, which is the previous behaviour.
+  // USMap downloads a 224 KB topology on mount, so phones mount it on request.
+  // Reading the breakpoint synchronously avoids a skeleton flash on wide screens.
   const SM_QUERY = "(min-width: 640px)";
   const wideQuery =
     browser && typeof window.matchMedia === "function"
@@ -61,10 +58,8 @@
     return () => wideQuery.removeEventListener("change", update);
   });
 
-  // Adopt `?q=`, `?state=`, and `?office=` only on real navigations (load,
-  // back/forward, header search). Typing writes the URL shallowly, so it can
-  // never echo back into the box and overwrite characters typed while an older
-  // write was in flight.
+  // Adopt the URL filters only on real navigations: typing writes the URL
+  // shallowly, and echoing that back would overwrite newer characters.
   afterNavigate(({ to }) => {
     const params = to?.url.searchParams;
     // Shared links use postal codes or any case (`?state=TX`, `texas`);
@@ -192,17 +187,8 @@
     {},
   );
 
-  // unique short office names for filter chips - raising the bar
   function officeShort(office: string | null | undefined): string {
-    if (!office) return "Other";
-    const o = office.toLowerCase();
-    if (o.includes("senate")) return "Senate";
-    if (o.includes("governor") || o.includes("gubernatorial"))
-      return "Governor";
-    if (o.includes("house") || o.includes("representative")) return "House";
-    if (o.includes("secretary")) return "Sec. of State";
-    if (o.includes("attorney")) return "Atty. General";
-    return "Other";
+    return officeShortName(office) ?? "Other";
   }
 
   $: officeTypes = (() => {
@@ -274,10 +260,10 @@
 <div class="page-container py-8 sm:py-10">
   <!-- Hero -->
   <header class="text-center mb-8 sm:mb-10 flex flex-col items-center">
-    <h1 class="h-page mb-3">Explore elections.</h1>
+    <h1 class="h-page mb-3">2026 candidate guides</h1>
     <p class="text-base sm:text-lg text-content-muted max-w-xl mx-auto mb-6">
-      Browse sourced candidate research for U.S. House, Senate, and governor
-      races by state, office, or candidate.
+      Browse our sourced, pre-election research on U.S. House, Senate, and
+      governor races by state, office, or candidate.
     </p>
 
     <!-- Hero Search Bar -->

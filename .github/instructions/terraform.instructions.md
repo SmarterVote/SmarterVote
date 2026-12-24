@@ -19,10 +19,9 @@ applyTo: "infra/**/*.tf"
 
 ## Cloud Run Rules
 
-- Both services have `deletion_protection = true` — never remove this
-- Container images come from Artifact Registry: `us-central1-docker.pkg.dev/smartervote/smartervote-dev/{service}:latest`
+- Container images come from Artifact Registry: `us-central1-docker.pkg.dev/smartervote/smartervote-dev/{service}:{commit SHA}`; `variables.tf` rejects `latest`
 - Always set `min_instances = 0` for cost control unless explicitly overriding
-- Auth0 env vars (`AUTH0_DOMAIN`, `AUTH0_AUDIENCE`) sourced from Secret Manager — do not hardcode
+- Auth0 env vars (`AUTH0_DOMAIN`, `AUTH0_AUDIENCE`) come from plain Terraform variables; API keys come from Secret Manager
 
 ## Deployment
 

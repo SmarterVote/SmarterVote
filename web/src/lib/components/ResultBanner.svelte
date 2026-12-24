@@ -6,7 +6,6 @@
   import UiIcon from "$lib/components/UiIcon.svelte";
   import type { Candidate, PublicRaceResult, RaceResult } from "$lib/types";
   import { formatElectionDate } from "$lib/utils/electionDate";
-  import { getHostname } from "$lib/utils/forecastPresentation";
   import { partyBadgeClass } from "$lib/utils/party";
   import {
     compareHref,
@@ -18,7 +17,7 @@
     trustedCallTime,
     usesFederalRcv,
   } from "$lib/utils/results";
-  import { isExternalUrl } from "$lib/utils/url";
+  import { hostname, isExternalUrl } from "$lib/utils/url";
 
   export let raceId: string;
   export let result: RaceResult | PublicRaceResult;
@@ -190,7 +189,7 @@
               rel="noopener noreferrer"
               class="inline-flex max-w-[180px] items-center gap-1 truncate rounded-md border border-stroke bg-surface px-2 py-0.5 text-primary-700 hover:underline dark:text-primary-300"
             >
-              {getHostname(String(source.url))}
+              {hostname(String(source.url), "Source Link")}
               <UiIcon name="external" size="sm" />
             </a>
           {/each}

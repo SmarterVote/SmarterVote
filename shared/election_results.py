@@ -23,6 +23,11 @@ WINNER_STATUSES = frozenset({"called", "certified", "unopposed"})
 #: Statuses that report a count. A prompt asking for counts was not enough: the
 #: replay returned called races with no counts at all, so the check is here.
 COUNTED_STATUSES = frozenset({"counting", "too_close", "called", "runoff_required", "rcv_pending", "certified"})
+#: Counted statuses that may carry no counts at all. Weeks after an election a
+#: sourced call ("AP called it for X") often sits on pages that print no counts
+#: (ca-house-07), and rejecting the call left the race stuck at a stale count.
+#: Any counts given must still include the winner and must still have been read.
+COUNTS_OPTIONAL_STATUSES = frozenset({"called"})
 #: Steps that would rewrite the pre-election record once voting has ended.
 FROZEN_POST_ELECTION_STEPS = frozenset({"discovery", "polling", "forecast"})
 
@@ -192,9 +197,9 @@ def validate_race_result(
         for row in result.get("candidates") or []
         if isinstance(row, dict) and (row.get("votes") is not None or row.get("pct") is not None)
     }
-    if status in COUNTED_STATUSES and not counted:
+    if status in COUNTED_STATUSES - COUNTS_OPTIONAL_STATUSES and not counted:
         errors.append(f"Status {status} needs votes or pct for the candidates the sources report")
-    elif status in WINNER_STATUSES & COUNTED_STATUSES and winner and winner.casefold() not in counted:
+    elif status in WINNER_STATUSES & COUNTED_STATUSES and counted and winner and winner.casefold() not in counted:
         errors.append(f"The winner {winner!r} needs votes or pct")
 
     if result.get("as_of") and _parse_datetime(result.get("as_of")) is None:
@@ -245,7 +250,9 @@ def _dropped_candidate_errors(result: Dict[str, Any], previous: Optional[Dict[st
         return []
     counted = _counted_names(result)
     if not counted:
-        return []  # the missing-counts error already covers an empty result
+        # Either the missing-counts error covers it, or it is a call with no counts,
+        # which shows no leader and so cannot mislead the way a lone row does.
+        return []
     missing = [name for key, name in _counted_names(previous).items() if key not in counted]
     if not missing:
         return []

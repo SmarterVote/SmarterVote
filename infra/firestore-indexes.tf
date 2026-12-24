@@ -52,3 +52,20 @@ resource "google_firestore_index" "pipeline_queue_runner_status_created_at" {
     order      = "ASCENDING"
   }
 }
+
+# A race's run history (routers/races_admin/race_runs.py), which reads unordered until this is built.
+resource "google_firestore_index" "pipeline_runs_race_id_activity_at" {
+  project    = var.project_id
+  database   = "(default)"
+  collection = "pipeline_runs"
+
+  fields {
+    field_path = "race_id"
+    order      = "ASCENDING"
+  }
+
+  fields {
+    field_path = "activity_at"
+    order      = "DESCENDING"
+  }
+}

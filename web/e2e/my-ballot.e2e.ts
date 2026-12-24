@@ -63,7 +63,7 @@ test.describe("my-ballot address lookup", () => {
 
     await page.getByRole("button", { name: "Search another address" }).click();
     await expect(
-      page.getByRole("heading", { name: "Where are you registered to vote?" }),
+      page.getByRole("heading", { name: "Where were you registered to vote?" }),
     ).toBeVisible();
   });
 

@@ -11,6 +11,9 @@ GCS_RACES_PREFIX = "races"
 GCS_RETIRED_PREFIX = "retired"
 GCS_ARTIFACTS_PREFIX = "artifacts"
 GCS_CHECKPOINTS_PREFIX = "checkpoints"
+GCS_OFFICIAL_DRAFTS_PREFIX = "official_drafts"
+GCS_OFFICIALS_PREFIX = "officials"
+GCS_OFFICIAL_CHECKPOINTS_PREFIX = f"{GCS_CHECKPOINTS_PREFIX}/officials"
 
 # Every Firestore collection the system reads or writes. Import these rather
 # than spelling the name inline: `tests/test_firestore_collection_names.py`
@@ -25,6 +28,12 @@ FIRESTORE_PAGE_CACHE_COLLECTION = "page_cache"
 FIRESTORE_METRICS_COLLECTION = "pipeline_metrics"
 FIRESTORE_ANALYTICS_EVENTS_COLLECTION = "analytics_events"
 FIRESTORE_RESEARCH_CHECKPOINTS_COLLECTION = "research_checkpoints"
+FIRESTORE_OFFICIAL_SPEND_COLLECTION = "official_spend"
+
+# Queue items for officials research carry this runner, not "local": a worker
+# image built before officials existed would otherwise lease one as a race.
+OFFICIALS_RUNNER = "officials"
+OFFICIAL_QUEUE_KIND = "official"
 
 # Non-race aggregate documents that historically shared the race catalog's
 # storage prefixes/collection. They must never be surfaced, admitted, or
@@ -49,7 +58,6 @@ class LocalPaths:
     retired_dir: Path
     artifacts_dir: Path
     cache_dir: Path
-    metrics_db_path: Path
 
     @classmethod
     def resolve(cls, repo_root: str | Path | None = None) -> "LocalPaths":
@@ -64,7 +72,6 @@ class LocalPaths:
             retired_dir=data / GCS_RETIRED_PREFIX,
             artifacts_dir=root / "pipeline_client" / "artifacts",
             cache_dir=data / "cache",
-            metrics_db_path=data / "pipeline_metrics.db",
         )
 
 

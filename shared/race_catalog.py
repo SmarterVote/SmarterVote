@@ -392,3 +392,12 @@ def build_versioned_catalog_fields(prefix: str, race_data: Dict[str, Any]) -> Di
         f"{prefix}_quality_grade": extract_quality_grade(race_data),
         f"{prefix}_catalog_health": build_catalog_health(race_data),
     }
+
+
+def build_draft_catalog_fields(race_id: str, race_data: Dict[str, Any]) -> Dict[str, Any]:
+    """Everything the race catalog records about a draft."""
+    return {
+        **build_race_summary_fields(race_id, race_data),
+        **build_versioned_catalog_fields("draft", race_data),
+        "draft_updated_at": race_data.get("updated_utc"),
+    }

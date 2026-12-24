@@ -1,55 +1,10 @@
 """Check ``shared/model_catalog.py`` against OpenRouter's live model list.
 
-Why this exists
----------------
-The catalog hardcodes prices, cache prices, context windows, capability scores
-and per-role model choices. All of it is written by hand, against a provider
-catalog that changes weekly. Three classes of bug have shipped from this:
-
-- **Stale prices.** deepseek-v4-flash sat at $0.077/$0.154 long after repricing
-  to $0.14/$0.28. Every "cheapest capable model" judgment built on it was wrong.
-- **Version strings read as integers.** Grok sorts by decimal, so 4.20
-  (2026-03-31) is *older* than 4.3 (2026-04-30). Reading it the other way put
-  the premium reviewer on an older model than the default one.
-- **Price mistaken for capability.** The escalation map sent
-  deepseek-v4-flash-0731 (intelligence 49.9) to nemotron-3-ultra (37.8) at 6.7x
-  the input price. The old version of this script checked that an escalation
-  target cost *more* and reported that downgrade as healthy for months. Open
-  weights broke the price/capability correlation that check depended on; the
-  capability check below replaces it.
-
-None of it is catchable by the test suite, because ``tests/conftest.py`` mocks
-all network access by design. So this is a script, run deliberately, not a test.
-
-    python scripts/check_model_catalog.py           # report + exit 1 on drift
+    python scripts/check_model_catalog.py           # report, exit 1 on drift
     python scripts/check_model_catalog.py --quiet   # errors only
 
-What is checked (these fail)
-----------------------------
-1. Every catalog entry is still served by OpenRouter.
-2. Catalog input, output and cached-input prices match live prices exactly.
-3. Context windows and maximum completion lengths match live, where OpenRouter
-   reports them.
-4. Every model named by a profile role or the escalation map is catalogued.
-5. Every escalation edge climbs the **intelligence index**. A lateral or
-   downward edge means a stalled model "escalates" into something no better.
-6. For each role, `premium` is not worse than `default` — never a lower
-   intelligence score, and never older when both come from the same provider
-   unless premium is strictly more capable on the index (a newer small model
-   below an older large one, e.g. Haiku 5.5 under Sonnet 5.5, is a real tier).
-7. The roster adjudicator differs from the `primary` and `roster` model of every
-   profile. That separation is the gate's entire claim to independence, and it
-   is load-bearing on a publish path.
-8. No model ID is hardcoded anywhere outside the catalog. This is the structural
-   fix for the drift that produced four separate copies of the chamber-forecast
-   model, two of which were stale.
-
-What is only advised (these never fail)
----------------------------------------
-For every model in use, any strictly-better alternative from the same provider —
-newer *and* no more expensive on output. "Better" is genuinely a judgment call
-(a newer Flash is not automatically stronger than an older Pro), so this prints
-and moves on rather than blocking.
+A script rather than a test because the suite mocks all network access. Newer
+same-provider alternatives are printed as advice and never fail.
 """
 
 from __future__ import annotations
@@ -82,9 +37,7 @@ from shared.model_catalog import (  # noqa: E402
 
 OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 
-# Tolerance for float comparison of per-million prices. OpenRouter reports
-# per-token strings like "0.0000001"; scaling to per-million reintroduces binary
-# float error well below a hundredth of a cent, which is not real drift.
+# Scaling OpenRouter's per-token strings to per-million adds float error that is not drift.
 PRICE_EPSILON = 1e-6
 
 # Files that may legitimately spell out a model ID: the catalog defines them,
@@ -99,11 +52,9 @@ _HARDCODE_EXEMPT_PATTERNS = ("test_", "_test.", ".test.", ".spec.", "conftest.py
 _HARDCODE_SEARCH_DIRS = ("shared", "pipeline_client", "services", "smartervote_mcp", "web/src", "infra")
 _HARDCODE_SUFFIXES = {".py", ".ts", ".svelte", ".tf", ".yaml", ".yml"}
 _HARDCODE_IGNORED_PARTS = frozenset({"build", "dist", "node_modules", ".svelte-kit", "__pycache__"})
-# `provider/model-name` inside a string literal. Deliberately anchored on the
-# providers we actually use rather than any slash-separated pair, so ordinary
-# paths and URLs do not trip it.
+# Anchored on known providers so ordinary paths and URLs do not match.
 _MODEL_ID_PATTERN = re.compile(
-    r"""["'](openai|anthropic|google|deepseek|x-ai|nvidia|meta-llama|mistralai|qwen)/[a-z0-9][\w.\-]*["']"""
+    r"""["'](openai|anthropic|google|deepseek|x-ai|nvidia|meta|meta-llama|minimax|mistralai|qwen|subquadratic)/[a-z0-9][\w.\-]*["']"""
 )
 
 
@@ -135,11 +86,15 @@ def _per_million(record: Dict[str, Any], field: str) -> Optional[float]:
         return None
 
 
+def _live_intelligence(record: Dict[str, Any]) -> Optional[float]:
+    """Artificial Analysis index as OpenRouter publishes it, or None when unscored."""
+    score = ((record.get("benchmarks") or {}).get("artificial_analysis") or {}).get("intelligence_index")
+    return None if score is None else float(score)
+
+
 def _released(record: Optional[Dict[str, Any]]) -> Optional[datetime.date]:
     if not record or not record.get("created"):
         return None
-    # utcfromtimestamp() is deprecated from 3.12 and slated for removal; the
-    # aware form yields the same calendar date.
     return datetime.datetime.fromtimestamp(record["created"], datetime.timezone.utc).date()
 
 
@@ -167,9 +122,8 @@ def _routed_record(model_id: str, record: Dict[str, Any]) -> tuple[Dict[str, Any
     matching = [e for e in endpoints if str(e.get("tag") or "").split("/")[0] == order[0]]
     if not matching:
         return record, ""
-    # A bare slug bills the provider's standard tier: a forced DeepInfra probe on
-    # 2026-10-24 was charged deepinfra/fp8's price, not the cheaper /flex tier's.
-    # The /flex and /priority service tiers only count when nothing else is left.
+    # A bare slug bills the provider's standard tier, not /flex or /priority, so those
+    # only count when nothing else is left.
     standard = [e for e in matching if not set(str(e.get("tag") or "").split("/")[1:]) & _SERVICE_TIERS]
     matching = standard or matching
     endpoint = min(matching, key=lambda e: float((e.get("pricing") or {}).get("prompt") or "inf"))
@@ -214,8 +168,9 @@ def _check_catalog(live: Dict[str, Dict[str, Any]]) -> List[str]:
         live_max = (record.get("top_provider") or {}).get("max_completion_tokens")
         if live_max and spec.max_completion_tokens and int(live_max) != int(spec.max_completion_tokens):
             errors.append(f"{model_id}: max completion is {live_max} live, catalog says {spec.max_completion_tokens}")
-        if spec.intelligence is None:
-            errors.append(f"{model_id}: no intelligence score recorded")
+        live_iq = _live_intelligence(live[spec.id])
+        if live_iq != spec.intelligence:
+            errors.append(f"{model_id}: intelligence index is {live_iq} live, catalog says {spec.intelligence}")
     return errors
 
 
@@ -251,7 +206,7 @@ def _check_escalation() -> List[str]:
             continue
         source_iq = MODEL_CATALOG[source].intelligence
         target_iq = MODEL_CATALOG[target].intelligence
-        if target_iq <= source_iq:
+        if source_iq is None or target_iq is None or target_iq <= source_iq:
             errors.append(
                 f"escalation {source} -> {target}: target is not more capable "
                 f"({target_iq} vs {source_iq} on the intelligence index) -- escalating here buys nothing"
@@ -285,6 +240,9 @@ def _check_premium_not_worse(live: Dict[str, Dict[str, Any]]) -> List[str]:
         strictly_stronger = False
         if cheap_id in MODEL_CATALOG and good_id in MODEL_CATALOG:
             cheap_iq, good_iq = MODEL_CATALOG[cheap_id].intelligence, MODEL_CATALOG[good_id].intelligence
+            if good_iq is None or cheap_iq is None:
+                errors.append(f"role {role!r}: cannot compare {good_id} with {cheap_id}; one has no intelligence score")
+                continue
             if good_iq < cheap_iq:
                 errors.append(
                     f"role {role!r}: premium uses {good_id} ({good_iq}) which is LESS capable "
@@ -386,10 +344,7 @@ def _check_no_hardcoded_models() -> List[str]:
     return errors
 
 
-# Task-specialized builds are newer and cheaper than the general models we use
-# without being substitutes for them: an image variant cannot review prose, and a
-# coding build is not a general reasoner. Suggesting them is how an advisory
-# section turns into noise that gets skimmed past, so they are excluded by name.
+# Task-specialized builds are not substitutes for the general models we use.
 SPECIALIZED_MARKERS = ("-image", "image-", "codex", "-code", "-build", "content-safety", "multi-agent", "-chat")
 
 
@@ -418,10 +373,7 @@ def _advise_newer(live: Dict[str, Dict[str, Any]]) -> List[str]:
         for other_id, other in live.items():
             if other_id == model_id or _provider(other_id) != _provider(model_id):
                 continue
-            # `:batch` variants price like a discount but settle asynchronously,
-            # which no inline pipeline call can wait for; `:free` is rate-limited
-            # and trains on the prompt. Neither is a substitute for the paid
-            # synchronous endpoint, so neither belongs in this advice.
+            # `:batch` settles asynchronously; `:free` is rate-limited and trains on the prompt.
             if other_id.endswith((":free", ":batch")) or other_id.startswith("~") or _is_specialized(other_id):
                 continue
             other_date, other_out = _released(other), _per_million(other, "completion")

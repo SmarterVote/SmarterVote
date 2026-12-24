@@ -1,15 +1,8 @@
-"""Tests for the HandoffTriggered exception and the handoff checkpoint mechanism.
-
-The handoff logic lives inside `AgentHandler.handle()` as a nested closure
-(`_on_step_complete` / `_trigger_handoff`).  We test it by:
-  1. Verifying the exception class attributes directly.
-  2. Exercising the step-tracker callbacks via a specially crafted mock agent
-     that calls them with a past deadline so the handoff path triggers.
-"""
+"""Tests for hand-off, cancellation and deadlines in AgentHandler."""
 
 import time
 from pathlib import Path
-from unittest.mock import ANY, AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -28,28 +21,10 @@ def fast_handler_side_effects(monkeypatch, tmp_path):
             return_value=None,
         ),
         patch("pipeline_client.backend.handlers.agent.AgentHandler._get_storage_client", return_value=None),
-        patch("pipeline_client.backend.race_manager.race_manager.update_race_metadata"),
         patch("pipeline_client.backend.pipeline_metrics.get_pipeline_metrics_store") as metrics_store,
     ):
         metrics_store.return_value.record_run = AsyncMock()
         yield
-
-
-# ---------------------------------------------------------------------------
-# Exception class
-# ---------------------------------------------------------------------------
-
-
-def test_handoff_triggered_attributes():
-    """HandoffTriggered stores continuation_item_id and remaining_steps."""
-    exc = HandoffTriggered("item-abc", ["refinement", "review"])
-    assert exc.continuation_item_id == "item-abc"
-    assert exc.remaining_steps == ["refinement", "review"]
-    assert "item-abc" in str(exc)
-
-
-def test_handoff_triggered_is_exception():
-    assert issubclass(HandoffTriggered, Exception)
 
 
 # ---------------------------------------------------------------------------
@@ -137,7 +112,6 @@ async def test_continuation_uses_checkpoint_payload_instead_of_gcs():
 
 @pytest.mark.asyncio
 async def test_handoff_raised_when_deadline_exceeded():
-    """_on_step_complete raises HandoffTriggered when deadline is past and steps remain."""
     from pipeline_client.backend.handlers.agent import AgentHandler
 
     handler = AgentHandler()
@@ -209,201 +183,73 @@ async def test_run_budget_exhaustion_forces_checkpoint_handoff_before_deadline()
 
 
 @pytest.mark.asyncio
-async def test_handoff_raised_during_step_progress_when_deadline_exceeded():
-    """Long steps should hand off on progress, before Cloud Function hard timeout."""
+@pytest.mark.parametrize("run_agent", [_make_run_agent_calling_progress, _make_run_agent_calling_log_after_start])
+async def test_handoff_raised_inside_a_long_step_when_deadline_exceeded(run_agent):
     from pipeline_client.backend.handlers.agent import AgentHandler
 
     handler = AgentHandler()
-    past_deadline = time.time() - 10.0
-
-    options = {
-        "run_id": "run-progress-handoff-test",
-        "deadline_at": past_deadline,
-        "enabled_steps": ["discovery", "issues"],
-    }
-    payload = {
-        "race_id": "az-01-senate-2026",
-        "existing_data": {"id": "az-01-senate-2026", "candidates": [{"name": "Alice"}]},
-    }
-
-    queue_doc_ref = MagicMock()
-    queue_collection = MagicMock()
-    queue_collection.document.return_value = queue_doc_ref
-    mock_db = MagicMock()
-    mock_db.collection.return_value = queue_collection
-
-    mock_blob = MagicMock()
-    mock_bucket = MagicMock()
-    mock_bucket.blob.return_value = mock_blob
-    mock_storage_client = MagicMock()
-    mock_storage_client.bucket.return_value = mock_bucket
-
+    baseline = {"id": "az-01-senate-2026", "candidates": [{"name": "Alice"}]}
     with (
-        patch(
-            "pipeline_client.agent.agent.run_agent",
-            side_effect=_make_run_agent_calling_progress("discovery"),
-        ),
+        patch("pipeline_client.agent.agent.run_agent", side_effect=run_agent("discovery")),
         patch.object(handler, "_save_draft", new_callable=AsyncMock),
-        patch.object(handler, "_get_storage_client", return_value=mock_storage_client),
         patch("pipeline_client.backend.firestore_logger.FirestoreLogger") as mock_fs_logger_cls,
-        patch("pipeline_client.backend.firestore_logger._get_db", return_value=mock_db),
-        patch("pipeline_client.backend.settings.settings.gcs_bucket", "test-bucket"),
     ):
         with pytest.raises(HandoffTriggered) as exc_info:
-            await handler.handle(payload, options)
+            await handler.handle(
+                {"race_id": "az-01-senate-2026", "existing_data": baseline},
+                {"run_id": "run-1", "deadline_at": time.time() - 10.0, "enabled_steps": ["discovery", "issues"]},
+            )
 
-    continuation_doc = queue_doc_ref.set.call_args.args[0]
-    assert continuation_doc["options"]["enabled_steps"] == ["discovery", "issues"]
-    assert continuation_doc["options"]["verified_baseline_candidate_names"] == ["alice"]
-    assert "deadline_at" not in continuation_doc["options"]
-    assert continuation_doc["existing_data_gcs_path"] == "gs://test-bucket/checkpoints/run-progress-handoff-test.json"
-    assert continuation_doc["run_id"] == "run-progress-handoff-test"
-    assert exc_info.value.continuation_run_id == "run-progress-handoff-test"
-    mock_fs_logger_cls.return_value.mark_handoff.assert_called_with(continuation_doc["id"], duration_ms=ANY)
+    assert exc_info.value.options["enabled_steps"] == ["discovery", "issues"]
+    assert exc_info.value.options["verified_baseline_candidate_names"] == ["alice"]
+    assert exc_info.value.checkpoint_data == baseline
+    mock_fs_logger_cls.return_value.mark_handoff.assert_called_once()
 
 
 @pytest.mark.asyncio
-async def test_handoff_raised_during_log_callback_when_deadline_exceeded():
-    """Deep log callbacks should also check the handoff deadline."""
+async def test_handoff_carries_the_next_pass_options_checkpoint_and_spend():
+    from pipeline_client.agent.cost import _cost_ctx
     from pipeline_client.backend.handlers.agent import AgentHandler
 
     handler = AgentHandler()
+    latest = {"id": "az-01-senate-2026", "candidates": [{"name": "Alice"}]}
     options = {
-        "run_id": "run-log-handoff-test",
-        "deadline_at": 100.0,
+        "run_id": "run-1",
+        "force_fresh": True,
+        "goal": "keep me",
+        "deadline_at": time.time() - 10.0,
         "enabled_steps": ["discovery", "issues"],
+        "prior_agent_metrics": {"duration_s": 100.0},
     }
-    payload = {
-        "race_id": "az-01-senate-2026",
-        "existing_data": {"id": "az-01-senate-2026", "candidates": [{"name": "Alice"}]},
-    }
+    track = _make_run_agent_calling_tracker("discovery", race_json=latest)
 
-    queue_doc_ref = MagicMock()
-    queue_collection = MagicMock()
-    queue_collection.document.return_value = queue_doc_ref
-    mock_db = MagicMock()
-    mock_db.collection.return_value = queue_collection
-
-    mock_blob = MagicMock()
-    mock_bucket = MagicMock()
-    mock_bucket.blob.return_value = mock_blob
-    mock_storage_client = MagicMock()
-    mock_storage_client.bucket.return_value = mock_bucket
+    async def spend_then_track(race_id, **kwargs):
+        _cost_ctx.set({"prompt_tokens": 7, "provider_cost_usd": 0.01, "unit_budget": {"issues:alice": {"tokens": 5}}})
+        return await track(race_id, **kwargs)
 
     with (
-        patch(
-            "pipeline_client.agent.agent.run_agent",
-            side_effect=_make_run_agent_calling_log_after_start("discovery"),
-        ),
-        patch("pipeline_client.backend.handlers.agent.time.time", return_value=200.0),
-        patch.object(handler, "_save_draft", new_callable=AsyncMock),
-        patch.object(handler, "_get_storage_client", return_value=mock_storage_client),
-        patch("pipeline_client.backend.firestore_logger.FirestoreLogger") as mock_fs_logger_cls,
-        patch("pipeline_client.backend.firestore_logger._get_db", return_value=mock_db),
-        patch("pipeline_client.backend.settings.settings.gcs_bucket", "test-bucket"),
+        patch("pipeline_client.agent.agent.run_agent", side_effect=spend_then_track),
+        patch("pipeline_client.backend.firestore_logger.FirestoreLogger", MagicMock()),
     ):
         with pytest.raises(HandoffTriggered) as exc_info:
-            await handler.handle(payload, options)
+            await handler.handle({"race_id": "az-01-senate-2026"}, options)
 
-    continuation_doc = queue_doc_ref.set.call_args.args[0]
-    assert continuation_doc["options"]["enabled_steps"] == ["discovery", "issues"]
-    assert continuation_doc["existing_data_gcs_path"] == "gs://test-bucket/checkpoints/run-log-handoff-test.json"
-    assert continuation_doc["run_id"] == "run-log-handoff-test"
-    assert exc_info.value.continuation_run_id == "run-log-handoff-test"
-    mock_fs_logger_cls.return_value.mark_handoff.assert_called_with(continuation_doc["id"], duration_ms=ANY)
-
-
-@pytest.mark.asyncio
-async def test_handoff_writes_continuation_run_and_checkpoint_path():
-    """Continuation queue docs must match what the Cloud Function reads."""
-    from pipeline_client.backend.handlers.agent import AgentHandler
-
-    handler = AgentHandler()
-    past_deadline = time.time() - 10.0
-    latest_race_json = {"id": "az-01-senate-2026", "candidates": [{"name": "Alice"}]}
-
-    options = {
-        "run_id": "run-handoff-test",
-        "deadline_at": past_deadline,
-        "enabled_steps": ["discovery", "issues"],
+    handoff = exc_info.value
+    assert handoff.remaining_steps == ["issues"]
+    assert handoff.checkpoint_data == latest
+    metrics = handoff.options.pop("prior_agent_metrics")
+    assert metrics["prompt_tokens"] == 7 and metrics["unit_budget"] == {"issues:alice": {"tokens": 5}}
+    assert metrics["duration_s"] >= 100.0
+    assert handoff.options == {
+        "run_id": "run-1",
+        "goal": "keep me",
+        "force_fresh": False,
+        "is_continuation": True,
+        "enabled_steps": ["issues"],
+        "all_enabled_steps": ["discovery", "issues"],
+        "completed_steps": ["discovery"],
+        "verified_baseline_candidate_names": [],
     }
-    payload = {"race_id": "az-01-senate-2026"}
-
-    queue_doc_ref = MagicMock()
-    queue_collection = MagicMock()
-    queue_collection.document.return_value = queue_doc_ref
-    mock_db = MagicMock()
-    mock_db.collection.return_value = queue_collection
-
-    mock_blob = MagicMock()
-    mock_bucket = MagicMock()
-    mock_bucket.blob.return_value = mock_blob
-    mock_storage_client = MagicMock()
-    mock_storage_client.bucket.return_value = mock_bucket
-
-    with (
-        patch(
-            "pipeline_client.agent.agent.run_agent",
-            side_effect=_make_run_agent_calling_tracker("discovery", race_json=latest_race_json),
-        ),
-        patch.object(handler, "_save_draft", new_callable=AsyncMock),
-        patch.object(handler, "_get_storage_client", return_value=mock_storage_client),
-        patch("pipeline_client.backend.firestore_logger.FirestoreLogger") as mock_fs_logger_cls,
-        patch("pipeline_client.backend.firestore_logger._get_db", return_value=mock_db),
-        patch("pipeline_client.backend.settings.settings.gcs_bucket", "test-bucket"),
-    ):
-        with pytest.raises(HandoffTriggered) as exc_info:
-            await handler.handle(payload, options)
-
-    continuation_doc = queue_doc_ref.set.call_args.args[0]
-    assert continuation_doc["race_id"] == "az-01-senate-2026"
-    assert continuation_doc["run_id"] == "run-handoff-test"
-    assert continuation_doc["is_continuation"] is True
-    assert continuation_doc["parent_queue_item_id"] is None
-    assert continuation_doc["existing_data_gcs_path"] == "gs://test-bucket/checkpoints/run-handoff-test.json"
-    assert continuation_doc["options"]["enabled_steps"] == ["issues"]
-    assert continuation_doc["options"]["force_fresh"] is False
-    assert "existing_data_gcs_path" not in continuation_doc["options"]
-    assert exc_info.value.continuation_run_id == "run-handoff-test"
-    mock_fs_logger_cls.return_value.mark_handoff.assert_called_with(continuation_doc["id"], duration_ms=ANY)
-    mock_blob.upload_from_string.assert_called_once()
-
-
-@pytest.mark.asyncio
-async def test_handoff_fails_if_continuation_queue_write_fails():
-    """A failed continuation write must not mark the current run as safely continued."""
-    from pipeline_client.backend.handlers.agent import AgentHandler
-
-    handler = AgentHandler()
-    past_deadline = time.time() - 10.0
-
-    options = {
-        "run_id": "run-handoff-test",
-        "deadline_at": past_deadline,
-        "enabled_steps": ["discovery", "issues"],
-    }
-    payload = {"race_id": "az-01-senate-2026"}
-
-    queue_doc_ref = MagicMock()
-    queue_doc_ref.set.side_effect = RuntimeError("write failed")
-    queue_collection = MagicMock()
-    queue_collection.document.return_value = queue_doc_ref
-    mock_db = MagicMock()
-    mock_db.collection.return_value = queue_collection
-
-    with (
-        patch(
-            "pipeline_client.agent.agent.run_agent",
-            side_effect=_make_run_agent_calling_tracker("discovery"),
-        ),
-        patch.object(handler, "_save_draft", new_callable=AsyncMock),
-        patch("pipeline_client.backend.firestore_logger.FirestoreLogger") as mock_fs_logger_cls,
-        patch("pipeline_client.backend.firestore_logger._get_db", return_value=mock_db),
-    ):
-        with pytest.raises(RuntimeError, match="Failed to create continuation queue item"):
-            await handler.handle(payload, options)
-
-    mock_fs_logger_cls.return_value.mark_handoff.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -442,6 +288,45 @@ async def test_cancelled_queue_item_does_not_handoff_after_deadline():
 
     queue_doc_ref.set.assert_not_called()
     mock_fs_logger_cls.return_value.mark_handoff.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("callback", ["complete", "progress"])
+async def test_cancellation_found_during_handoff_stops_the_agent(callback):
+    """The forced check inside the handoff must reach the agent, not be logged as a tracking error."""
+    from pipeline_client.backend.handlers.agent import AgentCancelled, AgentHandler
+
+    handler = AgentHandler()
+    options = {
+        "run_id": "run-cancel-mid-handoff",
+        "queue_item_id": "queue-cancel-mid-handoff",
+        "deadline_at": time.time() - 10.0,
+        "enabled_steps": ["discovery", "issues"],
+    }
+    queue_status = {"value": "running"}
+    queue_doc = MagicMock(exists=True)
+    queue_doc.to_dict.side_effect = lambda: {"status": queue_status["value"]}
+    mock_db = MagicMock()
+    mock_db.collection.return_value.document.return_value.get.return_value = queue_doc
+    continued = []
+
+    async def fake_run_agent(race_id, *, step_tracker, **_kw):
+        step_tracker["start"]("discovery")
+        queue_status["value"] = "cancelled"
+        step_tracker[callback]("discovery")
+        continued.append(callback)
+        return {"id": race_id, "candidates": []}
+
+    with (
+        patch("pipeline_client.agent.agent.run_agent", side_effect=fake_run_agent),
+        patch.object(handler, "_save_draft", new_callable=AsyncMock),
+        patch("pipeline_client.backend.firestore_logger.FirestoreLogger"),
+        patch("pipeline_client.backend.firestore_logger._get_db", return_value=mock_db),
+    ):
+        with pytest.raises(AgentCancelled):
+            await handler.handle({"race_id": "az-01-senate-2026"}, options)
+
+    assert continued == []
 
 
 @pytest.mark.asyncio
@@ -509,43 +394,10 @@ async def test_no_handoff_when_deadline_in_future():
 
 
 @pytest.mark.asyncio
-async def test_handoff_carries_in_memory_checkpoint_when_gcs_upload_fails():
-    """A failed GCS checkpoint upload must not drop completed work for the in-process follower."""
-    from pipeline_client.backend.handlers.agent import AgentHandler
-
-    handler = AgentHandler()
-    latest_race_json = {"id": "az-01-senate-2026", "candidates": [{"name": "Alice"}]}
-    options = {"run_id": "run-ckfail", "deadline_at": time.time() - 10.0, "enabled_steps": ["discovery", "issues"]}
-
-    queue_doc_ref = MagicMock()
-    mock_db = MagicMock()
-    mock_db.collection.return_value.document.return_value = queue_doc_ref
-    mock_storage_client = MagicMock()
-    mock_storage_client.bucket.return_value.blob.return_value.upload_from_string.side_effect = RuntimeError("gcs down")
-
-    with (
-        patch(
-            "pipeline_client.agent.agent.run_agent",
-            side_effect=_make_run_agent_calling_tracker("discovery", race_json=latest_race_json),
-        ),
-        patch.object(handler, "_save_draft", new_callable=AsyncMock),
-        patch.object(handler, "_get_storage_client", return_value=mock_storage_client),
-        patch("pipeline_client.backend.firestore_logger.FirestoreLogger", MagicMock()),
-        patch("pipeline_client.backend.firestore_logger._get_db", return_value=mock_db),
-        patch("pipeline_client.backend.settings.settings.gcs_bucket", "test-bucket"),
-    ):
-        with pytest.raises(HandoffTriggered) as exc_info:
-            await handler.handle({"race_id": "az-01-senate-2026"}, options)
-
-    assert queue_doc_ref.set.call_args.args[0]["existing_data_gcs_path"] is None
-    assert exc_info.value.checkpoint_data == latest_race_json
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("lost_lease", [False, True])
 async def test_deleted_queue_item_or_lost_lease_cancels_run(lost_lease):
     """A force-removed queue doc (or a lost worker lease) must stop the agent at the next step."""
-    from pipeline_client.backend import queue_processor as qp
+    from pipeline_client.backend import leases
     from pipeline_client.backend.handlers.agent import AgentCancelled, AgentHandler
 
     handler = AgentHandler()
@@ -555,7 +407,7 @@ async def test_deleted_queue_item_or_lost_lease_cancels_run(lost_lease):
     mock_db = MagicMock()
     mock_db.collection.return_value.document.return_value.get.return_value = queue_doc
     if lost_lease:
-        qp._LOST_LEASE_ITEMS.add("queue-gone")
+        leases._lost_leases.add("queue-gone")
 
     try:
         with (
@@ -570,5 +422,5 @@ async def test_deleted_queue_item_or_lost_lease_cancels_run(lost_lease):
                     {"run_id": "run-gone", "queue_item_id": "queue-gone", "enabled_steps": ["discovery"]},
                 )
     finally:
-        qp._LOST_LEASE_ITEMS.discard("queue-gone")
+        leases._lost_leases.discard("queue-gone")
     save_draft.assert_not_called()

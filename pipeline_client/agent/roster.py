@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List
 
@@ -10,11 +9,58 @@ from shared.party_labels import normalize_party
 
 ROSTER_CAP = 8
 
+NAME_SUFFIXES = frozenset({"jr", "sr", "ii", "iii", "iv", "v"})
+
+_PLACEHOLDER_NAMES = {
+    "",
+    "unknown",
+    "tbd",
+    "to be determined",
+    "n/a",
+    "na",
+    "none",
+    "dummy",
+    "test",
+    "placeholder",
+    "candidate",
+    "sample",
+    "example",
+    "insert name here",
+    "insert candidate name",
+}
+
 
 def candidate_name(candidate: Any) -> str:
     if not isinstance(candidate, dict):
         return ""
     return str(candidate.get("name") or "").strip()
+
+
+def is_placeholder_name(name: str) -> bool:
+    """True for template text such as "TBD" or "[Candidate Name]"."""
+    value = name.strip().lower()
+    return value in _PLACEHOLDER_NAMES or value.startswith("[")
+
+
+def blank_candidate(name: str, party: str, incumbent: bool) -> Dict[str, Any]:
+    return {
+        "name": name,
+        "party": party,
+        "incumbent": incumbent,
+        "summary": "",
+        "summary_sources": [],
+        "image_url": None,
+        "website": None,
+        "social_media": {},
+        "career_history": [],
+        "education": [],
+        "donor_summary": None,
+        "donor_source_url": None,
+        "voting_summary": None,
+        "voting_source_url": None,
+        "links": [],
+        "issues": {},
+    }
 
 
 def normalize_candidate_entries(race_json: Dict[str, Any], log: Any | None = None) -> None:
@@ -35,9 +81,7 @@ def normalize_candidate_entries(race_json: Dict[str, Any], log: Any | None = Non
         # "Democratic Party" / "Democrat" -> "Democratic", so one party is one label.
         if isinstance(candidate.get("party"), str):
             candidate["party"] = normalize_party(candidate["party"])
-        # A blank string is not a valid URL. One stored in website/image_url fails
-        # RaceJSON validation for the whole race, so a single cleared field blocks
-        # publication of an otherwise complete profile. Clearing means null.
+        # A blank string is not a valid URL and fails RaceJSON validation for the whole race.
         for url_field in ("website", "image_url", "voting_source_url", "donor_source_url"):
             value = candidate.get(url_field)
             if isinstance(value, str) and not value.strip():
@@ -48,24 +92,6 @@ def normalize_candidate_entries(race_json: Dict[str, Any], log: Any | None = Non
         if log:
             suffix = "y" if dropped == 1 else "ies"
             log("warning", f"Dropped {dropped} malformed candidate entr{suffix} before processing")
-
-
-def normalize_name(name: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", name.lower()).strip()
-
-
-def names_likely_same(left: str, right: str) -> bool:
-    left_norm = normalize_name(left)
-    right_norm = normalize_name(right)
-    if not left_norm or not right_norm:
-        return False
-    if left_norm == right_norm:
-        return True
-    left_parts = left_norm.split()
-    right_parts = right_norm.split()
-    if len(left_parts) < 2 or len(right_parts) < 2 or left_parts[-1] != right_parts[-1]:
-        return False
-    return left_parts[0].startswith(right_parts[0]) or right_parts[0].startswith(left_parts[0])
 
 
 def party_tag(party: Any) -> str:
@@ -130,21 +156,12 @@ def cap_roster(race_json: Dict[str, Any], log: Any | None = None, limit: int = R
 
     kept: set[int] = set()
 
-    # An incumbent is never a casualty of balancing. The reserved slots below
-    # are keyed on party, so an independent incumbent — Vermont's and Maine's
-    # senators, a governor elected outside both parties — used to be dropped
-    # before signal was consulted at all, despite incumbency outweighing every
-    # other signal a hundred to one.
+    # Slots below are reserved by party, so keep incumbents first or an independent one would be dropped.
     kept.update(
         index for index, candidate in enumerate(candidates) if isinstance(candidate, dict) and candidate.get("incumbent")
     )
 
     if not _party_balance_applies(race_json):
-        # Top-two and top-four contests advance the leading candidates whatever
-        # their party, so reserving seats for the two major parties describes a
-        # contest that is not being held. Alaska's top-four governor field —
-        # twelve Republicans, two Democrats, three independents — filled the cap
-        # with six Republicans and dropped every independent.
         ranked = sorted(range(len(candidates)), key=lambda index: (-signal(candidates[index]), index))
         for index in ranked:
             if len(kept) >= limit:

@@ -24,18 +24,28 @@ from typing import Any, Dict, List
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from pipeline_client.agent.agent import _make_editing_handlers  # noqa: E402
+from pipeline_client.agent.handlers import _make_editing_handlers  # noqa: E402
+from pipeline_client.agent.roster_adjudicator import VerdictsNeeded  # noqa: E402
 
 FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures" / "roster_evidence"
 
 
 def _run_case(case: Dict[str, Any]) -> tuple[bool, str]:
-    """Execute one recorded tool call and report whether it was accepted."""
+    """Execute one recorded tool call and report whether it was accepted.
+
+    Only the free checks are under test, so every verdict the call asks the paid adjudicator for is "supports".
+    """
     race_json = json.loads(json.dumps(case["race_json"]))  # deep copy per case
     logs: List[str] = []
     handlers = _make_editing_handlers(race_json, lambda _level, message: logs.append(str(message)))
 
-    result = handlers[case["tool"]](case["args"])
+    args = {**case["args"], "_can_adjudicate": True}
+    try:
+        result = handlers[case["tool"]](args)
+    except VerdictsNeeded as needed:
+        verdict = {"supports": True, "reason": "assumed by the replay", "model": "replay"}
+        args["_adjudications"] = {needed.claim: {str(source.get("url") or "").strip(): verdict for source in needed.sources}}
+        result = handlers[case["tool"]](args)
     blocked = str(result).startswith("ERROR") or "Blocked" in str(result) or "blocked" in str(result)
     accepted = not blocked
     return accepted, str(result)
