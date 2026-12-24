@@ -4,6 +4,12 @@
   import { page } from "$app/stores";
   import { onMount, tick } from "svelte";
   import { slide } from "svelte/transition";
+  import {
+    hasTermEnded,
+    isUndatedTermStale,
+    todayIso,
+  } from "$lib/officials/terms";
+  import { documentLink } from "$lib/officials/paths";
   import Card from "$lib/components/Card.svelte";
   import CandidateAvatar from "$lib/components/CandidateAvatar.svelte";
   import EmptyState from "$lib/components/EmptyState.svelte";
@@ -36,7 +42,26 @@
     raceDisplayTitle,
   } from "$lib/utils/raceTitle";
 
-  export let data: { prerenderedRace?: Race | null };
+  export let data: {
+    prerenderedRace?: Race | null;
+    currentOffice?: {
+      label: string;
+      href: string;
+      termEnd: string | null;
+      asOf: string;
+    } | null;
+  };
+
+  // The page outlives the term it was built in: drop the line once that term
+  // is over, or once a record with no end date is too old to trust.
+  $: officeStillCurrent =
+    !!data.currentOffice &&
+    !hasTermEnded(data.currentOffice.termEnd, todayIso()) &&
+    !isUndatedTermStale(
+      data.currentOffice.termEnd,
+      data.currentOffice.asOf,
+      todayIso(),
+    );
 
   let race: Race | null = data.prerenderedRace ?? null;
   let loading = !race;
@@ -356,17 +381,18 @@
           stroke="currentColor"
           viewBox="0 0 24 24"
           aria-hidden="true"
-          ><path
+        >
+          <path
             stroke-linecap="round"
             stroke-linejoin="round"
             stroke-width="2"
             d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 16.5c-.77.833.192 2.5 1.732 2.5z"
-          /></svg
-        >
-        <span
-          ><strong>Draft Preview</strong> — This data has not been published. Only
-          admins can see this page.</span
-        >
+          />
+        </svg>
+        <span>
+          <strong>Draft Preview</strong> — This data has not been published. Only
+          admins can see this page.
+        </span>
       </div>
     {/if}
     <ArchiveNotice year={raceElectionYear(race)} class="mb-4" />
@@ -378,13 +404,14 @@
           stroke="currentColor"
           viewBox="0 0 24 24"
           aria-hidden="true"
-          ><path
+        >
+          <path
             stroke-linecap="round"
             stroke-linejoin="round"
             stroke-width="2"
             d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"
-          /></svg
-        >
+          />
+        </svg>
         <div>
           <p class="font-semibold text-content">Candidate Withdrawn</p>
           <p class="mt-1">
@@ -403,13 +430,14 @@
           stroke="currentColor"
           viewBox="0 0 24 24"
           aria-hidden="true"
-          ><path
+        >
+          <path
             stroke-linecap="round"
             stroke-linejoin="round"
             stroke-width="2"
             d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-          /></svg
-        >
+          />
+        </svg>
         <div>
           <p class="font-semibold text-content">
             Limited Data — Discovery Only
@@ -420,8 +448,10 @@
               href="https://github.com/SmarterVote/SmarterVote/issues/new/choose"
               target="_blank"
               rel="noopener noreferrer"
-              class="inline-link">Request a research run</a
+              class="inline-link"
             >
+              Request a research run
+            </a>
             or
             <a href="/support/" class="inline-link">sponsor to help fund it</a>.
           </p>
@@ -434,9 +464,9 @@
       <a href={raceHref} class="back-link">
         <UiIcon name="arrow-left" size="sm" />
         <span class="truncate sm:hidden">Race overview</span>
-        <span class="hidden truncate sm:inline"
-          >Back to {raceDisplayTitle(race)}</span
-        >
+        <span class="hidden truncate sm:inline">
+          Back to {raceDisplayTitle(race)}
+        </span>
       </a>
       {#if otherCandidates.length > 0}
         <a href={compareHref} class="btn-secondary shrink-0">
@@ -468,9 +498,9 @@
               <h1 class="candidate-detail-name">{candidate.name}</h1>
               <div class="mt-2 flex flex-wrap items-center gap-1.5">
                 {#if candidate.party}
-                  <span class="badge {partyBadgeClass(candidate.party)}"
-                    >{candidate.party}</span
-                  >
+                  <span class="badge {partyBadgeClass(candidate.party)}">
+                    {candidate.party}
+                  </span>
                 {/if}
                 {#if candidate.incumbent}
                   <span class="badge incumbent-badge">Incumbent</span>
@@ -479,6 +509,17 @@
               <p class="mt-2 text-sm text-content-subtle">
                 {raceDisplayTitle(race)}
               </p>
+              {#if data.currentOffice && officeStillCurrent}
+                <p class="mt-1 text-sm text-content-subtle">
+                  Current office: {data.currentOffice.label}.
+                  <a
+                    {...documentLink(data.currentOffice.href)}
+                    class="inline-link"
+                  >
+                    View official profile
+                  </a>
+                </p>
+              {/if}
             </div>
           </div>
 
@@ -537,8 +578,9 @@
                   <a
                     href="#{link.id}"
                     on:click={(event) => jumpToSection(event, link.id)}
-                    >{link.label}</a
                   >
+                    {link.label}
+                  </a>
                 </li>
               {/each}
             </ul>
@@ -565,8 +607,9 @@
                 <a
                   href="#{link.id}"
                   on:click={(event) => jumpToSection(event, link.id)}
-                  >{link.label}</a
                 >
+                  {link.label}
+                </a>
               </li>
             {/each}
           </ul>
@@ -593,8 +636,9 @@
                     <span
                       class="inline-flex transition-transform duration-200"
                       class:rotate-180={summaryExpanded}
-                      ><UiIcon name="chevron-down" size="sm" /></span
                     >
+                      <UiIcon name="chevron-down" size="sm" />
+                    </span>
                   </button>
                 </div>
               {/if}
@@ -603,9 +647,9 @@
                 <div class="summary-sources">
                   <p class="summary-sources-heading">
                     Biography sources
-                    <span class="source-count"
-                      >{candidate.summary_sources.length}</span
-                    >
+                    <span class="source-count">
+                      {candidate.summary_sources.length}
+                    </span>
                   </p>
                   <ul class="summary-sources-list">
                     {#each summarySourcesOpen ? candidate.summary_sources : candidate.summary_sources.slice(0, SUMMARY_SOURCE_LIMIT) as src}
@@ -621,9 +665,9 @@
                             <UiIcon name="external" size="sm" />
                           </a>
                         {:else}
-                          <span class="summary-source-link"
-                            >{src.title ?? src.url}</span
-                          >
+                          <span class="summary-source-link">
+                            {src.title ?? src.url}
+                          </span>
                         {/if}
                       </li>
                     {/each}
@@ -701,9 +745,9 @@
                             {/if}
                           </div>
                           {#if entry.organization}
-                            <span class="timeline-org"
-                              >{entry.organization}</span
-                            >
+                            <span class="timeline-org">
+                              {entry.organization}
+                            </span>
                           {/if}
                           {#if entry.description}
                             <p class="timeline-desc">
@@ -818,8 +862,9 @@
               <span
                 class="inline-flex transition-transform duration-200"
                 class:rotate-180={othersExpanded}
-                ><UiIcon name="chevron-down" /></span
               >
+                <UiIcon name="chevron-down" />
+              </span>
             </button>
             {#if othersExpanded}
               <div

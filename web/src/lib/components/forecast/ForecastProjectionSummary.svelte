@@ -72,12 +72,12 @@
     <div
       class="flex items-center justify-between text-sm font-bold tabular-nums"
     >
-      <span class="text-blue-700 dark:text-blue-300"
-        >Democratic {projectedSeats.Democratic ?? 0}</span
-      >
-      <span class="text-red-700 dark:text-red-300"
-        >Republican {projectedSeats.Republican ?? 0}</span
-      >
+      <span class="text-blue-700 dark:text-blue-300">
+        Democratic {projectedSeats.Democratic ?? 0}
+      </span>
+      <span class="text-red-700 dark:text-red-300">
+        Republican {projectedSeats.Republican ?? 0}
+      </span>
     </div>
 
     <div
@@ -125,9 +125,9 @@
 
     <div class="flex justify-between text-xs text-content-subtle px-1">
       <span>Total: {totalExpected}</span>
-      <span
-        >{governors ? "Most governorships" : "Majority line"}: {threshold}</span
-      >
+      <span>
+        {governors ? "Most governorships" : "Majority line"}: {threshold}
+      </span>
     </div>
     {#if expectedSeats}
       <p class="text-xs text-content-subtle">

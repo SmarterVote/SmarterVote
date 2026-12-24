@@ -1,16 +1,8 @@
 """One display label per party, applied when a candidate's party is written.
 
-Discovery copies party names from whatever source it read, so the published
-catalog carried "Democratic", "Democratic Party" and "Democrat" side by side,
-and "Constitution" next to "Constitution Party" (audit 4, #18). Labels are
-compared by exact string in places (party filters, colour keys, D/R pairing),
-so each variant splits one party into several.
-
-Only known parties are rewritten. An unknown "X Party" keeps its full name:
-stripping the suffix generically would turn the "Kentucky Party" into
-"Kentucky" and the "Voice Party" into "Voice". State-specific official labels
-("Democratic-Farmer-Labor", "No Party Affiliation", "Unenrolled") are kept as
-the state prints them.
+Labels are compared by exact string, so variants would split one party into several. Only known
+parties are rewritten: stripping " Party" generically would turn "Kentucky Party" into "Kentucky".
+State-specific official labels ("Democratic-Farmer-Labor", "Unenrolled") stay as printed.
 """
 
 from __future__ import annotations

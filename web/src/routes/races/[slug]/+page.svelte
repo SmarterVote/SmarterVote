@@ -1,6 +1,5 @@
 <script lang="ts">
   import { browser } from "$app/environment";
-  import { goto } from "$app/navigation";
   import { page } from "$app/stores";
   import { onMount } from "svelte";
   import CandidateAvatar from "$lib/components/CandidateAvatar.svelte";
@@ -11,17 +10,25 @@
   import ValidationGradeBadge from "$lib/components/ValidationGradeBadge.svelte";
   import Card from "$lib/components/Card.svelte";
   import ElectionCountdown from "$lib/components/ElectionCountdown.svelte";
-  import EmptyState from "$lib/components/EmptyState.svelte";
   import { fade, slide } from "svelte/transition";
   import VoterResources from "$lib/components/VoterResources.svelte";
   import ResultBanner from "$lib/components/ResultBanner.svelte";
   import ArchiveNotice from "$lib/components/ArchiveNotice.svelte";
   import { raceElectionYear } from "$lib/utils/archive";
-  import type { Race } from "$lib/types";
-  import { getRace, getDraftRace } from "$lib/api";
-  import { formatModelName, candidateSlug } from "$lib/utils/format";
+  import type { ForecastRating, Race } from "$lib/types";
+  import { createRaceLoader, focusHashTarget } from "$lib/races/raceLoader";
+  import DiscoveryNotice from "$lib/components/race/DiscoveryNotice.svelte";
+  import DraftBanner from "$lib/components/race/DraftBanner.svelte";
+  import RaceLoadError from "$lib/components/race/RaceLoadError.svelte";
+  import RaceNotFound from "$lib/components/race/RaceNotFound.svelte";
+  import ResearchNote from "$lib/components/race/ResearchNote.svelte";
+  import {
+    candidateSlug,
+    formatModelName,
+    formatWinProbability,
+  } from "$lib/utils/format";
   import { partyAbbr, partyKey } from "$lib/utils/party";
-  import { isExternalUrl } from "$lib/utils/url";
+  import { hostname, isExternalUrl } from "$lib/utils/url";
   import { ballotReturnHref } from "$lib/utils/ballotSession";
   import { formatRating } from "$lib/utils/forecast";
   import { liveResults, newestResult } from "$lib/utils/results";
@@ -44,9 +51,7 @@
     contestStageNotice,
     forecastHeadline,
     formatPollDate,
-    formatWinProbability,
     pollDateLabel,
-    isNotFoundError,
     isPreviousCyclePoll,
     isUncontestedRace,
     jsonLdScript,
@@ -56,7 +61,6 @@
     raceJsonLd,
     raceLocationLabel,
     sortPollsByDate,
-    sourceHostname,
     splitSourcedText,
   } from "$lib/utils/racePage";
   import {
@@ -67,12 +71,8 @@
 
   export let data: { prerenderedRace?: Race | null };
 
-  let race: Race | null = data.prerenderedRace ?? null;
-  let loading = !race;
-  let error: string | null = null;
-  let notFound = false;
-  let usingFallbackData = false;
-  let isDraftPreview = false;
+  const loader = createRaceLoader(data.prerenderedRace);
+  $: ({ race, status, isDraft: isDraftPreview } = $loader);
 
   /** Poll cards shown before "Show all polls"; a full grid buried the page. */
   const POLL_PREVIEW_COUNT = 6;
@@ -87,33 +87,7 @@
   $: slug = $page.params.slug as string;
 
   let mounted = false;
-  let loadedKey: string | null = null;
-  let requestId = 0;
-  /** Race whose draft fetch failed: its `?draft=true` is ignored from then on. */
-  let draftRejectedSlug: string | null = null;
-
-  // A rejected draft must stay rejected even while the URL still says
-  // `?draft=true` — otherwise the guard below refetches the draft forever.
-  $: draftParam =
-    mounted &&
-    browser &&
-    $page.url.searchParams.get("draft") === "true" &&
-    draftRejectedSlug !== slug;
-  // Client-side navigation between races reuses this component, so the race
-  // (and every bit of per-race UI state) must follow the URL, not mount time.
-  $: if (mounted && `${slug}|${draftParam}` !== loadedKey)
-    loadRace(slug, draftParam);
-
-  // Client-side navigation within the same race (another candidate, say)
-  // brings new embedded data; follow it unless a draft is being previewed.
-  $: if (
-    mounted &&
-    !draftParam &&
-    data.prerenderedRace &&
-    data.prerenderedRace.id === slug &&
-    race !== data.prerenderedRace
-  )
-    race = data.prerenderedRace;
+  $: if (mounted) loader.sync(slug, $page.url, data.prerenderedRace);
 
   onMount(() => {
     mounted = true;
@@ -123,109 +97,15 @@
     return () => window.removeEventListener("hashchange", focusHashTarget);
   });
 
-  function resetRaceState() {
+  // Client-side navigation between races reuses this component.
+  let uiSlug: string | null = null;
+  $: if (slug !== uiSlug) {
+    uiSlug = slug;
     selectedCandidates = new Set();
     forecastExpanded = false;
     overviewExpanded = false;
     withdrawnExpanded = false;
     pollsExpanded = false;
-  }
-
-  /**
-   * Move focus to an in-page anchor target (#forecast, #polls, #candidates)
-   * so keyboard and screen-reader users land where the link pointed. The
-   * targets carry tabindex="-1"; scrolling is left to the browser.
-   */
-  function focusHashTarget() {
-    const id = decodeURIComponent(window.location.hash.slice(1));
-    if (!id) return;
-    const target = document.getElementById(id);
-    if (target?.getAttribute("tabindex") === "-1")
-      target.focus({ preventScroll: true });
-  }
-
-  /** Drop the rejected `?draft=true` from the address bar (a real navigation, so `$page.url` agrees). */
-  function dropDraftParam(target: string) {
-    const params = new URLSearchParams($page.url.searchParams);
-    params.delete("draft");
-    const query = params.toString();
-    goto(`/races/${target}/${query ? `?${query}` : ""}${$page.url.hash}`, {
-      replaceState: true,
-      keepFocus: true,
-      noScroll: true,
-    }).catch(() => undefined);
-  }
-
-  async function loadRace(target: string, draft: boolean) {
-    const previousSlug = loadedKey?.split("|")[0];
-    loadedKey = `${target}|${draft}`;
-    const id = ++requestId;
-    const prerendered =
-      data.prerenderedRace && data.prerenderedRace.id === target
-        ? data.prerenderedRace
-        : null;
-
-    if (previousSlug !== target) {
-      resetRaceState();
-      // Show the matching prerendered race (never the previous race) while
-      // the fresh copy loads.
-      race = prerendered;
-      usingFallbackData = false;
-    }
-    isDraftPreview = draft;
-    error = null;
-    notFound = false;
-    // The build embedded this race: nothing to refetch (drafts always fetch).
-    if (!draft && prerendered) {
-      race = prerendered;
-      usingFallbackData = false;
-      loading = false;
-      return;
-    }
-    loading = !race;
-
-    try {
-      let next: Race;
-      if (draft) {
-        try {
-          next = await getDraftRace(target);
-        } catch {
-          next = await getRace(target, fetch, false);
-          if (id !== requestId) return;
-          isDraftPreview = false;
-          loadedKey = `${target}|false`;
-          draftRejectedSlug = target;
-          dropDraftParam(target);
-        }
-      } else {
-        next = await getRace(target);
-      }
-      if (id !== requestId) return;
-      race = next;
-      usingFallbackData = false;
-    } catch (err) {
-      if (id !== requestId) return;
-      // Keep the prerendered copy if the refresh fails.
-      if (race && race.id === target) {
-        if (draft) isDraftPreview = false;
-        return;
-      }
-      try {
-        const fallback = await getRace(target, fetch, true);
-        if (id !== requestId) return;
-        race = fallback;
-        usingFallbackData = true;
-      } catch {
-        if (id !== requestId) return;
-        race = null;
-        if (isNotFoundError(err)) notFound = true;
-        else
-          error =
-            err instanceof Error ? err.message : "Failed to load race data";
-      }
-    } finally {
-      if (id === requestId) loading = false;
-    }
   }
 
   function toggleCandidateSelect(candidateName: string) {
@@ -310,7 +190,7 @@
   $: discoveryOnly =
     activeCandidates.length > 0 &&
     activeCandidates.every(hasNoResearchedPositions);
-  $: jsonLd = race && !notFound ? jsonLdScript(raceJsonLd(race)) : "";
+  $: jsonLd = race ? jsonLdScript(raceJsonLd(race)) : "";
 
   // Voters who arrived from their address-matched ballot get a way back to it
   // (with this race still selected).
@@ -382,17 +262,13 @@
     return `${value > 0 ? "+" : ""}${value.toFixed(1)} pts`;
   }
 
-  function ratingLabel(rating: string | undefined): string {
-    if (!rating) return "Unrated";
-    return (
-      formatRating(rating as Parameters<typeof formatRating>[0]) ??
-      rating.replace(/_/g, " ")
-    );
+  function ratingLabel(rating: ForecastRating | undefined): string {
+    return rating ? formatRating(rating) : "Unrated";
   }
 </script>
 
 <svelte:head>
-  {#if notFound}
+  {#if status === "not-found"}
     <title>Race not found | Smarter.Vote</title>
     <meta name="robots" content="noindex" />
   {:else}
@@ -420,31 +296,15 @@
 </svelte:head>
 
 <div class="page-container py-6 sm:py-8">
-  {#if loading}
+  {#if status === "loading"}
     <div class="loading-wrapper">
       <div class="spinner"></div>
       <span class="loading-text">Loading race data...</span>
     </div>
-  {:else if notFound}
-    <EmptyState
-      title="Race not found"
-      body="We couldn't find a published race at this address. It may have been renamed, retired after the election, or never published."
-    />
-  {:else if error}
-    <div class="alert-error mx-auto max-w-xl p-6 text-center" role="alert">
-      <h1 class="text-xl font-semibold">We couldn't load this race</h1>
-      <p class="mt-2">
-        Something went wrong while loading the race data. Please check your
-        connection and try again.
-      </p>
-      <button
-        type="button"
-        class="btn-secondary mt-4"
-        on:click={() => window.location.reload()}
-      >
-        Try again
-      </button>
-    </div>
+  {:else if status === "not-found"}
+    <RaceNotFound />
+  {:else if status === "error"}
+    <RaceLoadError subject="race" />
   {:else if race}
     {#if ballotHref}
       <a
@@ -455,68 +315,13 @@
       </a>
     {/if}
     {#if isDraftPreview}
-      <div class="alert-warn mb-4 flex items-center gap-2">
-        <svg
-          class="h-5 w-5 shrink-0"
-          fill="none"
-          stroke="currentColor"
-          viewBox="0 0 24 24"
-          aria-hidden="true"
-          ><path
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            stroke-width="2"
-            d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 16.5c-.77.833.192 2.5 1.732 2.5z"
-          /></svg
-        >
-        <span
-          ><strong>Draft Preview</strong> — This data has not been published. Only
-          admins can see this page.</span
-        >
-      </div>
-    {/if}
-    {#if usingFallbackData}
-      <div class="alert-warn mb-4">
-        <p class="font-semibold">Using Sample Data</p>
-        <p class="mt-1">
-          Live data is currently unavailable. The information shown below is
-          sample data for demonstration purposes.
-        </p>
-      </div>
+      <DraftBanner />
     {/if}
     {#if discoveryOnly}
-      <div class="alert-info mb-4 flex items-start gap-3">
-        <svg
-          class="mt-0.5 h-5 w-5 shrink-0 text-primary"
-          fill="none"
-          stroke="currentColor"
-          viewBox="0 0 24 24"
-          aria-hidden="true"
-          ><path
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            stroke-width="2"
-            d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-          /></svg
-        >
-        <div>
-          <p class="font-semibold text-content">
-            Limited Data — Discovery Only
-          </p>
-          <p class="mt-1">
-            This race has basic candidate information but detailed issue
-            positions have not been researched yet. Want detailed data on this
-            race? <a
-              href="https://github.com/SmarterVote/SmarterVote/issues/new/choose"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="inline-link">Request a research run</a
-            >
-            or
-            <a href="/support/" class="inline-link">sponsor to help fund it</a>.
-          </p>
-        </div>
-      </div>
+      <DiscoveryNotice>
+        This race has basic candidate information but detailed issue positions
+        have not been researched yet. Want detailed data on this race?
+      </DiscoveryNotice>
     {/if}
 
     <ArchiveNotice year={raceElectionYear(race)} class="mb-4" />
@@ -586,25 +391,23 @@
               d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"
             />
           </svg>
-          <span
-            >Updated {formatPollDate(race.updated_utc, {
+          <span>
+            Updated {formatPollDate(race.updated_utc, {
               month: "long",
               day: "numeric",
               year: "numeric",
-            }) || "date unavailable"}</span
-          >
+            }) || "date unavailable"}
+          </span>
         </span>
       </div>
       {#if !currentResult && (race.election_date || activeCandidates.length > 1)}
         <div class="header-actions">
           {#if race.election_date}
-            {#if !currentResult}
-              <div class="min-w-0 sm:flex-1">
-                <ElectionCountdown electionDate={race.election_date} />
-              </div>
-            {/if}
+            <div class="min-w-0 sm:flex-1">
+              <ElectionCountdown electionDate={race.election_date} />
+            </div>
           {/if}
-          {#if activeCandidates.length > 1 && !currentResult}
+          {#if activeCandidates.length > 1}
             <a href={compareAllHref} class="btn-primary shrink-0">
               {activeCandidates.length === 2
                 ? "Compare both candidates"
@@ -652,8 +455,9 @@
                 <span
                   class="inline-flex transition-transform duration-200"
                   class:rotate-180={overviewExpanded}
-                  ><UiIcon name="chevron-down" size="sm" /></span
                 >
+                  <UiIcon name="chevron-down" size="sm" />
+                </span>
               </button>
             </div>
           {/if}
@@ -699,8 +503,10 @@
                   {#if candidate.party}
                     <span
                       class="chip-party chip-party-{partyKey(candidate.party)}"
-                      title={candidate.party}>{partyAbbr(candidate.party)}</span
+                      title={candidate.party}
                     >
+                      {partyAbbr(candidate.party)}
+                    </span>
                   {/if}
                   {#if candidate.incumbent}
                     <span class="chip-incumbent">Incumbent</span>
@@ -733,8 +539,10 @@
                   <span
                     class="forecast-rating shrink-0 {ratingClass(
                       race.forecast.rating,
-                    )}">{ratingLabel(race.forecast.rating)}</span
+                    )}"
                   >
+                    {ratingLabel(race.forecast.rating)}
+                  </span>
                 </div>
                 {#if glance.leader && typeof race.forecast.win_probability === "number"}
                   <p class="glance-text">
@@ -744,9 +552,9 @@
                     modeled win probability
                   </p>
                 {/if}
-                <a href="#forecast" class="glance-link"
-                  >Forecast details <UiIcon name="chevron-down" size="sm" /></a
-                >
+                <a href="#forecast" class="glance-link">
+                  Forecast details <UiIcon name="chevron-down" size="sm" />
+                </a>
               </div>
             {/if}
             {#if latestPoll && latestMatchup}
@@ -764,21 +572,18 @@
                     {@const name = row.name}
                     {@const pct = row.pct}
                     <div class="poll-snap-row">
-                      <span class="poll-snap-name" title={name}
-                        >{shortCandidateName(
-                          name,
-                          latestMatchup.candidates,
-                        )}</span
-                      >
+                      <span class="poll-snap-name" title={name}>
+                        {shortCandidateName(name, latestMatchup.candidates)}
+                      </span>
                       <div class="poll-snap-bar-wrap" aria-hidden="true">
                         <div
                           class="poll-snap-bar {partyClassForName(name)}"
                           style="width:{Math.min(pct ?? 0, 100)}%"
                         ></div>
                       </div>
-                      <span class="poll-snap-pct"
-                        >{pct !== null ? `${pct}%` : "n/a"}</span
-                      >
+                      <span class="poll-snap-pct">
+                        {pct !== null ? `${pct}%` : "n/a"}
+                      </span>
                     </div>
                   {/each}
                 </div>
@@ -806,9 +611,9 @@
           <h2 class="h-section">Candidates</h2>
           {#if activeCandidates.length > 1}
             <p class="text-sm text-content-subtle">
-              Tick <strong class="font-semibold text-content-muted"
-                >Compare</strong
-              > on two or more cards to see them side by side.
+              Tick <strong class="font-semibold text-content-muted">
+                Compare
+              </strong> on two or more cards to see them side by side.
             </p>
           {/if}
         </div>
@@ -928,35 +733,35 @@
               <!-- A bare probability with no named leader is meaningless, so
                    the metric only shows when the forecast says whose it is. -->
               <div class="forecast-metric">
-                <span class="forecast-metric-label"
-                  >{headline.leader} win probability</span
-                >
-                <span class="forecast-metric-value"
-                  >{formatWinProbability(forecast.win_probability)}</span
-                >
+                <span class="forecast-metric-label">
+                  {headline.leader} win probability
+                </span>
+                <span class="forecast-metric-value">
+                  {formatWinProbability(forecast.win_probability)}
+                </span>
               </div>
             {/if}
             <div class="forecast-metric">
               <span class="forecast-metric-label">Estimated Margin</span>
-              <span class="forecast-metric-value"
-                >{signedMargin(forecast.margin_estimate)}</span
-              >
+              <span class="forecast-metric-value">
+                {signedMargin(forecast.margin_estimate)}
+              </span>
             </div>
             <div class="forecast-metric">
               <span class="forecast-metric-label">Polling Inputs</span>
               {#if noPollInputs}
-                <span class="forecast-metric-note"
-                  >{polls.length > 0
+                <span class="forecast-metric-note">
+                  {polls.length > 0
                     ? "The polls below were not used — estimate based on partisan lean, incumbency and fundraising"
-                    : "No public polls — estimate based on partisan lean, incumbency and fundraising"}</span
-                >
+                    : "No public polls — estimate based on partisan lean, incumbency and fundraising"}
+                </span>
               {:else}
-                <span class="forecast-metric-value"
-                  >{forecast.based_on_poll_count} poll{forecast.based_on_poll_count ===
+                <span class="forecast-metric-value">
+                  {forecast.based_on_poll_count} poll{forecast.based_on_poll_count ===
                   1
                     ? ""
-                    : "s"}</span
-                >
+                    : "s"}
+                </span>
               {/if}
             </div>
           </div>
@@ -972,8 +777,9 @@
             <span
               class="inline-flex transition-transform duration-200"
               class:rotate-180={forecastExpanded}
-              ><UiIcon name="chevron-down" size="sm" /></span
             >
+              <UiIcon name="chevron-down" size="sm" />
+            </span>
           </button>
 
           {#if forecastExpanded}
@@ -994,13 +800,15 @@
                       title="{segment.party} {segment.label}"
                     >
                       {#if segment.value >= 0.15}
-                        <span aria-hidden="true"
-                          >{segment.party} {segment.label}</span
-                        >
+                        <span aria-hidden="true">
+                          {segment.party}
+                          {segment.label}
+                        </span>
                       {:else}
-                        <span class="sr-only"
-                          >{segment.party} {segment.label}</span
-                        >
+                        <span class="sr-only">
+                          {segment.party}
+                          {segment.label}
+                        </span>
                       {/if}
                     </div>
                   {/each}
@@ -1029,23 +837,23 @@
                   <div class="forecast-market-signals">
                     <div class="forecast-market-header">
                       <h4>Kalshi Market Signals</h4>
-                      <span
-                        >{forecast.market_signals.length} market{forecast
+                      <span>
+                        {forecast.market_signals.length} market{forecast
                           .market_signals.length === 1
                           ? ""
-                          : "s"}</span
-                      >
+                          : "s"}
+                      </span>
                     </div>
                     <div class="forecast-market-grid">
                       {#each forecast.market_signals as signal}
                         <div class="forecast-market-signal">
                           <div>
-                            <span class="forecast-market-target"
-                              >{marketSignalTarget(signal)}</span
-                            >
-                            <span class="forecast-market-title"
-                              >{signal.title}</span
-                            >
+                            <span class="forecast-market-target">
+                              {marketSignalTarget(signal)}
+                            </span>
+                            <span class="forecast-market-title">
+                              {signal.title}
+                            </span>
                           </div>
                           <div class="forecast-market-values">
                             <span class="forecast-market-probability">
@@ -1056,9 +864,9 @@
                             {#if marketSpread(signal)}
                               <span>{marketSpread(signal)}</span>
                             {/if}
-                            <span class="capitalize"
-                              >{signal.confidence} confidence</span
-                            >
+                            <span class="capitalize">
+                              {signal.confidence} confidence
+                            </span>
                             {#if marketAsOf(signal.as_of)}
                               <span>As of {marketAsOf(signal.as_of)}</span>
                             {/if}
@@ -1066,8 +874,10 @@
                               <a
                                 href={signal.url}
                                 target="_blank"
-                                rel="noopener noreferrer">Kalshi</a
+                                rel="noopener noreferrer"
                               >
+                                Kalshi
+                              </a>
                             {/if}
                           </div>
                         </div>
@@ -1111,7 +921,7 @@
                         class="source-chip"
                         title={url}
                       >
-                        {sourceHostname(url)}
+                        {hostname(url, url)}
                         <UiIcon name="external" size="sm" />
                       </a>
                     {/if}
@@ -1124,10 +934,10 @@
           <div class="forecast-meta">
             <span>Forecast confidence: {forecast.confidence}</span>
             {#if forecast.generated_at}
-              <span
-                >Generated: {formatPollDate(forecast.generated_at) ||
-                  "date unavailable"}</span
-              >
+              <span>
+                Generated: {formatPollDate(forecast.generated_at) ||
+                  "date unavailable"}
+              </span>
             {/if}
           </div>
         </Card>
@@ -1141,9 +951,9 @@
           class="section-title flex flex-wrap items-baseline gap-x-3 gap-y-1"
         >
           <h2 class="h-section">Polling</h2>
-          <span class="text-sm text-content-subtle"
-            >{polls.length} poll{polls.length === 1 ? "" : "s"}, newest first</span
-          >
+          <span class="text-sm text-content-subtle">
+            {polls.length} poll{polls.length === 1 ? "" : "s"}, newest first
+          </span>
         </div>
         <div class="polls-grid">
           {#each visiblePolls as poll, pollIndex (`${poll.pollster}|${poll.date ?? ""}|${pollIndex}`)}
@@ -1152,20 +962,20 @@
                 <div>
                   <span class="poll-card-pollster">{poll.pollster}</span>
                   {#if pollDateLabel(poll.date)}
-                    <span class="poll-card-date"
-                      >{pollDateLabel(poll.date)}{pollAgeLabel(poll.date)
+                    <span class="poll-card-date">
+                      {pollDateLabel(poll.date)}{pollAgeLabel(poll.date)
                         ? ` · ${pollAgeLabel(poll.date)}`
-                        : ""}</span
-                    >
+                        : ""}
+                    </span>
                   {/if}
                   {#if isPreviousCyclePoll(poll.date, race.election_date)}
                     <span class="poll-card-cycle">Previous cycle</span>
                   {/if}
                 </div>
                 {#if poll.sample_size}
-                  <span class="poll-card-sample"
-                    >n={poll.sample_size.toLocaleString()}</span
-                  >
+                  <span class="poll-card-sample">
+                    n={poll.sample_size.toLocaleString()}
+                  </span>
                 {/if}
               </div>
 
@@ -1176,9 +986,9 @@
                     {@const pc = partyClassForName(row.name)}
                     {@const pct = row.pct}
                     <div class="poll-bar-row">
-                      <span class="poll-bar-name" title={row.name}
-                        >{row.name}</span
-                      >
+                      <span class="poll-bar-name" title={row.name}>
+                        {row.name}
+                      </span>
                       <div class="poll-bar-track" aria-hidden="true">
                         {#if pct !== null}
                           <div
@@ -1190,8 +1000,9 @@
                       <span
                         class="poll-bar-label"
                         class:poll-bar-label--missing={pct === null}
-                        >{pct !== null ? `${pct}%` : "n/a"}</span
                       >
+                        {pct !== null ? `${pct}%` : "n/a"}
+                      </span>
                     </div>
                   {/each}
                   {#if !matchupHasPercentages(matchup)}
@@ -1236,27 +1047,8 @@
       </section>
     {/if}
 
-    <!-- Data Note -->
-    <div class="alert-info page-section mb-6">
-      <p class="font-semibold text-content">
-        {usingFallbackData ? "Sample Data Information" : "About this research"}
-      </p>
-      <p class="mt-1">
-        {#if usingFallbackData}
-          This is sample data for demonstration purposes. The actual race data
-          is currently unavailable.
-        {:else}
-          Data compiled from public sources and analyzed using AI. Last updated {formatPollDate(
-            race.updated_utc,
-            {
-              month: "long",
-              day: "numeric",
-              year: "numeric",
-            },
-          ) || "recently"}. Visit candidate websites for the most current
-          information.
-        {/if}
-      </p>
+    <div class="page-section mb-6">
+      <ResearchNote updated={race.updated_utc} />
     </div>
 
     <!-- Automated review details (bottom) -->
@@ -1311,19 +1103,21 @@
         <div class="flex items-center gap-3">
           <span
             class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-primary-700 text-xs font-bold text-white dark:bg-primary-600"
-            >{selectedCandidates.size}</span
           >
-          <span class="text-sm font-semibold text-content"
-            >Selected to compare</span
-          >
+            {selectedCandidates.size}
+          </span>
+          <span class="text-sm font-semibold text-content">
+            Selected to compare
+          </span>
         </div>
         <div class="flex items-center gap-2">
           <button
             type="button"
             on:click={clearSelection}
             class="btn-ghost min-h-10 px-3 text-xs text-content-muted"
-            >Clear</button
           >
+            Clear
+          </button>
           {#if selectedCandidates.size >= 2}
             <a
               href="/races/{race.id}/compare/?candidates={[
@@ -1334,9 +1128,9 @@
               Compare Now &rarr;
             </a>
           {:else}
-            <span class="text-xs text-content-subtle"
-              >Select 1 more to compare</span
-            >
+            <span class="text-xs text-content-subtle">
+              Select 1 more to compare
+            </span>
           {/if}
         </div>
       </div>
@@ -1359,14 +1153,6 @@
 
   .loading-text {
     @apply ml-3 text-lg text-content-muted;
-  }
-
-  .inline-link {
-    @apply font-medium text-primary underline hover:no-underline;
-  }
-
-  .link-button {
-    @apply inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-primary hover:underline;
   }
 
   /* Header */

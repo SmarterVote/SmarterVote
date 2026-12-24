@@ -11,6 +11,8 @@ from auth import verify_token
 from fastapi import APIRouter, Depends, HTTPException
 from request_models import validate_race_id
 
+from shared.race_catalog import build_draft_catalog_fields
+
 router = APIRouter()
 logger = logging.getLogger("races_api")
 
@@ -29,18 +31,8 @@ def _version_bucket() -> Any:
     return client.bucket(gcs_helpers._GCS_BUCKET)
 
 
-@router.get("/api/races/{race_id}/versions", dependencies=[Depends(verify_token)])
-def list_race_versions(race_id: str) -> Dict[str, Any]:
-    """List retired versions for a race, newest first."""
-    validate_race_id(race_id)
-    versions = gcs_helpers._gcs_list_versions(race_id)
-    versions.sort(key=lambda version: version.get("archived_at") or "", reverse=True)
-    return {"versions": versions, "count": len(versions)}
-
-
-@router.get("/api/races/{race_id}/versions/{filename}", dependencies=[Depends(verify_token)])
-def get_race_version(race_id: str, filename: str) -> Dict[str, Any]:
-    """Return one retired version without exposing provider errors to clients."""
+def _read_version(race_id: str, filename: str) -> Dict[str, Any]:
+    """Load one retired version, keeping provider errors out of the response."""
     validate_race_id(race_id)
     _validate_version_filename(filename)
     try:
@@ -50,32 +42,37 @@ def get_race_version(race_id: str, filename: str) -> Dict[str, Any]:
         return json.loads(blob.download_as_text())
     except HTTPException:
         raise
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+    except ValueError as exc:
         logger.warning("Invalid archived race JSON for %s/%s: %s", race_id, filename, type(exc).__name__)
         raise HTTPException(status_code=422, detail="Archived version contains invalid JSON") from exc
-    except Exception as exc:  # Provider libraries expose multiple transport exception types.
+    except Exception as exc:
         logger.exception("Unable to read archived race version %s/%s", race_id, filename)
         raise HTTPException(status_code=502, detail="Unable to read archived version") from exc
+
+
+@router.get("/api/races/{race_id}/versions", dependencies=[Depends(verify_token)])
+def list_race_versions(race_id: str) -> Dict[str, Any]:
+    """List retired versions for a race, newest first."""
+    validate_race_id(race_id)
+    try:
+        versions = gcs_helpers._gcs_list_versions(race_id)
+    except Exception as exc:
+        logger.exception("Unable to list archived versions of %s", race_id)
+        raise HTTPException(status_code=502, detail="Unable to list archived versions") from exc
+    versions.sort(key=lambda version: version.get("archived_at") or "", reverse=True)
+    return {"versions": versions, "count": len(versions)}
+
+
+@router.get("/api/races/{race_id}/versions/{filename}", dependencies=[Depends(verify_token)])
+def get_race_version(race_id: str, filename: str) -> Dict[str, Any]:
+    """Return one retired version."""
+    return _read_version(race_id, filename)
 
 
 @router.post("/api/races/{race_id}/versions/{filename}/restore", dependencies=[Depends(verify_token)])
 def restore_version_as_draft(race_id: str, filename: str) -> Dict[str, Any]:
     """Restore one retired version as the active draft."""
-    validate_race_id(race_id)
-    _validate_version_filename(filename)
-    try:
-        source = _version_bucket().blob(f"retired/{race_id}/{filename}")
-        if not source.exists():
-            raise HTTPException(status_code=404, detail="Retired version not found")
-        version_data = json.loads(source.download_as_text())
-    except HTTPException:
-        raise
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-        logger.warning("Invalid archived race JSON for %s/%s: %s", race_id, filename, type(exc).__name__)
-        raise HTTPException(status_code=422, detail="Archived version contains invalid JSON") from exc
-    except Exception as exc:  # Provider libraries expose multiple transport exception types.
-        logger.exception("Unable to restore archived race version %s/%s", race_id, filename)
-        raise HTTPException(status_code=502, detail="Unable to read archived version") from exc
+    version_data = _read_version(race_id, filename)
 
     # Restoring only replaces the draft; a race whose races/{id}.json is still
     # live must stay published (status and published_at untouched).
@@ -88,10 +85,8 @@ def restore_version_as_draft(race_id: str, filename: str) -> Dict[str, Any]:
         raise HTTPException(status_code=503, detail="Could not archive the current draft; nothing was restored") from exc
     if not gcs_helpers._gcs_put_race_json(race_id, "drafts", version_data):
         raise HTTPException(status_code=502, detail="Failed to write the restored draft; nothing was restored")
-    update: Dict[str, Any] = {
-        "draft_updated_at": datetime.now(timezone.utc).isoformat(),
-        **firestore_helpers._fs_build_draft_catalog_fields(race_id, version_data),
-    }
+    update = build_draft_catalog_fields(race_id, version_data)
+    update["draft_updated_at"] = update["draft_updated_at"] or datetime.now(timezone.utc).isoformat()
     if is_published:
         update["status"] = "published"
     else:

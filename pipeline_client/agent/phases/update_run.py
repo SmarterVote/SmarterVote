@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 from shared.pipeline_config import FreshnessConfig
 from shared.race_titles import apply_canonical_race_title
 
+from ..errors import is_control_flow_exception
 from ..handlers import _make_editing_handlers
 from ..prompts import (
     ROSTER_SYNC_SYSTEM,
@@ -18,8 +19,9 @@ from ..prompts import (
     UPDATE_META_USER,
     cycle_kwargs,
 )
+from ..roster import backfill_source_timestamps
 from ..roster_adjudicator import format_contest_label
-from ..run_budget import RunBudget, RunBudgetExceeded
+from ..run_budget import RunBudget
 from ..selection import _scale_iterations, _select_target_candidates
 from ..tools import (
     CANDIDATE_TOOLS,
@@ -35,15 +37,14 @@ from ..tools import (
 from ..utils import make_logger
 from ._common import (
     RunFailureReason,
-    _await_advisory_with_run_budget,
     _candidate_name,
     _mark_pipeline_unit_complete,
     _pipeline_completed_units,
     _record_step_failure,
 )
 from .context import PhaseContext
-from .discovery import _backfill_source_timestamps, _record_provisional_roster, _sanitize_roster
-from .forecast import forecast_evidence_key
+from .discovery import _record_provisional_roster, _sanitize_roster
+from .forecast_guard import forecast_evidence_key
 from .fresh_run import _run_fresh
 from .shared_runner import _run_shared_phases
 
@@ -74,11 +75,7 @@ def _fast_probe_baseline_reason(
     now: datetime | None = None,
     max_age_days: int | None = None,
 ) -> str | None:
-    """Explain why a prior finalized roster is safe input to a fast probe.
-
-    This only permits a current one-search change check; it never skips work
-    from age alone.
-    """
+    """Explain why a prior finalized roster is safe input to a one-search change check."""
     stage = str(race_json.get("contest_stage") or "unknown").strip().lower()
     if stage == "unknown":
         return None
@@ -181,7 +178,7 @@ async def _run_update(
     run_budget: RunBudget | None = None,
 ) -> Dict[str, Any]:
     """Phase-based update mirroring _run_fresh but starting from existing data."""
-    from . import _agent_loop, _sync_ballotpedia_roster
+    from . import _agent_loop
 
     log = make_logger(on_log)
     if step_enabled is None:
@@ -189,26 +186,13 @@ async def _run_update(
     if track is None:
         track = lambda a, s, **kw: None
 
-    # Keep the handler's checkpoint holder on this same object. A deepcopy here
-    # meant a timeout before the first progress callback checkpointed the
-    # untouched baseline; its old completed-unit markers then made the
-    # continuation skip discovery and report a false zero-cost success.
+    # Not a copy: the handler checkpoints this object, and a timeout must not save the untouched baseline.
     race_json: Dict[str, Any] = existing
-    _backfill_source_timestamps(race_json)
+    backfill_source_timestamps(race_json)
     _sanitize_roster(race_json, log)
     baseline_forecast = copy.deepcopy(race_json.get("forecast")) if isinstance(race_json.get("forecast"), dict) else None
     baseline_forecast_evidence = forecast_evidence_key(race_json)
     fast_probe_reason = _fast_probe_baseline_reason(race_json) if allow_fast_no_change and not resume_partial else None
-    await _await_advisory_with_run_budget(
-        _sync_ballotpedia_roster(race_json, race_id, log),
-        run_budget=run_budget,
-        requested_timeout=20.0,
-        operation="Ballotpedia advisory roster lookup",
-        log=log,
-        continuation="continuing with roster research",
-    )
-    _sanitize_roster(race_json, log)
-
     existing_candidates = race_json.get("candidates", [])
     all_candidate_names = [_candidate_name(c) for c in existing_candidates if _candidate_name(c)]
     candidate_names = list(all_candidate_names)
@@ -217,14 +201,12 @@ async def _run_update(
     n = len(candidate_names)
     last_updated = existing.get("updated_utc", "unknown")
 
-    if not candidate_names:
-        log("warning", "No candidates in existing data — falling back to fresh run")
+    async def fresh_fallback() -> Dict[str, Any]:
         return await _run_fresh(
             race_id,
             model=model,
             small_model=small_model,
             image_vision_model=image_vision_model,
-            roster_model=roster_model,
             on_log=on_log,
             max_iterations=max_iterations,
             step_enabled=step_enabled,
@@ -237,6 +219,10 @@ async def _run_update(
             continue_incomplete_work=continue_incomplete_work,
             run_budget=run_budget,
         )
+
+    if not candidate_names:
+        log("warning", "No candidates in existing data — falling back to fresh run")
+        return await fresh_fallback()
 
     refine_iters = _scale_iterations(max_iterations, n, per_candidate=2, minimum=12)
     handlers = _make_editing_handlers(race_json, log)
@@ -266,8 +252,6 @@ async def _run_update(
             race_json["pipeline_state"]["roster_sync_original_names"] = list(pre_sync_names)
         else:
             race_json["pipeline_state"].pop("roster_sync_original_names", None)
-        # This survives a continuation between roster-sync and roster-verify.
-        # The recovery decision is pipeline state, never wording in a queue goal.
         roster_sync_succeeded: bool | None = (
             False if race_json["pipeline_state"].get("roster_finalization_pending") is True else None
         )
@@ -292,11 +276,7 @@ async def _run_update(
                     on_log=on_log,
                     race_id=race_id,
                     contest_label=format_contest_label(race_json, race_id),
-                    # Roster sync spends iterations per candidate: identity, a
-                    # fetch or two, one set_candidate_roster_sources per name,
-                    # then finalize. Twelve ran out mid-roster on a three-way
-                    # race and the run failed having already gathered the
-                    # evidence it needed, so scale the ceiling with the roster.
+                    # Roster sync spends iterations per candidate, then needs one more to finalize.
                     max_iterations=min(max_iterations, max(12, 8 + 2 * len(candidate_names))),
                     phase_name="roster-sync",
                     max_tokens=8192,
@@ -319,9 +299,9 @@ async def _run_update(
                 roster_trace = roster_result.get("_tool_trace") or {}
                 roster_no_change_confirmed = bool(roster_trace.get("no_change_confirmed"))
                 roster_sync_succeeded = bool(roster_trace.get("required_final_tool_succeeded") or roster_no_change_confirmed)
-            except RunBudgetExceeded:
-                raise
             except Exception as exc:
+                if is_control_flow_exception(exc):
+                    raise
                 log("warning", f"  Roster sync failed: {exc} — keeping existing roster")
                 _record_step_failure(race_json, "discovery", RunFailureReason.ROSTER_VERIFICATION_FAILED, str(exc))
 
@@ -337,33 +317,9 @@ async def _run_update(
                 skipped_units.update(_ROSTER_UNITS)
                 race_json["pipeline_state"]["skipped_units"] = sorted(skipped_units)
                 log("info", f"Discovery roster fast path accepted: {fast_probe_reason}")
-            else:
-                await _await_advisory_with_run_budget(
-                    _sync_ballotpedia_roster(race_json, race_id, log),
-                    run_budget=run_budget,
-                    requested_timeout=20.0,
-                    operation="Ballotpedia advisory roster lookup",
-                    log=log,
-                    continuation="continuing with roster verification",
-                )
-                _sanitize_roster(race_json, log)
             if not roster_sync_succeeded:
-                # Completeness could not be proven — routinely because no
-                # qualified-candidate list exists yet for a pre-primary contest.
-                # Bailing out here used to skip images, polling, forecast and
-                # voter resources too, so the race stayed stale AND said nothing
-                # about why. Keep the per-candidate-evidenced roster we hold,
-                # say plainly that it may be incomplete, point at the sources we
-                # did find, and let the rest of the refresh run.
-                # Deliberately does NOT re-queue discovery in remaining_steps.
-                # Discovery ran, reached a defensible conclusion, and recorded it;
-                # "still to do" would be a lie about what happened. Leaving it
-                # there also made the race unpublishable — the publish gate allows
-                # a pending `review` but nothing else, so fl-house-10-2026 (a
-                # decided, uncontested race whose roster is correct) was blocked
-                # by bookkeeping rather than by any doubt about its data. The
-                # provisional status is recorded below on roster_research and as a
-                # step failure, and every refresh re-runs discovery anyway.
+                # Keep the evidenced roster as provisional and let the other steps run. Do not add discovery to
+                # remaining_steps: the publish gate blocks on any pending step except review.
                 track(
                     "progress",
                     "discovery",
@@ -435,9 +391,9 @@ async def _run_update(
                         race_json["pipeline_state"].pop("roster_finalization_pending", None)
                         _clear_recovered_roster_verification_failure(race_json)
                 _sanitize_roster(race_json, log)
-            except RunBudgetExceeded:
-                raise
             except Exception as exc:
+                if is_control_flow_exception(exc):
+                    raise
                 log("warning", f"  Roster verify failed: {exc} — keeping post-sync roster")
                 _record_step_failure(race_json, "discovery", RunFailureReason.ROSTER_VERIFICATION_FAILED, str(exc))
             _mark_pipeline_unit_complete(race_json, "discovery.roster_verify")
@@ -454,9 +410,7 @@ async def _run_update(
             log("info", "  Roster verify restored from checkpoint")
 
         if roster_sync_succeeded is False:
-            # Roster verification can remove stale or ineligible candidates, so
-            # finalize the provisional audit only after that phase has settled
-            # the active roster and its count.
+            # Roster verification can remove candidates, so the audit is finalized only after it.
             race_json.setdefault("pipeline_state", {})["complete"] = False
             race_json["pipeline_state"].pop("roster_finalization_pending", None)
             _record_provisional_roster(race_json, log)
@@ -469,22 +423,7 @@ async def _run_update(
         if not candidate_names:
             log("warning", "No candidates after roster sync — falling back to fresh run")
             track("skip", "discovery")
-            return await _run_fresh(
-                race_id,
-                model=model,
-                small_model=small_model,
-                image_vision_model=image_vision_model,
-                on_log=on_log,
-                max_iterations=max_iterations,
-                step_enabled=step_enabled,
-                track=track,
-                max_candidates=max_candidates,
-                target_no_info=target_no_info,
-                target_candidate_names=target_candidate_names,
-                resume_partial=resume_partial,
-                continue_incomplete_work=continue_incomplete_work,
-                run_budget=run_budget,
-            )
+            return await fresh_fallback()
 
         if "discovery.metadata" not in completed_units:
             track("progress", "discovery", pct=55, message="Discovery: updating race metadata", race_json=race_json)
@@ -538,9 +477,9 @@ async def _run_update(
                     skipped_units = set(race_json["pipeline_state"].get("skipped_units") or [])
                     skipped_units.add("discovery.metadata")
                     race_json["pipeline_state"]["skipped_units"] = sorted(skipped_units)
-            except RunBudgetExceeded:
-                raise
             except Exception as exc:
+                if is_control_flow_exception(exc):
+                    raise
                 log("warning", f"  Update meta phase failed: {exc} — keeping existing meta")
             _mark_pipeline_unit_complete(race_json, "discovery.metadata")
         else:

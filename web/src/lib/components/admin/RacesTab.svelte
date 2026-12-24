@@ -19,6 +19,8 @@
   import { PipelineApiService } from "$lib/services/pipelineApiService";
   import type { RaceRecord, RaceStatusType } from "$lib/types";
   import { racesApiBase } from "$lib/config/api";
+  import Spinner from "./Spinner.svelte";
+  import { errorMessage, formatDate } from "./format";
   import {
     FULL_RESEARCH_STEPS,
     MAX_BATCH_QUEUE,
@@ -106,11 +108,7 @@
     );
   }
 
-  /**
-   * A refresh can change a row's state (e.g. queued → draft) under a choice
-   * made earlier; drop choices the row no longer offers so "Go" can never run
-   * a stale action.
-   */
+  /** Drop choices a refreshed row no longer offers, so "Go" can never run a stale action. */
   function pruneRowActionChoices(current: RaceRecord[]) {
     const byId = new Map(current.map((row) => [row.race_id, row]));
     let changed = false;
@@ -443,10 +441,6 @@
     actionNotice = { type, message };
   }
 
-  function errorMessage(e: unknown): string {
-    return e instanceof Error ? e.message : String(e);
-  }
-
   function formatActionErrors(
     errors: Array<{ race_id: string; error: string }>,
   ) {
@@ -627,10 +621,7 @@
     }
   }
 
-  /**
-   * Row actions run only from the explicit "Go" button — never on <select>
-   * change, which fires on arrow-key navigation in some browsers.
-   */
+  /** Runs from "Go", never on <select> change, which some browsers fire on arrow keys. */
   function handleRowAction(row: RaceRecord) {
     const action = rowActionChoice[row.race_id] ?? "";
     rowActionChoice = { ...rowActionChoice, [row.race_id]: "" };
@@ -816,17 +807,6 @@
     }
   }
 
-  function formatDate(s?: string) {
-    if (!s) return "-";
-    return new Date(s).toLocaleString(undefined, {
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  }
-
   const STATUS_OPTIONS: { value: RaceStatusType | "all"; label: string }[] = [
     { value: "all", label: "All Statuses" },
     { value: "published", label: "Published" },
@@ -886,9 +866,9 @@
 
     <!-- Jurisdiction/State Search -->
     <div class="flex items-center gap-1.5">
-      <label for="jurisdiction-filter" class="text-content-muted text-xs"
-        >Jurisdiction:</label
-      >
+      <label for="jurisdiction-filter" class="text-content-muted text-xs">
+        Jurisdiction:
+      </label>
       <input
         id="jurisdiction-filter"
         type="text"
@@ -900,9 +880,9 @@
 
     <!-- Quality Grade Filter -->
     <div class="flex items-center gap-1.5">
-      <label for="quality-filter" class="text-content-muted text-xs"
-        >Quality:</label
-      >
+      <label for="quality-filter" class="text-content-muted text-xs">
+        Quality:
+      </label>
       <select
         id="quality-filter"
         bind:value={qualityFilter}
@@ -960,8 +940,10 @@
       <button
         type="button"
         class="shrink-0 font-semibold underline"
-        on:click={() => loadData()}>Retry</button
+        on:click={() => loadData()}
       >
+        Retry
+      </button>
     </div>
   {/if}
 
@@ -1036,24 +1018,27 @@
                                 viewBox="0 0 16 16"
                                 class="h-3 w-3"
                                 fill="currentColor"
-                                ><path d="M8 3 3.5 9h9L8 3z" /></svg
                               >
+                                <path d="M8 3 3.5 9h9L8 3z" />
+                              </svg>
                             {:else if header.column.getIsSorted() === "desc"}
                               <svg
                                 viewBox="0 0 16 16"
                                 class="h-3 w-3"
                                 fill="currentColor"
-                                ><path d="M8 13 3.5 7h9L8 13z" /></svg
                               >
+                                <path d="M8 13 3.5 7h9L8 13z" />
+                              </svg>
                             {:else}
                               <svg
                                 viewBox="0 0 16 16"
                                 class="h-3 w-3 opacity-60"
                                 fill="currentColor"
-                                ><path
-                                  d="M8 2.5 4.5 7h7L8 2.5zM8 13.5 4.5 9h7L8 13.5z"
-                                /></svg
                               >
+                                <path
+                                  d="M8 2.5 4.5 7h7L8 2.5zM8 13.5 4.5 9h7L8 13.5z"
+                                />
+                              </svg>
                             {/if}
                           </span>
                         {/if}
@@ -1094,26 +1079,7 @@
                           <span
                             class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm text-xs font-medium bg-blue-100 dark:bg-blue-900 text-blue-700 dark:text-blue-200"
                           >
-                            <svg
-                              class="animate-spin h-2.5 w-2.5"
-                              xmlns="http://www.w3.org/2000/svg"
-                              fill="none"
-                              viewBox="0 0 24 24"
-                            >
-                              <circle
-                                class="opacity-25"
-                                cx="12"
-                                cy="12"
-                                r="10"
-                                stroke="currentColor"
-                                stroke-width="4"
-                              />
-                              <path
-                                class="opacity-75"
-                                fill="currentColor"
-                                d="m4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                              />
-                            </svg>
+                            <Spinner class="h-2.5 w-2.5" />
                             running
                           </span>
                         {:else if row.status === "queued"}
@@ -1136,15 +1102,21 @@
                         {cell.getValue() ?? "-"}
                       </div>
                     {:else if cell.column.id === "candidate_count"}
-                      <span class="text-content-muted font-mono"
-                        >{cell.getValue() ?? "-"}</span
-                      >
+                      <span class="text-content-muted font-mono">
+                        {cell.getValue() ?? "-"}
+                      </span>
                     {:else if cell.column.id === "draft_updated_at"}
-                      <span class="text-content-muted whitespace-nowrap"
-                        >{hasDraft(row)
-                          ? formatDate(String(cell.getValue() || ""))
-                          : "-"}</span
-                      >
+                      <span class="text-content-muted whitespace-nowrap">
+                        {hasDraft(row)
+                          ? formatDate(String(cell.getValue() || ""), {
+                              month: "short",
+                              day: "numeric",
+                              year: "numeric",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })
+                          : "-"}
+                      </span>
                     {:else if cell.column.id === "status"}
                       <div class="flex items-center gap-1.5 flex-wrap">
                         <span
@@ -1194,9 +1166,9 @@
                         {/if}
                       </div>
                     {:else if cell.column.id === "total_runs"}
-                      <span class="text-content-muted font-mono"
-                        >{cell.getValue() ?? 0}</span
-                      >
+                      <span class="text-content-muted font-mono">
+                        {cell.getValue() ?? 0}
+                      </span>
                     {:else if cell.column.id === "quality"}
                       {#if row.quality_grade}
                         <span
@@ -1280,9 +1252,9 @@
           {footerCounts.draft} draft ·
           {footerCounts.active} active
           {#if footerCounts.discoveryOnly > 0}
-            · <span class="text-violet-600 dark:text-violet-400"
-              >{footerCounts.discoveryOnly} discovery-only</span
-            >
+            · <span class="text-violet-600 dark:text-violet-400">
+              {footerCounts.discoveryOnly} discovery-only
+            </span>
           {/if}
         </span>
       </div>

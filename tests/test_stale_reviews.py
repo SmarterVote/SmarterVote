@@ -6,7 +6,7 @@ also changed the roster, those reviews judged people who are no longer in the
 race, yet their error flags still failed the grade and blocked the publish.
 """
 
-from pipeline_client.agent.review import (
+from pipeline_client.agent.review_grading import (
     compute_validation_grade,
     invalidate_stale_reviews,
     roster_fingerprint,

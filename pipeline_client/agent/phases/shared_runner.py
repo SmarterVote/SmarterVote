@@ -1,16 +1,4 @@
-"""Shared phase runner — images -> issues -> finance -> refinement -> polling ->
-forecast -> voter_resources.
-
-This is the sequence common to both a fresh discovery run (``fresh_run.py``)
-and an update run (``update_run.py``); each phase's implementation lives in
-its own module and is invoked here in order.
-
-Every phase reads the same run state, so it is passed once as a
-:class:`~.context.PhaseContext` rather than re-listed at each call. This file
-used to be a hundred lines of argument threading, which meant any new
-phase-level concern was an eight-file edit that touched nothing to do with the
-concern itself.
-"""
+"""The phase sequence common to fresh and update runs."""
 
 from ..source_trace import trace_issue_sources
 from .context import PhaseContext
@@ -38,11 +26,7 @@ _PHASES = (
 
 
 async def _run_shared_phases(ctx: PhaseContext) -> None:
-    """Run candidate research, polling, and voter-resource phases in order.
-
-    Mutates ``ctx.race_json`` in place. Each phase decides for itself whether it
-    is enabled (``ctx.step_enabled``) and records its own skip.
-    """
+    """Run the shared phases in order, editing ``ctx.race_json`` in place. Each phase records its own skip."""
     for phase in _PHASES:
         await phase(ctx)
         if phase is run_issues_phase:

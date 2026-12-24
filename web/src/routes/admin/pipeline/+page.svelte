@@ -8,6 +8,7 @@
   import DashboardTab from "$lib/components/admin/DashboardTab.svelte";
   import RacesTab from "$lib/components/admin/RacesTab.svelte";
   import RunsTab from "$lib/components/admin/RunsTab.svelte";
+  import { errorMessage } from "$lib/components/admin/format";
   import type { RunHistoryItem } from "$lib/types";
   import {
     initializeAuth,
@@ -215,7 +216,7 @@
       // let the operator choose "Force remove" explicitly.
       queueActionError = `Could not cancel ${
         item.race_id || item.run_id || item.id
-      }: ${err instanceof Error ? err.message : String(err)}`;
+      }: ${errorMessage(err)}`;
       forceRemoveCandidate = item;
     } finally {
       cancellingItemId = null;
@@ -240,7 +241,7 @@
     } catch (err) {
       queueActionError = `Force remove failed for ${
         item.race_id || item.run_id || item.id
-      }: ${err instanceof Error ? err.message : String(err)}`;
+      }: ${errorMessage(err)}`;
     } finally {
       cancellingItemId = null;
       await refreshQueue();
@@ -313,9 +314,7 @@
     try {
       await apiService.clearPendingQueue();
     } catch (err) {
-      queueActionError = `Failed to clear queue: ${
-        err instanceof Error ? err.message : String(err)
-      }`;
+      queueActionError = `Failed to clear queue: ${errorMessage(err)}`;
     } finally {
       isClearingQueue = false;
       await refreshQueue();
@@ -384,8 +383,10 @@
           <button
             type="button"
             class="text-xs text-blue-700 hover:underline"
-            on:click={refreshQueue}>Refresh</button
+            on:click={refreshQueue}
           >
+            Refresh
+          </button>
         </div>
         <div class="divide-y divide-blue-100 dark:divide-blue-900/40">
           {#each activeQueueItems as item (item.id)}
@@ -393,19 +394,23 @@
               <div class="flex-1 min-w-0">
                 <span
                   class="block font-mono text-sm text-blue-900 dark:text-blue-100 truncate"
-                  >{item.race_id || item.run_id}</span
                 >
+                  {item.race_id || item.run_id}
+                </span>
                 <span
                   class="block text-xs text-blue-700 dark:text-blue-300 capitalize"
-                  >{item.status}</span
                 >
+                  {item.status}
+                </span>
               </div>
               <button
                 type="button"
                 class="text-xs text-red-600 hover:underline disabled:opacity-50"
                 disabled={cancellingItemId === item.id}
-                on:click={() => cancelQueueItem(item)}>Cancel</button
+                on:click={() => cancelQueueItem(item)}
               >
+                Cancel
+              </button>
             </div>
           {/each}
         </div>
@@ -426,8 +431,9 @@
               class="rounded-sm border border-red-400 px-3 py-1 text-xs font-semibold hover:bg-red-100 disabled:opacity-50 dark:border-red-700 dark:hover:bg-red-900/40"
               disabled={cancellingItemId === candidate.id}
               on:click={() => forceRemoveQueueItem(candidate)}
-              >Force remove</button
             >
+              Force remove
+            </button>
           {/if}
           <button
             type="button"
@@ -435,8 +441,10 @@
             on:click={() => {
               queueActionError = "";
               forceRemoveCandidate = null;
-            }}>Dismiss</button
+            }}
           >
+            Dismiss
+          </button>
         </div>
       </div>
     {/if}

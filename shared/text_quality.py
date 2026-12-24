@@ -1,27 +1,9 @@
-"""Deterministic clean-up of model-written prose before it is published.
-
-Three defects the live site showed in audit 4 (2026-10-01):
-
-* **No-position variants.** The catalog marker for a researched absence is the
-  exact string ``"No public position found"``; the frontend collapses it. Models
-  paraphrase it ("No specific public position was identified on ...", "No public
-  stance published on Tech & AI by ..."), and the paraphrase displays as if it
-  were a real position. :func:`normalize_no_position_stance` maps a stance that
-  says *only* that nothing was found back to the marker. A stance that opens
-  that way and then reports something real ("No newer statement was found
-  after August 24. In a 2014 questionnaire he said ...") is kept as written,
-  because collapsing it would throw away sourced content.
-* **Pipeline language.** "...was not found in the provided search results",
-  "according to the provided sources", "VPAP lists her fundraising as N/A".
-  :func:`clean_pipeline_language` rewrites those to reader-facing wording.
-* **Placeholders.** "(to be updated)", "TBD", "TODO", "N/A" as a whole stance.
-  :func:`is_placeholder_text` treats them as empty.
-"""
+"""Deterministic clean-up of model-written prose before it is published."""
 
 from __future__ import annotations
 
 import re
-from typing import Any, Optional
+from typing import Any
 
 #: The one machine-readable marker for a researched absence of a position.
 NO_POSITION_MARKER = "No public position found"
@@ -114,7 +96,10 @@ def _is_absence_clause(clause: str) -> bool:
 
 
 def is_no_position_variant(stance: Any) -> bool:
-    """True when *stance* says only that no position was found, in any wording."""
+    """True when *stance* says only that no position was found, in any wording.
+
+    A stance that goes on to report something real is not a variant; collapsing it would lose sourced content.
+    """
     if not isinstance(stance, str):
         return False
     text = stance.strip()
@@ -185,23 +170,12 @@ def clean_pipeline_language(text: Any) -> Any:
     return re.sub(r"[ \t]{2,}", " ", cleaned)
 
 
-def clean_prose_field(text: Any) -> Optional[Any]:
-    """Pipeline-language clean-up for a prose field; placeholders become ``None``."""
-    if isinstance(text, str) and text.strip() and is_placeholder_text(text):
-        return None
-    return clean_pipeline_language(text)
-
-
 # ---------------------------------------------------------------------------
 # Candidate-summary polling lint
 # ---------------------------------------------------------------------------
 #
-# A candidate summary is a short biography. Audit 5 (2026-10-07) found published
-# summaries quoting polls ("a CNN/SSRS poll showed him at 47%", "leads 48%-44%"),
-# which go stale within days and belong in the polling section. The prompts say
-# so; this lint is the cheap deterministic check that they were obeyed. It is
-# deliberately narrow so that election *results* ("won the primary with 77% of
-# the vote") are never flagged.
+# Polls go stale within days and belong in the polling section, not a biography. Deliberately
+# narrow, so election results ("won the primary with 77% of the vote") are never flagged.
 
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-Z\"'(])")
 _PERCENT = re.compile(r"\b\d{1,3}(?:\.\d+)?\s*(?:%|percent\b|per cent\b)", re.I)

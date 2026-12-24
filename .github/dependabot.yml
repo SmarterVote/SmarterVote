@@ -18,6 +18,10 @@ updates:
         patterns: ["*"]
         # Majors arrive as their own PRs so one breaking upgrade cannot block the group.
         update-types: ["minor", "patch"]
+      frontend-security:
+        applies-to: security-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
   - package-ecosystem: npm
     directory: /design-system
     schedule:
@@ -27,6 +31,10 @@ updates:
         patterns: ["*"]
         # Majors arrive as their own PRs so one breaking upgrade cannot block the group.
         update-types: ["minor", "patch"]
+      marketing-design-system-security:
+        applies-to: security-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
   - package-ecosystem: terraform
     directory: /infra
     schedule:
@@ -35,6 +43,13 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    groups:
+      # init and analyze must run the same version, majors included.
+      codeql:
+        patterns: ["github/codeql-action*"]
+      actions:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
   - package-ecosystem: docker
     directory: /services/races-api
     schedule:

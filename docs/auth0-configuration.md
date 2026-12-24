@@ -29,13 +29,7 @@ This document describes the Auth0 authentication implementation for the SmarterV
 - **Protected Endpoints**: Admin race, queue, run, analytics, durable agent, and public race data endpoints use `dependencies=[Depends(verify_token)]`
 - **Live Updates**: Frontend polls `/runs/{run_id}` and `/runs/{run_id}/logs?since=N`
 
-#### 3. Pipeline Client (Local Runner)
-
-- **Location**: `pipeline_client/backend/main.py`
-- **Implementation**: Same Auth0 helper, normally disabled locally with `SKIP_AUTH=true`
-- **Protected Endpoints**: Local runner/debug endpoints only
-
-#### 4. Infrastructure (Terraform)
+#### 3. Infrastructure (Terraform)
 
 - **Location**: `infra/races-api.tf`
 - **Environment Variables**: `AUTH0_DOMAIN`, `AUTH0_AUDIENCE`

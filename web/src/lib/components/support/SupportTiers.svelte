@@ -111,8 +111,9 @@
   <div class="relative">
     <span
       class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-content-muted text-sm"
-      >$</span
     >
+      $
+    </span>
     <input
       id="custom-support-amount"
       aria-label="Custom support amount in dollars"

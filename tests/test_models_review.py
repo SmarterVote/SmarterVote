@@ -225,7 +225,7 @@ def test_poll_matchup_coerces_null_percentages():
 
 def test_validation_grade_caps_error_flags_below_passing():
     """A high numeric average should not pass while error-severity review flags remain."""
-    from pipeline_client.agent.review import compute_validation_grade
+    from pipeline_client.agent.review_grading import compute_validation_grade
 
     grade = compute_validation_grade(
         [
@@ -252,7 +252,7 @@ def test_validation_grade_caps_error_flags_below_passing():
 @pytest.mark.asyncio
 async def test_run_single_review_claude():
     """_run_single_review with the Claude role returns structured review."""
-    from pipeline_client.agent.review import _review_model_for, _run_single_review
+    from pipeline_client.agent.review import _review_model_for, run_single_review
 
     review_response = json.dumps(
         {
@@ -263,8 +263,8 @@ async def test_run_single_review_claude():
     )
 
     with patch("pipeline_client.agent.review._call_review_model", new_callable=AsyncMock) as mock_claude:
-        mock_claude.return_value = review_response
-        result = await _run_single_review("test-2024", '{"id": "test"}', provider="claude")
+        mock_claude.return_value = (review_response, {})
+        result = await run_single_review("test-2024", '{"id": "test"}', provider="claude")
 
     assert result is not None
     assert result["verdict"] == "approved"
@@ -274,7 +274,7 @@ async def test_run_single_review_claude():
 @pytest.mark.asyncio
 async def test_run_single_review_gemini():
     """_run_single_review with the Gemini role returns structured review."""
-    from pipeline_client.agent.review import _run_single_review
+    from pipeline_client.agent.review import run_single_review
 
     review_response = json.dumps(
         {
@@ -285,8 +285,8 @@ async def test_run_single_review_gemini():
     )
 
     with patch("pipeline_client.agent.review._call_review_model", new_callable=AsyncMock) as mock_gemini:
-        mock_gemini.return_value = review_response
-        result = await _run_single_review("test-2024", '{"id": "test"}', provider="gemini")
+        mock_gemini.return_value = (review_response, {})
+        result = await run_single_review("test-2024", '{"id": "test"}', provider="gemini")
 
     assert result is not None
     assert result["verdict"] == "flagged"
@@ -296,18 +296,18 @@ async def test_run_single_review_gemini():
 @pytest.mark.asyncio
 async def test_run_single_review_handles_failure():
     """_run_single_review returns None on failure."""
-    from pipeline_client.agent.review import _run_single_review
+    from pipeline_client.agent.review import run_single_review
 
     with patch("pipeline_client.agent.review._call_review_model", new_callable=AsyncMock) as mock_claude:
         mock_claude.side_effect = RuntimeError("API down")
-        result = await _run_single_review("test-2024", '{"id": "test"}', provider="claude")
+        result = await run_single_review("test-2024", '{"id": "test"}', provider="claude")
 
     assert result is None
 
 
 @pytest.mark.asyncio
 async def test_run_single_review_records_provider_metrics():
-    from pipeline_client.agent.review import _run_single_review
+    from pipeline_client.agent.review import run_single_review
 
     metrics = {}
     response = json.dumps({"verdict": "approved", "summary": "Complete review.", "flags": []})
@@ -319,7 +319,7 @@ async def test_run_single_review_records_provider_metrics():
     }
 
     with patch("pipeline_client.agent.review._call_review_model", new_callable=AsyncMock, return_value=(response, usage)):
-        await _run_single_review("test-2026", "{}", provider="claude", metrics_sink=metrics)
+        await run_single_review("test-2026", "{}", provider="claude", metrics_sink=metrics)
 
     assert metrics["calls"] == 1
     assert metrics["providers"]["claude"]["prompt_tokens"] == 1200
@@ -328,7 +328,7 @@ async def test_run_single_review_records_provider_metrics():
 
 
 def test_semantic_review_packet_includes_every_modeled_profile_field():
-    from pipeline_client.agent.review import build_semantic_review_packet, validate_semantic_review_packet
+    from pipeline_client.agent.review_packet import build_semantic_review_packet
     from shared.models import Candidate, RaceJSON
 
     candidate = {field: f"candidate:{field}" for field in Candidate.model_fields}
@@ -341,7 +341,6 @@ def test_semantic_review_packet_includes_every_modeled_profile_field():
     race["agent_metrics"] = {"tokens": 1}
 
     packet = build_semantic_review_packet(race)
-    validate_semantic_review_packet(race, packet)
 
     assert set(packet) == set(RaceJSON.model_fields) - {
         "agent_metrics",
@@ -377,7 +376,7 @@ def test_pipeline_state_preserves_durable_retry_failure_and_cleanup_fields():
 
 
 def test_issue_research_effort_context_distinguishes_attempted_absence_from_omission():
-    from pipeline_client.agent.review import build_issue_research_effort_context
+    from pipeline_client.agent.review_packet import build_issue_research_effort_context
 
     race = {
         "candidates": [
@@ -414,7 +413,7 @@ def test_issue_research_effort_context_distinguishes_attempted_absence_from_omis
 
 
 def test_profile_quality_grandfathers_no_position_marker_without_legacy_telemetry():
-    from pipeline_client.agent.review import check_profile_quality
+    from pipeline_client.agent.review_quality import check_profile_quality
     from shared.models import CanonicalIssue
 
     race = {
@@ -442,7 +441,7 @@ def test_profile_quality_grandfathers_no_position_marker_without_legacy_telemetr
 
 
 def test_review_change_manifest_reports_changed_paths_without_reducing_packet():
-    from pipeline_client.agent.review import build_review_change_manifest
+    from pipeline_client.agent.review_packet import build_review_change_manifest
 
     previous = {"title": "Old", "candidates": [{"name": "Alice", "summary": "Before"}]}
     current = {"title": "New", "candidates": [{"name": "Alice", "summary": "After"}]}
@@ -457,6 +456,7 @@ def test_review_change_manifest_reports_changed_paths_without_reducing_packet():
 async def test_run_reviews_sends_identical_complete_packet_to_all_default_providers(monkeypatch):
     from pipeline_client.agent.review import run_reviews
     from shared.models import Candidate
+    from shared.pipeline_config import REVIEW_PROVIDERS
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "test")
     profile = _valid_review_profile()
@@ -467,12 +467,12 @@ async def test_run_reviews_sends_identical_complete_packet_to_all_default_provid
         return {"model": provider, "verdict": "approved", "flags": [], "summary": ""}
 
     with (
-        patch("pipeline_client.agent.review._run_single_review", side_effect=capture_review),
+        patch("pipeline_client.agent.review.run_single_review", side_effect=capture_review),
         patch("pipeline_client.agent.review.check_profile_links", new_callable=AsyncMock, return_value=None),
     ):
         await run_reviews("test-race-2026", profile, change_manifest="Changed: title")
 
-    assert {provider for provider, _, _ in received} == {"claude", "gemini", "grok"}
+    assert {provider for provider, _, _ in received} == set(REVIEW_PROVIDERS)
     assert len({payload for _, payload, _ in received}) == 1
     packet = json.loads(received[0][1])
     assert packet["candidates"][0]["name"] == profile["candidates"][0]["name"]
@@ -484,6 +484,7 @@ async def test_run_reviews_sends_identical_complete_packet_to_all_default_provid
 @pytest.mark.asyncio
 async def test_run_reviews_passes_correction_goal_to_each_reviewer(monkeypatch):
     from pipeline_client.agent.review import run_reviews
+    from shared.pipeline_config import REVIEW_PROVIDERS
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "test")
     received_goals = []
@@ -493,12 +494,12 @@ async def test_run_reviews_passes_correction_goal_to_each_reviewer(monkeypatch):
         return {"model": "reviewer", "verdict": "approved", "flags": [], "summary": ""}
 
     with (
-        patch("pipeline_client.agent.review._run_single_review", side_effect=capture_review),
+        patch("pipeline_client.agent.review.run_single_review", side_effect=capture_review),
         patch("pipeline_client.agent.review.check_profile_links", new_callable=AsyncMock, return_value=None),
     ):
         await run_reviews("test-race-2026", _valid_review_profile(), goal="Verify the certified roster.")
 
-    assert received_goals == ["Verify the certified roster."] * 3
+    assert received_goals == ["Verify the certified roster."] * len(REVIEW_PROVIDERS)
 
 
 @pytest.mark.asyncio
@@ -506,7 +507,7 @@ async def test_check_profile_links():
     """check_profile_links programmatically detects dead and active URLs."""
     import httpx
 
-    from pipeline_client.agent.review import check_profile_links
+    from pipeline_client.agent.review_links import check_profile_links
 
     # Mock the http responses for our URL checking
     mock_responses = {
@@ -562,7 +563,7 @@ async def test_link_severity_tracks_confidence_that_the_link_is_gone():
     """
     import httpx
 
-    from pipeline_client.agent.review import check_profile_links
+    from pipeline_client.agent.review_links import check_profile_links
 
     statuses = {
         "https://example.com/gone": 404,
@@ -600,7 +601,7 @@ async def test_link_severity_tracks_confidence_that_the_link_is_gone():
 
 @pytest.mark.asyncio
 async def test_check_profile_links_skips_profiles_without_sources():
-    from pipeline_client.agent.review import check_profile_links
+    from pipeline_client.agent.review_links import check_profile_links
 
     assert await check_profile_links({"candidates": []}) is None
 
@@ -609,7 +610,7 @@ async def test_check_profile_links_skips_profiles_without_sources():
 async def test_verify_url_treats_facebook_400_as_inconclusive():
     import httpx
 
-    from pipeline_client.agent.review import _verify_url
+    from pipeline_client.agent.review_links import _verify_url
 
     url = (
         "https://www.facebook.com/FredLoveforGovernor/posts/"
@@ -617,7 +618,7 @@ async def test_verify_url_treats_facebook_400_as_inconclusive():
     )
     response = httpx.Response(400, request=httpx.Request("GET", url))
 
-    with patch("pipeline_client.agent.review._get_validated", new_callable=AsyncMock, return_value=response):
+    with patch("pipeline_client.agent.review_links._get_validated", new_callable=AsyncMock, return_value=response):
         assert await _verify_url(AsyncMock(), url) is None
 
 
@@ -632,11 +633,11 @@ async def test_verify_url_treats_facebook_400_as_inconclusive():
 async def test_verify_url_treats_social_404_as_inconclusive(url):
     import httpx
 
-    from pipeline_client.agent.review import _verify_url
+    from pipeline_client.agent.review_links import _verify_url
 
     response = httpx.Response(404, request=httpx.Request("GET", url))
 
-    with patch("pipeline_client.agent.review._get_validated", new_callable=AsyncMock, return_value=response):
+    with patch("pipeline_client.agent.review_links._get_validated", new_callable=AsyncMock, return_value=response):
         assert await _verify_url(AsyncMock(), url) is None
 
 
@@ -644,7 +645,7 @@ async def test_verify_url_treats_social_404_as_inconclusive(url):
 async def test_check_profile_links_fetches_duplicate_url_once():
     import httpx
 
-    from pipeline_client.agent.review import check_profile_links
+    from pipeline_client.agent.review_links import check_profile_links
 
     shared_url = "https://campaign.example/issues"
     responses = [
@@ -664,7 +665,7 @@ async def test_check_profile_links_fetches_duplicate_url_once():
     }
 
     with patch(
-        "pipeline_client.agent.review._get_validated",
+        "pipeline_client.agent.review_links._get_validated",
         new_callable=AsyncMock,
         side_effect=responses,
     ) as fetch:
@@ -679,7 +680,7 @@ async def test_check_profile_links_fetches_duplicate_url_once():
 async def test_social_botwall_does_not_strip_saved_issue_source():
     import httpx
 
-    from pipeline_client.agent.review import _remove_confirmed_dead_candidate_sources, check_profile_links
+    from pipeline_client.agent.review_links import check_profile_links
 
     social_url = "https://www.facebook.com/candidate/posts/123456789/"
     race_data = {
@@ -697,10 +698,10 @@ async def test_social_botwall_does_not_strip_saved_issue_source():
     }
     response = httpx.Response(404, request=httpx.Request("GET", social_url))
 
-    with patch("pipeline_client.agent.review._get_validated", new_callable=AsyncMock, return_value=response):
-        review = await check_profile_links(race_data)
+    with patch("pipeline_client.agent.review_links._get_validated", new_callable=AsyncMock, return_value=response):
+        review = await check_profile_links(race_data, remove_dead=True)
 
-    assert _remove_confirmed_dead_candidate_sources(race_data, review) == 0
+    assert review["flags"] == []
     assert race_data["candidates"][0]["issues"]["Tech & AI"]["sources"] == [{"url": social_url}]
 
 
@@ -708,18 +709,18 @@ async def test_social_botwall_does_not_strip_saved_issue_source():
 async def test_verify_url_still_flags_non_facebook_400():
     import httpx
 
-    from pipeline_client.agent.review import _verify_url
+    from pipeline_client.agent.review_links import _verify_url
 
     url = "https://example.com/bad-request"
     response = httpx.Response(400, request=httpx.Request("GET", url))
 
-    with patch("pipeline_client.agent.review._get_validated", new_callable=AsyncMock, return_value=response):
+    with patch("pipeline_client.agent.review_links._get_validated", new_callable=AsyncMock, return_value=response):
         # 400 is a real failure but not permanent, so it must not be auto-removed.
         assert await _verify_url(AsyncMock(), url) == ("HTTP error 400", False)
 
 
 def test_profile_quality_flags_title_like_description():
-    from pipeline_client.agent.review import check_profile_quality
+    from pipeline_client.agent.review_quality import check_profile_quality
 
     result = check_profile_quality(
         {
@@ -734,7 +735,7 @@ def test_profile_quality_flags_title_like_description():
 
 
 def test_profile_quality_accepts_substantive_description():
-    from pipeline_client.agent.review import check_profile_quality
+    from pipeline_client.agent.review_quality import check_profile_quality
 
     result = check_profile_quality(_valid_review_profile())
 
@@ -742,7 +743,7 @@ def test_profile_quality_accepts_substantive_description():
 
 
 def test_profile_quality_flags_duplicate_stale_and_unsourced_claims():
-    from pipeline_client.agent.review import check_profile_quality
+    from pipeline_client.agent.review_quality import check_profile_quality
 
     profile = _valid_review_profile()
     candidate = profile["candidates"][0]
@@ -764,9 +765,23 @@ def test_profile_quality_flags_duplicate_stale_and_unsourced_claims():
     result = check_profile_quality(profile)
     concerns = [flag["concern"] for flag in result["flags"]]
 
-    assert any("Duplicate source URL" in concern for concern in concerns)
+    assert [flag["field"] for flag in result["flags"] if "Duplicate source URL" in flag["concern"]] == [
+        "candidates[0].summary_sources[1]"
+    ]
     assert any("more than one year old" in concern for concern in concerns)
     assert any("Substantive issue stance has no supporting sources" in concern for concern in concerns)
+
+
+def test_profile_quality_allows_one_source_to_support_several_claims():
+    from pipeline_client.agent.review_quality import check_profile_quality
+
+    profile = _valid_review_profile()
+    candidate = profile["candidates"][0]
+    source = {"url": "https://example.com/profile", "type": "government"}
+    candidate["summary_sources"] = [dict(source)]
+    candidate["issues"]["Healthcare"]["sources"] = [dict(source)]
+
+    assert not [flag for flag in check_profile_quality(profile)["flags"] if "Duplicate" in flag["concern"]]
 
 
 @pytest.mark.asyncio
@@ -774,12 +789,12 @@ async def test_verify_url_marks_unresolvable_host_permanent():
     """A host that does not resolve is at least as dead as a 404."""
     import httpx
 
-    from pipeline_client.agent.review import _verify_url
+    from pipeline_client.agent.review_links import _verify_url
 
     url = "https://www.ballotpedia.org/Joanne_Kuniansky"
     exc = httpx.ConnectError("[Errno -2] Name or service not known")
 
-    with patch("pipeline_client.agent.review._get_validated", new_callable=AsyncMock, side_effect=exc):
+    with patch("pipeline_client.agent.review_links._get_validated", new_callable=AsyncMock, side_effect=exc):
         reason, permanent = await _verify_url(AsyncMock(), url)
 
     assert permanent is True
@@ -790,10 +805,10 @@ async def test_verify_url_marks_unresolvable_host_permanent():
 async def test_verify_url_keeps_timeouts_transient():
     import httpx
 
-    from pipeline_client.agent.review import _verify_url
+    from pipeline_client.agent.review_links import _verify_url
 
     with patch(
-        "pipeline_client.agent.review._get_validated",
+        "pipeline_client.agent.review_links._get_validated",
         new_callable=AsyncMock,
         side_effect=httpx.ReadTimeout("timed out"),
     ):
@@ -802,65 +817,96 @@ async def test_verify_url_keeps_timeouts_transient():
     assert permanent is False
 
 
-def test_dead_source_removal_covers_unresolvable_hosts():
-    """Regression: a DNS-dead citation blocked publication across five runs."""
-    from pipeline_client.agent.review import _remove_confirmed_dead_candidate_sources
+async def _check_links_with(race_json, failures):
+    """Run the removing link check with *failures* (URL -> exception or status); other URLs load."""
+    import httpx
 
-    dead = "https://www.ballotpedia.org/Joanne_Kuniansky"
+    from pipeline_client.agent.review_links import check_profile_links
+
+    async def fetch(_client, url, **_kwargs):
+        outcome = failures.get(url, 200)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return httpx.Response(outcome, request=httpx.Request("GET", url))
+
+    with patch("pipeline_client.agent.review_links._get_validated", new_callable=AsyncMock, side_effect=fetch) as fetched:
+        review = await check_profile_links(race_json, remove_dead=True)
+    return review, [call.args[1] for call in fetched.await_args_list]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "dead",
+    [
+        "https://www.ballotpedia.org/Joanne_Kuniansky",
+        # Disambiguation pages have parentheses in the address.
+        "https://www.ballotpedia.org/Alabama%27s_2nd_District_election,_2026_(August_11_Republican_primary)",
+    ],
+)
+async def test_dead_citations_are_removed_everywhere_on_their_candidate(dead):
+    """Regression: a DNS-dead citation blocked publication across five runs."""
+    import httpx
+
+    live = "https://themilitant.com/2026/swp-campaign"
     race_json = {
         "candidates": [
+            {"name": "Somebody Else", "summary_sources": [{"url": live}], "links": [{"url": dead}]},
             {
                 "name": "Joanne Kuniansky",
-                "issues": {
-                    "Economy": {
-                        "stance": "Supports a public works program.",
-                        "sources": [{"url": dead}, {"url": "https://themilitant.com/2026/swp-campaign"}],
-                    }
-                },
-            }
-        ]
-    }
-    link_review = {
-        "flags": [
-            {
-                "field": "candidates[0].issues.Economy.sources[0].url",
-                "concern": f"Cited source URL ({dead}) returned a dead link: Request failed: [Errno -2] Name or service not known.",
-                "permanent_failure": True,
-            }
+                "links": [{"url": dead}],
+                "donor_source_url": dead,
+                "issues": {"Economy": {"stance": "Supports public works.", "sources": [{"url": dead}, {"url": live}]}},
+            },
         ]
     }
 
-    removed = _remove_confirmed_dead_candidate_sources(race_json, link_review)
+    review, fetched = await _check_links_with(race_json, {dead: httpx.ConnectError("[Errno -2] Name or service not known")})
 
-    assert removed == 1
-    remaining = [s["url"] for s in race_json["candidates"][0]["issues"]["Economy"]["sources"]]
-    assert dead not in remaining
-    assert "https://themilitant.com/2026/swp-campaign" in remaining
+    candidate = race_json["candidates"][1]
+    assert candidate["issues"]["Economy"]["sources"] == [{"url": live}]
+    assert candidate["links"] == []
+    assert candidate["donor_source_url"] is None
+    assert race_json["pipeline_state"]["removed_source_urls"] == [{"candidate_name": "Joanne Kuniansky", "url": dead}]
+    # Only a candidate whose checked citation is dead loses the URL.
+    assert race_json["candidates"][0]["links"] == [{"url": dead}]
+    assert review["verdict"] == "approved"
+    assert review["summary"].startswith("Scanned 1 unique source links across 2 citation")
+    assert sorted(fetched) == sorted([dead, live])
 
 
-def test_dead_source_removal_leaves_transient_failures_alone():
-    from pipeline_client.agent.review import _remove_confirmed_dead_candidate_sources
+@pytest.mark.asyncio
+async def test_flags_after_removal_point_at_the_sources_that_are_left():
+    import httpx
 
-    url = "https://example.com/slow"
-    race_json = {"candidates": [{"name": "A", "issues": {"Economy": {"stance": "x", "sources": [{"url": url}]}}}]}
-    link_review = {
-        "flags": [
-            {
-                "field": "candidates[0].issues.Economy.sources[0].url",
-                "concern": f"Cited source URL ({url}) returned a dead link: Request failed: timed out.",
-                "permanent_failure": False,
-            }
-        ]
+    dead, slow = "https://example.com/gone", "https://example.com/slow"
+    race_json = {
+        "candidates": [{"name": "A", "issues": {"Economy": {"stance": "x", "sources": [{"url": dead}, {"url": slow}]}}}]
     }
 
-    assert _remove_confirmed_dead_candidate_sources(race_json, link_review) == 0
+    review, _ = await _check_links_with(race_json, {dead: 404, slow: httpx.ReadTimeout("timed out")})
+
+    assert race_json["candidates"][0]["issues"]["Economy"]["sources"] == [{"url": slow}]
+    assert [(flag["field"], flag["severity"], flag["permanent_failure"]) for flag in review["flags"]] == [
+        ("candidates[0].issues.Economy.sources[0].url", "info", False)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_removing_the_only_citation_leaves_no_link_review():
+    dead = "https://example.com/gone"
+    race_json = {"candidates": [{"name": "A", "summary_sources": [{"url": dead}]}]}
+
+    review, _ = await _check_links_with(race_json, {dead: 410})
+
+    assert review is None
+    assert race_json["candidates"][0]["summary_sources"] == []
 
 
 def test_stance_level_audit_survives_missing_pipeline_state():
     """Regression: audits stored only in pipeline_state vanished for candidates a
     later targeted run did not re-research, so review rejected their documented
     absences and no sequence of runs could converge."""
-    from pipeline_client.agent.review import check_profile_quality
+    from pipeline_client.agent.review_quality import check_profile_quality
 
     profile = {
         "id": "nj-senate-2026",
@@ -894,7 +940,7 @@ def test_stance_level_audit_survives_missing_pipeline_state():
 
 def test_unaudited_absence_without_race_telemetry_is_informational():
     """Legacy drafts cannot prove provenance when no issue telemetry exists."""
-    from pipeline_client.agent.review import check_profile_quality
+    from pipeline_client.agent.review_quality import check_profile_quality
 
     profile = {
         "id": "nj-senate-2026",
@@ -929,7 +975,7 @@ def test_untouched_candidate_absence_is_informational_when_another_was_researche
     on md-house-04 with "0 search calls and 0 page fetches" when the run had only
     been asked to add Sam Husseini.
     """
-    from pipeline_client.agent.review import check_profile_quality
+    from pipeline_client.agent.review_quality import check_profile_quality
 
     profile = {
         "id": "md-house-04-2026",
@@ -966,7 +1012,7 @@ def test_untouched_candidate_absence_is_informational_when_another_was_researche
 
 
 def test_profile_quality_accepts_source_backed_no_position_without_telemetry():
-    from pipeline_client.agent.review import check_profile_quality
+    from pipeline_client.agent.review_quality import check_profile_quality
 
     profile = {
         "id": "nj-senate-2026",
@@ -991,7 +1037,7 @@ def test_profile_quality_accepts_source_backed_no_position_without_telemetry():
 
 
 def test_profile_quality_rejects_thin_no_position_audit():
-    from pipeline_client.agent.review import check_profile_quality
+    from pipeline_client.agent.review_quality import check_profile_quality
 
     profile = {
         "id": "nj-senate-2026",
@@ -1014,7 +1060,7 @@ def test_profile_quality_rejects_thin_no_position_audit():
 
 
 def test_profile_quality_accepts_completed_no_position_audit_with_two_actions():
-    from pipeline_client.agent.review import check_profile_quality
+    from pipeline_client.agent.review_quality import check_profile_quality
 
     profile = {
         "id": "nj-senate-2026",
@@ -1051,56 +1097,16 @@ def test_research_audit_survives_schema_roundtrip():
     assert stance.model_dump()["research_audit"]["search_calls"] == 2
 
 
-def test_dead_source_removal_handles_urls_containing_parentheses():
-    """Ballotpedia/Wikipedia disambiguation URLs contain parentheses.
-
-    Regression: the URL was recovered from the flag's prose with a regex that
-    stopped at the first ')', producing a truncated address that never matched
-    the stored citation, so those dead links could never be auto-removed.
-    """
-    from pipeline_client.agent.review import _remove_confirmed_dead_candidate_sources
-
-    dead = "https://www.ballotpedia.org/Alabama%27s_2nd_Congressional_District_election,_2026_(August_11_Republican_primary)"
-    race_json = {
-        "candidates": [
-            {
-                "name": "David Matthews",
-                "issues": {
-                    "Election Policy": {
-                        "stance": "Supports voter ID.",
-                        "sources": [{"url": dead}, {"url": "https://al.com/politics/story"}],
-                    }
-                },
-            }
-        ]
-    }
-    link_review = {
-        "flags": [
-            {
-                "field": "candidates[0].issues.Election Policy.sources[0].url",
-                "concern": f"Cited source URL ({dead}) returned a dead link: Request failed: [Errno -2] Name or service not known.",
-                "permanent_failure": True,
-                "url": dead,
-            }
-        ]
-    }
-
-    assert _remove_confirmed_dead_candidate_sources(race_json, link_review) == 1
-    remaining = [s["url"] for s in race_json["candidates"][0]["issues"]["Election Policy"]["sources"]]
-    assert dead not in remaining
-    assert "https://al.com/politics/story" in remaining
-
-
 @pytest.mark.asyncio
 async def test_verify_url_marks_tls_failure_permanent():
     """A host whose certificate will not validate is not a usable citation."""
     import httpx
 
-    from pipeline_client.agent.review import _verify_url
+    from pipeline_client.agent.review_links import _verify_url
 
     exc = httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer")
 
-    with patch("pipeline_client.agent.review._get_validated", new_callable=AsyncMock, side_effect=exc):
+    with patch("pipeline_client.agent.review_links._get_validated", new_callable=AsyncMock, side_effect=exc):
         _reason, permanent = await _verify_url(AsyncMock(), "https://www.sos.alabama.gov/doc.pdf")
 
     assert permanent is True
@@ -1112,7 +1118,8 @@ def test_missing_issues_does_not_fail_a_run_that_skipped_issue_research():
     reviewers at an average of 93 and still graded C, because the missing stances
     capped the score at 79 and blocked publication. The gap is still reported, as
     info, because the race does eventually need issue research."""
-    from pipeline_client.agent.review import check_profile_quality, compute_validation_grade
+    from pipeline_client.agent.review_grading import compute_validation_grade
+    from pipeline_client.agent.review_quality import check_profile_quality
 
     profile = _valid_review_profile()
     for candidate in profile["candidates"]:
@@ -1147,7 +1154,7 @@ def test_validation_grade_counts_one_defect_once_across_reviewers():
     models cost four warning penalties, pushing an otherwise-passing race under
     the pass mark and blocking its publish.
     """
-    from pipeline_client.agent.review import compute_validation_grade
+    from pipeline_client.agent.review_grading import compute_validation_grade
 
     duplicated = [
         {"field": "candidates[2].education[0].year", "severity": "warning", "concern": "Placeholder year"},
@@ -1170,7 +1177,7 @@ def test_validation_grade_counts_one_defect_once_across_reviewers():
 
 def test_validation_grade_keeps_distinct_fieldless_flags_separate():
     """Field-less flags fall back to their text so unrelated problems still both count."""
-    from pipeline_client.agent.review import compute_validation_grade
+    from pipeline_client.agent.review_grading import compute_validation_grade
 
     grade = compute_validation_grade(
         [
@@ -1192,7 +1199,7 @@ def test_validation_grade_keeps_distinct_fieldless_flags_separate():
 
 def test_validation_grade_uses_highest_severity_for_the_same_defect():
     """Severity disagreement must not turn one field defect into two deductions."""
-    from pipeline_client.agent.review import compute_validation_grade
+    from pipeline_client.agent.review_grading import compute_validation_grade
 
     grade = compute_validation_grade(
         [
@@ -1227,6 +1234,15 @@ def test_flagged_fields_reports_only_fields_at_or_above_severity():
     assert flagged_fields(reviews, "info") == {"a", "b", "c"}
 
 
+def test_flag_helpers_ignore_stale_reviews_and_missing_flags():
+    from pipeline_client.agent.review_flags import flagged_fields, has_actionable_flags
+
+    reviews = [{"flags": None}, {"stale": True, "flags": [{"field": "a", "severity": "error"}]}]
+
+    assert flagged_fields(reviews) == set()
+    assert has_actionable_flags(reviews) is False
+
+
 def test_image_filename_naming_a_different_person_warns():
     """co-house-04 stored `JohnPadoraJr2025.jpg` as Douglas Mangeris.
 
@@ -1234,7 +1250,7 @@ def test_image_filename_naming_a_different_person_warns():
     Every automated check passed it. Only a reviewer reading the filename
     noticed it was somebody else.
     """
-    from pipeline_client.agent.review import check_profile_quality
+    from pipeline_client.agent.review_quality import check_profile_quality
 
     profile = {
         "id": "co-house-04-2026",
@@ -1255,7 +1271,7 @@ def test_image_filename_naming_a_different_person_warns():
 
 
 def test_image_filename_check_is_quiet_on_matching_and_opaque_names():
-    from pipeline_client.agent.review import image_filename_contradicts_candidate as contradicts
+    from pipeline_client.agent.review_quality import image_filename_contradicts_candidate as contradicts
 
     # Filename names the candidate, in the several shapes hosts use.
     assert not contradicts("https://s3.amazonaws.com/x/Marcy_Kaptur.jpg", "Marcy Kaptur")
@@ -1288,7 +1304,7 @@ def test_unsourced_substantive_stance_is_an_error():
     deterministic check saw it every time and only ever warned, so nothing
     stopped it from publishing.
     """
-    from pipeline_client.agent.review import check_profile_quality
+    from pipeline_client.agent.review_quality import check_profile_quality
 
     profile = {
         "id": "ri-senate-2026",
@@ -1315,7 +1331,7 @@ def test_unsourced_substantive_stance_is_an_error():
 
 def test_a_documented_absence_still_needs_no_sources():
     """ "No public position found" is a legitimate answer and must stay publishable."""
-    from pipeline_client.agent.review import check_profile_quality
+    from pipeline_client.agent.review_quality import check_profile_quality
 
     profile = {
         "id": "ri-senate-2026",
@@ -1339,7 +1355,7 @@ def test_a_documented_absence_still_needs_no_sources():
 
 
 def test_a_sourced_stance_is_clean():
-    from pipeline_client.agent.review import check_profile_quality
+    from pipeline_client.agent.review_quality import check_profile_quality
 
     profile = {
         "id": "ri-senate-2026",

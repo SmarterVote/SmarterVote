@@ -13,7 +13,8 @@ from unittest.mock import patch
 
 import pytest
 
-from smartervote_mcp import server
+from smartervote_mcp import app
+from smartervote_mcp.tools import queue
 
 PRESETS_TS = Path(__file__).resolve().parents[1] / "web" / "src" / "lib" / "components" / "admin" / "pipelinePresets.ts"
 # Free-text fields and routing left to the API's PIPELINE_DEFAULT_RUNNER.
@@ -49,9 +50,8 @@ async def test_admin_refresh_preset_matches_refresh_race_core():
             captured["json"] = json
             return {"added": []}
 
-    with patch.object(server, "_client", return_value=_Client()):
-        tool = getattr(server.refresh_race_core, "fn", server.refresh_race_core)
-        await tool(["xx-test-2026"])
+    with patch.object(app, "races_api", return_value=_Client()):
+        await queue.refresh_race_core(["xx-test-2026"])
 
     mcp_options = {k: v for k, v in captured["json"]["options"].items() if k not in _NOT_PINNED}
     ts_options = _ts_refresh_options(PRESETS_TS.read_text(encoding="utf-8"))

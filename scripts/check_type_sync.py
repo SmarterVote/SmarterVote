@@ -1,39 +1,9 @@
-"""Checks that web/src/lib/types.ts mirrors the Pydantic models in shared/models.py
-and shared/pipeline_options.py.
+"""Check that web/src/lib/types.ts mirrors shared/models.py and shared/pipeline_options.py.
 
-Why a comparison checker instead of generate-and-diff
-------------------------------------------------------
-This repo's TypeScript types intentionally do not map 1:1 onto the Pydantic
-annotations: `HttpUrl`/`datetime` collapse to `string`, `Dict[CanonicalIssue,
-IssueStance]` is rendered as `Partial<Record<IssueKey, IssueStance>>` (a
-superset key type, for legacy-issue-name tolerance), `model_overrides` is a
-hand-shaped object instead of a generic `Record<string, string>`, and so on.
-Reproducing the project's actual TS style well enough to auto-generate a
-byte-for-byte-diffable file would require essentially the same per-field
-override table this checker already needs -- so a generator buys little
-extra robustness while adding a second artifact (the generated file) that
-itself needs to be kept in sync with hand-written formatting conventions.
-A direct comparison against the *committed* types.ts, backed by an explicit,
-commented allowlist for legitimate divergence, is more transparent and cheaper
-to maintain here.
-
-What is (and is not) checked
------------------------------
-- Every enum in ENUM_TO_TS_NAME: exact member-value set match (this is how the
-  12 frozen `CanonicalIssue` members, and the legacy issue name migration
-  table, are enforced).
-- Every model in CHECKED_MODELS: field presence (both directions, modulo
-  ALLOWED_EXTRA_TS_FIELDS), optionality (`field?: T` iff the Python type is
-  `Optional[T]`), and a best-effort structural type match (scalars, enums,
-  nested checked models, List/Dict, and Literal value sets), with a small
-  FIELD_TYPE_OVERRIDES table for fields where the intended TS type is not a
-  generic rendering of the Python annotation.
-- TS-only interfaces (RaceRecord, RaceSummary, RunInfo, analytics types, ...)
-  are declared in FRONTEND_ONLY_OR_OTHER_BACKEND_TYPES with a one-line reason
-  each and are deliberately NOT structurally checked here -- most of them
-  mirror a *different* backend model (services/races-api/schemas.py,
-  pipeline_client/backend/models.py, pipeline_client/backend/race_manager.py)
-  or are pure frontend view types, not shared/models.py.
+Compares rather than generates, because the TypeScript deliberately departs from a literal
+rendering of the annotations; every departure is listed in a table below. Enums must match
+exactly; CHECKED_MODELS are compared on field presence, optionality and structural type.
+Interfaces that mirror another backend model are only listed, not checked.
 """
 
 from __future__ import annotations
@@ -125,14 +95,8 @@ CHECKED_MODELS: Dict[str, Type[BaseModel]] = {
     "RosterResearchAudit": shared_models.RosterResearchAudit,
     "MetadataResearchAudit": shared_models.MetadataResearchAudit,
     "Race": shared_models.RaceJSON,  # renamed on the TS side
-    # PipelineRunOptions is the wire-level ("caller may omit anything")
-    # schema shared by the races-api and worker request models; RunOptions is
-    # its TS mirror. ResolvedPipelineRunOptions (execution defaults) is
-    # backend-only and intentionally not mirrored.
+    # The wire-level schema; ResolvedPipelineRunOptions is backend-only and not mirrored.
     "RunOptions": shared_pipeline_options.PipelineRunOptions,
-    # Run-health verdict surface: persisted on run records and returned by the
-    # races-api /runs endpoints, so the TS mirror is load-bearing for the admin
-    # UI rather than incidental.
     "StepFailure": shared_run_health.StepFailure,
     "RunHealthVerdict": shared_run_health.RunHealthVerdict,
 }
@@ -140,12 +104,8 @@ MODEL_TO_TS_NAME: Dict[Type[BaseModel], str] = {cls: name for name, cls in CHECK
 MODEL_TO_TS_NAME_BY_NAME: Dict[str, str] = {cls.__name__: name for name, cls in CHECKED_MODELS.items()}
 
 # ---------------------------------------------------------------------------
-# Every other `export interface` / `export type` in types.ts must be listed
-# here with a reason, or check_all_types_classified() below fails. This is
-# what makes the allowlist load-bearing rather than decorative: a new type
-# added to types.ts that nobody classifies (as mirroring shared/models.py,
-# mirroring some *other* backend model, or being frontend-only) trips the
-# gate until a human makes an explicit call on it.
+# Every other exported type in types.ts must be listed here with a reason, or
+# check_all_types_classified() fails.
 # ---------------------------------------------------------------------------
 FRONTEND_ONLY_OR_OTHER_BACKEND_TYPES: Dict[str, str] = {
     "IssueKey": "Superset of CanonicalIssue plus legacy issue-name strings; covered by FIELD_TYPE_OVERRIDES + check_legacy_issue_names(), not an independent enum.",
@@ -161,14 +121,14 @@ FRONTEND_ONLY_OR_OTHER_BACKEND_TYPES: Dict[str, str] = {
     "CandidateSummary": "Mirrors services/races-api/schemas.py:CandidateSummary (search/listing projection), not shared/models.py:Candidate.",
     "RaceSummary": "Mirrors services/races-api/schemas.py:RaceSummary, not shared/models.py:RaceJSON.",
     "RaceForecastSummary": "Mirrors services/races-api/schemas.py:RaceForecastSummary (the compact forecast on a summary), not shared/models.py:RaceForecast.",
-    "RunStatus": "Mirrors pipeline_client/backend/models.py:RunStatus, not shared/models.py; checked separately by check_run_status().",
+    "RunStatus": "Mirrors shared/run_status.py:RUN_STATUSES; checked separately by check_statuses().",
     "PipelineStepId": "Mirrors shared/pipeline_config.py:PIPELINE_STEP_IDS; checked separately by check_pipeline_step_ids().",
     "PIPELINE_STEPS": "Derived const array; checked separately by check_pipeline_step_ids().",
     "DEFAULT_UPDATE_PIPELINE_STEP_IDS": "Derived const array mirroring shared/pipeline_config.py:DEFAULT_UPDATE_PIPELINE_STEPS; checked separately by check_pipeline_step_ids().",
-    "RunStep": "Mirrors pipeline_client/backend/models.py:RunStep (pipeline run progress), not shared/models.py.",
-    "RunInfo": "Mirrors pipeline_client/backend/models.py:RunInfo (pipeline run progress), not shared/models.py.",
-    "Artifact": "Mirrors pipeline_client/backend/models.py artifact listing shape; not part of shared/models.py.",
-    "LogEntry": "Mirrors pipeline_client/backend/logging_manager.py:LogEntry / backend/models.py:LogEntry, not shared/models.py.",
+    "RunStep": "A step of an older run document; no Pydantic model.",
+    "RunInfo": "A Firestore pipeline_runs document as races-api returns it; no Pydantic model.",
+    "Artifact": "Artifact listing shape; no Pydantic model.",
+    "LogEntry": "A log entry written by pipeline_client/backend/firestore_logger.py; no Pydantic model.",
     "RunHistoryItem": "Frontend view type extending RunInfo with display-only fields (display_id, updated_at, last_step); no single backend equivalent.",
     "TimeseriesBucket": "Frontend-only analytics chart shape; no backend Pydantic model.",
     "AnalyticsOverview": "Admin analytics dashboard response shape (races-api traffic/analytics routes); not part of the RaceJSON schema.",
@@ -188,8 +148,8 @@ FRONTEND_ONLY_OR_OTHER_BACKEND_TYPES: Dict[str, str] = {
     "ResearchProgramRow": "Composite admin status row produced by the research status endpoint.",
     "ResearchProgramStatus": "Top-level research status endpoint response shape.",
     "ResearchCheckpointInput": "Frontend request projection for the service-local ResearchCheckpointRequest model.",
-    "RaceRecord": "Mirrors pipeline_client/backend/race_manager.py:RaceRecord (unified admin race-catalog record), not shared/models.py:RaceJSON.",
-    "RaceStatusType": "Mirrors pipeline_client/backend/race_manager.py:RaceStatus, a plain str class rather than a Python Enum so check_enums cannot reach it; checked separately by check_race_status().",
+    "RaceRecord": "A Firestore races document (shared/race_catalog.py builds its fields), not shared/models.py:RaceJSON.",
+    "RaceStatusType": "Mirrors shared/run_status.py:RACE_STATUSES; checked separately by check_statuses().",
     "ChamberForecastDetails": "Chamber-forecast (House/Senate/Governors) response shape produced by a separate forecast pipeline; not part of shared/models.py.",
     "ChamberForecasts": "Chamber-forecast top-level response shape; not part of shared/models.py.",
 }
@@ -260,11 +220,8 @@ BESPOKE_FIELD_CHECKS: set = {
     ("RunOptions", "model_overrides"),
 }
 
-# Fields where the Pydantic annotation is deliberately generic (`str` /
-# `List[str]`) because validation happens in a `@field_validator` rather than
-# via a `Literal` type, but the TS side narrows to the canonical value set
-# for editor autocomplete. Compared as a value set (order-independent)
-# against the same shared/pipeline_config.py constants the validators use.
+# Fields typed `str` / `List[str]` in Python (a `@field_validator` restricts them) but narrowed
+# in TS. Compared as a value set against the constants those validators use.
 FIELD_LITERAL_SET_OVERRIDES: Dict[tuple, set] = {
     ("RunOptions", "model_profile"): set(pipeline_config.MODEL_PROFILES),  # see normalize_model_profile()
     ("RunOptions", "review_providers"): set(pipeline_config.REVIEW_PROVIDER_IDS),  # see normalize_review_providers()
@@ -654,65 +611,19 @@ def check_model(ts_name: str, model_cls: Type[BaseModel], ts_interfaces: Dict[st
     return violations
 
 
-def check_race_status(ts_source: str) -> List[str]:
-    """Bonus check: RaceStatusType in types.ts vs race_manager's RaceStatus.
-
-    RaceStatus is a plain `str` subclass rather than an Enum, so `check_enums`
-    cannot reach it and the allowlist said as much without anything taking over.
-    Its values are also restated in the inline comment on `RaceRecord.status`,
-    which this compares too — a comment that has quietly stopped being true is
-    worse than none, since it is what the next reader trusts.
-    """
-    from pipeline_client.backend import race_manager
-
-    violations = []
-    py_values = {value for name, value in vars(race_manager.RaceStatus).items() if name.isupper() and isinstance(value, str)}
-
-    unions = parse_ts_type_unions(ts_source)
-    if "RaceStatusType" not in unions:
-        return ["[RaceStatusType] TS union type not found in types.ts"]
-    ts_values = _quoted_string_literals(unions["RaceStatusType"])
-    if ts_values != py_values:
-        violations.append(
-            f"[RaceStatusType] mismatch vs pipeline_client.backend.race_manager.RaceStatus: "
-            f"ts={sorted(ts_values)} python={sorted(py_values)}"
-        )
-
-    source = (REPO_ROOT / "pipeline_client" / "backend" / "race_manager.py").read_text(encoding="utf-8")
-    comment = re.search(r"status:\s*str\s*=\s*\"empty\"\s*#\s*(.+)", source)
-    if comment:
-        documented = {part.strip() for part in comment.group(1).split("|") if part.strip()}
-        if documented != py_values:
-            violations.append(
-                f"[RaceRecord.status] the inline comment listing statuses is out of date: "
-                f"comment={sorted(documented)} python={sorted(py_values)}"
-            )
-    return violations
-
-
-def check_run_status(ts_source: str) -> List[str]:
-    """Bonus check: RunStatus in types.ts vs pipeline_client's RunStatus enum.
-
-    RunStatus is excluded from `check_enums` because it lives in
-    pipeline_client/backend/models.py rather than shared/models.py, and that
-    exclusion left it with no check at all — unlike PipelineStepId, which is
-    excluded for the same reason and then checked here. Both sides serialize
-    the same run documents, so a value added on one side and not the other
-    gives the admin UI a status it will not render.
-    """
-    from pipeline_client.backend.models import RunStatus
+def check_statuses(ts_source: str) -> List[str]:
+    """Bonus check: RunStatus and RaceStatusType in types.ts vs the value sets in shared/run_status.py."""
+    from shared.run_status import RACE_STATUSES, RUN_STATUSES
 
     violations = []
     unions = parse_ts_type_unions(ts_source)
-    if "RunStatus" not in unions:
-        return ["[RunStatus] TS union type not found in types.ts"]
-    ts_values = _quoted_string_literals(unions["RunStatus"])
-    py_values = {status.value for status in RunStatus}
-    if ts_values != py_values:
-        violations.append(
-            f"[RunStatus] mismatch vs pipeline_client.backend.models.RunStatus: "
-            f"ts={sorted(ts_values)} python={sorted(py_values)}"
-        )
+    for name, py_values in (("RunStatus", RUN_STATUSES), ("RaceStatusType", RACE_STATUSES)):
+        if name not in unions:
+            violations.append(f"[{name}] TS union type not found in types.ts")
+            continue
+        ts_values = _quoted_string_literals(unions[name])
+        if ts_values != py_values:
+            violations.append(f"[{name}] mismatch vs shared/run_status.py: ts={sorted(ts_values)} python={sorted(py_values)}")
     return violations
 
 
@@ -782,8 +693,7 @@ def run_checks(types_ts_path: Path = DEFAULT_TYPES_TS_PATH) -> List[str]:
     violations += check_legacy_issue_names(ts_source)
     violations += check_model_overrides_shape(ts_interfaces)
     violations += check_pipeline_step_ids(ts_source)
-    violations += check_run_status(ts_source)
-    violations += check_race_status(ts_source)
+    violations += check_statuses(ts_source)
 
     for ts_name, model_cls in CHECKED_MODELS.items():
         violations += check_model(ts_name, model_cls, ts_interfaces)

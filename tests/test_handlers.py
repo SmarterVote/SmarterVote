@@ -1,12 +1,11 @@
 """Tests for AgentHandler integration."""
 
-import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from pipeline_client.agent.handlers import _normalize_source
+from pipeline_client.agent.handlers.sources import _normalize_source
 from pipeline_client.agent.llm import _normalize_source as _normalize_llm_source
 from pipeline_client.backend.handlers.agent import AgentHandler
 
@@ -22,7 +21,6 @@ def fast_handler_side_effects(monkeypatch, tmp_path):
             new_callable=AsyncMock,
             return_value=None,
         ),
-        patch("pipeline_client.backend.race_manager.race_manager.update_race_metadata"),
         patch("pipeline_client.backend.pipeline_metrics.get_pipeline_metrics_store") as metrics_store,
     ):
         metrics_store.return_value.record_run = AsyncMock()
@@ -170,8 +168,24 @@ async def test_v2_handler_defaults_updates_to_low_cost_non_issue_steps():
 
 
 @pytest.mark.asyncio
-async def test_v2_handler_uses_run_id_for_firestore_logs_when_pipeline_import_fails():
-    """run_id from options should still drive Firestore logging if optional imports fail."""
+async def test_new_race_gets_every_step_except_results():
+    handler = AgentHandler()
+    race = {"id": "test-race", "candidates": []}
+
+    with (
+        patch.object(handler, "_load_existing_from_gcs", new_callable=AsyncMock, return_value=None),
+        patch("pipeline_client.agent.agent.run_agent", new_callable=AsyncMock, return_value=race) as mock_agent,
+        patch.object(handler, "_save_draft", new_callable=AsyncMock, return_value=Path("/tmp/test-race.json")),
+    ):
+        await handler.handle({"race_id": "test-race"}, {})
+
+    enabled_steps = mock_agent.call_args.kwargs["enabled_steps"]
+    assert "issues" in enabled_steps and "review" in enabled_steps
+    assert "results" not in enabled_steps
+
+
+@pytest.mark.asyncio
+async def test_v2_handler_uses_run_id_for_firestore_logs():
     handler = AgentHandler()
     fake_result = {
         "id": "test-race",
@@ -188,7 +202,6 @@ async def test_v2_handler_uses_run_id_for_firestore_logs_when_pipeline_import_fa
         patch("pipeline_client.agent.agent.run_agent", new_callable=AsyncMock) as mock_agent,
         patch.object(handler, "_save_draft", new_callable=AsyncMock) as mock_save_draft,
         patch("pipeline_client.backend.firestore_logger.FirestoreLogger") as mock_fs_logger_cls,
-        patch.dict(sys.modules, {"pipeline_client.backend.pipeline_runner": None}),
     ):
         mock_agent.side_effect = _fake_run_agent
         mock_save_draft.return_value = Path("/tmp/test-race.json")
@@ -203,8 +216,7 @@ async def test_v2_handler_uses_run_id_for_firestore_logs_when_pipeline_import_fa
 
 
 @pytest.mark.asyncio
-async def test_v2_handler_tracks_step_progress_in_firestore_without_run_manager():
-    """Step tracker should still write current_step/progress when run_manager imports fail."""
+async def test_v2_handler_tracks_step_progress_in_firestore():
     handler = AgentHandler()
     fake_result = {
         "id": "test-race",
@@ -223,7 +235,6 @@ async def test_v2_handler_tracks_step_progress_in_firestore_without_run_manager(
         patch("pipeline_client.agent.agent.run_agent", new_callable=AsyncMock) as mock_agent,
         patch.object(handler, "_save_draft", new_callable=AsyncMock) as mock_save_draft,
         patch("pipeline_client.backend.firestore_logger.FirestoreLogger") as mock_fs_logger_cls,
-        patch.dict(sys.modules, {"pipeline_client.backend.pipeline_runner": None}),
     ):
         mock_agent.side_effect = _fake_run_agent
         mock_save_draft.return_value = Path("/tmp/test-race.json")
@@ -243,8 +254,7 @@ async def test_v2_handler_tracks_step_progress_in_firestore_without_run_manager(
 
 
 @pytest.mark.asyncio
-async def test_v2_handler_uses_fallback_progress_when_run_manager_has_no_local_run():
-    """Cloud Function handlers have a run manager module but no in-memory RunInfo."""
+async def test_v2_handler_weights_progress_by_enabled_steps():
     handler = AgentHandler()
 
     async def _fake_run_agent(*_args, **kwargs):
@@ -257,7 +267,6 @@ async def test_v2_handler_uses_fallback_progress_when_run_manager_has_no_local_r
         patch("pipeline_client.agent.agent.run_agent", side_effect=_fake_run_agent),
         patch.object(handler, "_save_draft", new_callable=AsyncMock, return_value=Path("/tmp/test-race.json")),
         patch("pipeline_client.backend.firestore_logger.FirestoreLogger") as mock_fs_logger_cls,
-        patch("pipeline_client.backend.run_manager.run_manager.get_run", return_value=MagicMock()),
     ):
         await handler.handle(
             {"race_id": "test-race"},
@@ -311,28 +320,6 @@ async def test_v2_handler_continuation_progress_includes_prior_completed_steps()
 
 
 @pytest.mark.asyncio
-async def test_v2_handler_leaves_durable_race_finalization_to_cloud_function():
-    """Queue executions must not race the Cloud Function with a stale full-document write."""
-    handler = AgentHandler()
-
-    with (
-        patch(
-            "pipeline_client.agent.agent.run_agent",
-            new_callable=AsyncMock,
-            return_value={"id": "test-race", "candidates": [{"name": "Alice"}]},
-        ),
-        patch.object(handler, "_save_draft", new_callable=AsyncMock, return_value=Path("/tmp/test-race.json")),
-        patch("pipeline_client.backend.race_manager.race_manager.update_race_metadata") as mock_update_metadata,
-    ):
-        await handler.handle(
-            {"race_id": "test-race"},
-            {"run_id": "run-cloud", "queue_item_id": "queue-cloud"},
-        )
-
-    mock_update_metadata.assert_not_called()
-
-
-@pytest.mark.asyncio
 async def test_v2_handler_stops_when_queue_item_cancelled():
     """Cloud Function runs should stop at the next step boundary after cancellation."""
     from pipeline_client.backend.handlers.agent import AgentCancelled
@@ -359,7 +346,6 @@ async def test_v2_handler_stops_when_queue_item_cancelled():
         patch("pipeline_client.agent.agent.run_agent", new_callable=AsyncMock) as mock_agent,
         patch("pipeline_client.backend.firestore_logger.FirestoreLogger", MagicMock()),
         patch("pipeline_client.backend.firestore_logger._get_db", return_value=mock_db),
-        patch.dict(sys.modules, {"pipeline_client.backend.pipeline_runner": None}),
     ):
         mock_agent.side_effect = _fake_run_agent
         with pytest.raises(AgentCancelled):
@@ -395,7 +381,6 @@ async def test_v2_handler_throttles_firestore_cancellation_reads():
         patch("pipeline_client.agent.agent.run_agent", new_callable=AsyncMock, side_effect=_fake_run_agent),
         patch("pipeline_client.backend.firestore_logger.FirestoreLogger", MagicMock()),
         patch("pipeline_client.backend.firestore_logger._get_db", return_value=mock_db),
-        patch.dict(sys.modules, {"pipeline_client.backend.pipeline_runner": None}),
         patch.object(handler, "_load_existing_from_gcs", new_callable=AsyncMock, return_value=None),
         patch.object(handler, "_save_draft", new_callable=AsyncMock, return_value=Path("/tmp/test-race.json")),
         patch("pipeline_client.backend.pipeline_metrics.get_pipeline_metrics_store") as metrics_store,

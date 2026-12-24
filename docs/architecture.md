@@ -1,6 +1,6 @@
 # SmarterVote Architecture
 
-SmarterVote has one production API surface: `services/races-api`. The older `pipeline_client` FastAPI app is retained for local development only. Production race research runs on the continuous local Docker worker by default (`PIPELINE_DEFAULT_RUNNER=local` in `infra/races-api.tf`); the same worker is also deployed as an optional one-shot Cloud Run Job, selected per request with `runner=cloud_run`.
+SmarterVote has one production API surface: `services/races-api`. `pipeline_client` has no API of its own. Production race research runs on the continuous local Docker worker by default (`PIPELINE_DEFAULT_RUNNER=local` in `infra/races-api.tf`); the same worker is also deployed as an optional one-shot Cloud Run Job, selected per request with `runner=cloud_run`.
 
 ## Ownership
 
@@ -11,10 +11,9 @@ SmarterVote has one production API surface: `services/races-api`. The older `pip
 | Production API      | `services/races-api/`                        | Public race reads, admin queue/run/draft/publish APIs, analytics |
 | Pipeline worker     | `pipeline_client/worker.py`                  | Cloud Run Job and local Docker entry point                       |
 | Queue execution     | `pipeline_client/backend/queue_processor.py` | Shared leases, execution, and terminal state for both runners    |
-| Agent orchestration | `pipeline_client/backend/handlers/agent.py`  | Shared `AgentHandler` wrapper                                    |
+| Agent orchestration | `pipeline_client/backend/handlers/agent.py`  | `AgentHandler`: baseline, research, draft                        |
 | Agent research      | `pipeline_client/agent/`                     | Multi-phase AI research implementation                           |
 | Shared schema       | `shared/models.py`                           | RaceJSON/Pydantic models shared by agent and APIs                |
-| Local dev API       | `pipeline_client/backend/main.py`            | Local-only FastAPI app for in-process agent debugging            |
 | Infrastructure      | `infra/`                                     | Terraform for GCP services                                       |
 
 ## Production Flow
@@ -162,6 +161,12 @@ an official source, reason, and approver. Known exclusions always return the
 specific audited reason. Read, delete, cancel, and reconciliation routes are not
 subject to admission, so the guard cannot strand an existing record.
 
+Research on sitting officials has its own admin routes, described in
+[pipeline-operations.md](pipeline-operations.md#research-on-sitting-officials):
+`GET /api/officials/budget`, `POST /api/officials/queue`,
+`GET /api/officials/drafts[/{slug}]` and
+`POST /api/officials/{slug}/publish|unpublish`.
+
 ## Published-data API Surface
 
 | Method | Path                       | Purpose                                                   |
@@ -175,7 +180,7 @@ subject to admission, so the guard cannot strand an existing record.
 | POST   | `/payments/webhook`        | Receive signature-verified Stripe lifecycle events        |
 | GET    | `/health`                  | Liveness                                                  |
 | GET    | `/health/ready`            | Readiness                                                 |
-| POST   | `/geocode/census`          | Census geocoder proxy: address -> state and congressional district (rate limited, address not logged) |
+| POST   | `/geocode/census`          | Census geocoder proxy: address -> state, congressional and state legislative districts, county, city and school districts (rate limited, address not logged) |
 
 The production Cloudflare workflow copies the current published files from GCS into `web/static/` before building.
 Public SvelteKit pages therefore load the bundled `/{race_id}.json`, `/summaries.json`, and
@@ -197,6 +202,7 @@ The public SvelteKit site separates product introduction from race discovery:
 - `/my-ballot/` is the focused address lookup and in-page national-election result flow. It is prerendered, indexable, and included in the sitemap as a useful public election-discovery page.
 - `/elections/` is the browse and filtering surface for published election research. Search and office filters precede the state map; on small screens the map is optional and initially collapsed. Results are ordered by canonical state and title. Current launch coverage includes supported U.S. House, U.S. Senate, presidential, and gubernatorial races.
 - `/races/{slug}/` and its candidate and comparison subroutes remain the detailed research surfaces. Race overviews surface the complete comparison near the race title and collapse long introductory copy on small screens. Candidate profiles use section and issue selectors on small screens, while desktop comparisons expose table relationships to assistive technology.
+- `/officials/` lists sitting federal elected officials and governors, and `/officials/{slug}/` is one prerendered page per official. Both are built from the committed `web/src/lib/officials/officials.json`, not from GCS; header search, the sitemap, and the "Current office" link on candidate pages read the same file at build time.
 - `/about/` publishes the project's identity and research methodology; `/methodology/` redirects to that section. `/corrections/`, `/privacy/`, `/terms/`, and `/funding-and-editorial-independence/` publish the correction, privacy, legal, and editorial-independence statements.
 
 Public race names are deterministic for the supported U.S. Senate, U.S. House, and governor families. Pipeline outputs
@@ -206,7 +212,7 @@ and browser titles must use that formatter instead of displaying the model-suppl
 canonical links continue to use the stable race ID and do not change when title copy changes.
 - `/support/` offers one-time and monthly support through Stripe-hosted Checkout when the server-side Stripe secrets are configured. `/partners/` remains an informational contact page and does not create financial commitments.
 
-The `/my-ballot/` route provides a no-server-storage election lookup. When `VITE_GOOGLE_MAPS_API_KEY` is configured, a visitor can select a U.S. address suggestion supplied directly by Google Places; the optional integration uses debounced requests and one autocomplete session token per search. The completed address is sent from the browser in a JSON POST body to the races-api `POST /geocode/census` proxy, which forwards it to the U.S. Census Geocoder and returns only the state and congressional-district fields; the address is not logged or stored, and never appears in a URL. Without Google configuration or if suggestions fail, visitors can enter the full address normally. The returned state and congressional district plus matched race IDs are retained in tab-scoped `sessionStorage` so results survive a refresh. The non-sensitive state and congressional district are also written as `state` and `district` URL parameters so a result can be bookmarked or shared without exposing the address; the current published catalog is matched again when that URL opens. Both the saved result and URL parameters are cleared when the visitor searches another address. Results transition in place on the focused route rather than returning to the homepage. The lookup is not a complete ballot and does not identify other state, local, judicial, or ballot-measure contests, so results link to VOTE411's personalized ballot guide for broader ballot information. There is no durable address persistence. Correction reports use public GitHub issues; other public inquiries currently use mail links rather than a server-side CRM or form-processing service.
+The `/my-ballot/` route provides a no-server-storage election lookup. When `VITE_GOOGLE_MAPS_API_KEY` is configured, a visitor can select a U.S. address suggestion supplied directly by Google Places; the optional integration uses debounced requests and one autocomplete session token per search. The completed address is sent from the browser in a JSON POST body to the races-api `POST /geocode/census` proxy, which forwards it to the U.S. Census Geocoder and returns only the names and codes of the state, congressional and state legislative districts, county, city and school districts (never coordinates or census blocks); the address is not logged or stored, and never appears in a URL. Without Google configuration or if suggestions fail, visitors can enter the full address normally. The returned state and congressional district plus matched race IDs are retained in tab-scoped `sessionStorage` so results survive a refresh. The non-sensitive state and congressional district are also written as `state` and `district` URL parameters so a result can be bookmarked or shared without exposing the address; the current published catalog is matched again when that URL opens. Both the saved result and URL parameters are cleared when the visitor searches another address. Results transition in place on the focused route rather than returning to the homepage. The lookup is not a complete ballot and does not identify other state, local, judicial, or ballot-measure contests, so results link to VOTE411's personalized ballot guide for broader ballot information. The officials finder (`/officials/`) uses the same lookup; for a state with local data its result link also carries the county, city, school district and legislative districts (`county`, `city`, `school`, `senate`, `house`), and My Ballot ignores those fields. There is no durable address persistence. Correction reports use public GitHub issues; other public inquiries currently use mail links rather than a server-side CRM or form-processing service.
 
 Support checkout sends only an amount and one-time/monthly mode to `races-api`; card and billing details go directly to Stripe Checkout and never enter Smarter.Vote's frontend or API. The API derives success and cancellation routes from an exact allowlist of public/local origins, applies checkout rate limits, and keeps Stripe credentials server-side in Secret Manager. The return page verifies the opaque Checkout session ID with Stripe before displaying a confirmed state; the signed webhook endpoint handles lifecycle notifications separately. If Stripe secrets are absent, checkout fails closed with a service-unavailable response.
 
@@ -230,16 +236,18 @@ Update/rerun mode adds roster and metadata synchronization before re-researching
 | GCS `drafts/`                         | Agent output awaiting admin review                                           |
 | GCS `races/`                          | Authoritative published race JSON and central `summaries.json` build input  |
 | GCS `retired/`                        | Archived previous versions                                                   |
+| GCS `official_drafts/`, `officials/`  | Drafts and published research on sitting officials                           |
+| Firestore `official_spend`            | Spend ledger and total cap for officials research                            |
 | Firestore `pipeline_queue`            | Durable work routing, leases, dispatch state, and terminal status            |
 | Firestore `pipeline_runs`             | Run status, progress, and logs                                               |
 | Firestore `rate_limits`               | Shared transactional API throttling counters with TTL cleanup                |
 | Firestore `races`                     | Race catalog metadata for admin listing/filtering, plus status and history   |
 | Secret Manager                        | API keys and admin secrets                                                   |
 
-GCS `checkpoints/` (continuation handoff) and `artifacts/` (run artifacts) are
+GCS `checkpoints/` (where a run resumes if its worker dies after a hand-off) and `artifacts/` (run artifacts) are
 also worker-written. The `pipeline-job-<env>` service account can read the whole
-data bucket but can write only `drafts/`, `retired/`, `checkpoints/`, and
-`artifacts/` (an IAM-conditioned `roles/storage.objectAdmin`,
+data bucket but can write only `drafts/`, `official_drafts/`, `retired/`,
+`checkpoints/`, and `artifacts/` (an IAM-conditioned `roles/storage.objectAdmin`,
 `infra/pipeline-job.tf`). Publishing to `races/` and maintaining
 `races/summaries.json` is done only by races-api. The local Docker worker uses
 the workstation's ADC and is not bound by this.
@@ -256,16 +264,15 @@ env vars are set by Terraform; when either is empty the OIDC path is off.
 
 ## Local Development
 
-`pipeline_client/backend/main.py` is local-only and exposes runner/debug routes. The permanent Docker worker is started with `WORKER_GIT_COMMIT=$(git rev-parse HEAD) docker compose -f docker-compose.worker.yml up -d --build` and claims only `runner=local` items, which is the production default; it is not deployed by Terraform and must be rebuilt by hand after pipeline fixes merge (see `CLAUDE.md`). Production correctness should be tested against `services/races-api` plus the shared queue processor.
+`python -m pipeline_client.agent <race_id>` runs the agent directly, without the queue. The permanent Docker worker is started with `WORKER_GIT_COMMIT=$(git rev-parse HEAD) docker compose -f docker-compose.worker.yml up -d --build` and claims only `runner=local` items, which is the production default; it is not deployed by Terraform and must be rebuilt by hand after pipeline fixes merge (see `CLAUDE.md`). Production correctness should be tested against `services/races-api` plus the shared queue processor.
 
 ## Migration Guardrails
 
 - Treat `services/races-api` as the canonical API contract.
 - Treat `pipeline_runs` as the only run-history store. Do not recreate
   `races/{race_id}/runs` subcollections.
-- Do not add new production-only behavior to `pipeline_client/backend/main.py`.
 - Keep `web/src/lib/services/pipelineApiService.ts` aligned with `services/races-api` responses.
-- Keep queue option models in sync with `pipeline_client.backend.models.RunOptions`.
+- Queue options are defined once, in `shared/pipeline_options.py`.
 - Targeted update runs default to `baseline_source="latest"`, loading a draft before falling back to published data. Use
   `baseline_source="published"` when repairing the public version and an existing draft must be ignored. Continuation
   checkpoint payloads still take precedence, and `force_fresh=true` still disables all baseline loading.

@@ -11,12 +11,12 @@ Best for development and small-scale use.
 
 **How it works**:
 
-- Agent runs via `pipeline_client/backend/main.py` (FastAPI, port 8001)
+- `python -m pipeline_client.agent <race_id>` runs the agent directly
 - Web search results cached in SQLite (`data/cache/`)
 - Published profiles written to `data/published/` as JSON files
 - Drafts written to `data/drafts/` before publish
 - Races API reads directly from local files
-- Frontend targets `services/races-api` for admin/public behavior; direct runner debugging can use the local pipeline API.
+- Frontend targets `services/races-api` for admin/public behavior
 
 **Setup**:
 
@@ -33,8 +33,6 @@ py -3.11 -m venv .venv
 .\dev-start.ps1
 
 # Or start individually:
-# Pipeline backend
-python -m uvicorn pipeline_client.backend.main:app --port 8001 --reload
 # Races API
 python -m uvicorn main:app --app-dir services/races-api --host 0.0.0.0 --port 8080 --reload
 ```
@@ -68,29 +66,11 @@ Environment variables set automatically by Terraform:
 - `FIRESTORE_PROJECT=smartervote`
 - API keys via Secret Manager
 
-## Mode Detection
+## Storage
 
-The pipeline auto-detects storage mode based on environment:
-
-| Variable               | Indicates  |
-| ---------------------- | ---------- |
-| `GOOGLE_CLOUD_PROJECT` | Cloud mode |
-| `K_SERVICE`            | Cloud Run  |
-| None of above          | Local mode |
-
-## Storage Abstraction
-
-Both modes use the same code via storage backends:
-
-```python
-# Local mode
-storage = LocalStorageBackend(base_path="data/published")
-
-# Cloud mode
-storage = GCPStorageBackend(bucket_name="sv-data")
-```
-
-Switch by setting `STORAGE_MODE=gcp` and configuring `GCS_BUCKET_NAME`/`FIRESTORE_PROJECT`.
+With a bucket configured (`GCS_BUCKET`, `GCS_BUCKET_NAME` or `BUCKET_NAME`), baselines are read from GCS and drafts
+are uploaded there. `STORAGE_MODE=gcp` additionally sends run artifacts to GCS instead of `pipeline_client/artifacts/`
+or the configured local folder. Neither is detected from the platform.
 
 ## Search Caching
 
@@ -99,6 +79,7 @@ To avoid redundant Serper API calls and reduce costs, web search results and fet
 - **TTL**: 7 days for search queries, 24 hours for fetched page text content.
 - **Local Mode**: Cached in a local SQLite database (`data/cache/search_cache.db`).
 - **Cloud Mode**: Cached in Firestore collections (`search_cache` and `page_cache`) so independent job executions and recovered leases do not repeat expensive searches.
+- **Activation**: Automatically chooses Firestore if `STORAGE_MODE=gcp`, `FIRESTORE_PROJECT` is set, or running in Cloud Run/Functions. Otherwise falls back to SQLite. You can force-enable the Firestore backend in any environment by setting `SEARCH_CACHE_BACKEND=firestore` (requires `google-cloud-firestore` installed).
 
 ## Local Docker Worker (Permanent)
 
@@ -109,15 +90,16 @@ docker compose -f docker-compose.worker.yml up -d --build
 ```
 
 It uses the same queue processor and `AgentHandler` as Cloud Run, but polls continuously and supports configurable local concurrency.
-- **Activation**: Automatically chooses Firestore if `STORAGE_MODE=gcp`, `FIRESTORE_PROJECT` is set, or running in Cloud Run/Functions. Otherwise falls back to SQLite. You can force-enable the Firestore backend in any environment by setting `SEARCH_CACHE_BACKEND=firestore` (requires `google-cloud-firestore` installed).
 
 ## Pipeline Steps
 
 The current ordered step set is:
 
 ```text
-discovery -> images -> issues -> finance -> refinement -> polling -> forecast -> voter_resources -> review -> iteration
+discovery -> images -> issues -> finance -> refinement -> polling -> forecast -> voter_resources -> review -> iteration -> results
 ```
+
+`results` records election outcomes and runs only when `enabled_steps` names it.
 
 The `/steps` endpoint returns the same order with labels and progress weights from `shared/pipeline_config.py`.
 
@@ -129,7 +111,7 @@ existing profile receives a bounded maintenance pass.
 
 | Run shape | Default steps | Use when |
 | --- | --- | --- |
-| Fresh | All steps | The existing profile is unusable, the roster belongs to the wrong contest, or no profile exists |
+| Fresh | All steps except `results` | The existing profile is unusable, the roster belongs to the wrong contest, or no profile exists |
 | Update | `discovery`, `images`, `finance`, `refinement`, `polling`, `forecast`, `voter_resources` | The baseline roster and issue record are usable and only current facts need refreshing |
 | Explicit | Exactly `enabled_steps` | A human or automation has a narrower repair goal |
 
@@ -181,12 +163,13 @@ voter links is an update-run problem.
 
 ### Run lifecycle, recovery, and health
 
-Queue items are leased atomically. Workers renew leases, checkpoint durable
-state, and create continuation items when work cannot finish in the current
-execution window. Continuations keep the logical `run_id`, completed-step set,
-prior cost metrics, and only the remaining enabled steps. Do not restart a
-continuation with `force_fresh`; the checkpoint must win over the original
-fresh-run option.
+Queue items are leased atomically and renewed while the work runs. When work
+cannot finish in one pass, the same worker continues in place with only the
+remaining steps, keeping the `run_id`, completed steps and prior cost metrics.
+Each such hand-off is saved to `checkpoints/{run_id}.json` and on the queue item,
+so an item leased again after a crash resumes there. An item whose run already
+ended is closed without running it again. Do not restart a continuation with
+`force_fresh`; the checkpoint must win over the original fresh-run option.
 
 Completion and quality are separate signals. `status=completed` means the
 worker returned without an unhandled error; `run_health` classifies whether

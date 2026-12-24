@@ -9,7 +9,8 @@ import {
   neutralCandidateOrder,
 } from "$lib/utils/candidates";
 import { formatElectionDate } from "$lib/utils/electionDate";
-import { partyAbbr, partyKey } from "$lib/utils/party";
+import { classifyOffice } from "$lib/utils/office";
+import { nameWithParty, partyKey } from "$lib/utils/party";
 import { canonicalRaceState, STATE_NAMES_BY_CODE } from "$lib/utils/states";
 
 type TitleRace = Pick<Race | RaceSummary, "id"> &
@@ -106,38 +107,30 @@ export function raceDisplayTitle(race: TitleRace): string {
   const parts = race.id.toLowerCase().split("-");
   const year = cycleYear(race, parts);
   const state = stateName(race);
-  const office = race.office?.toLowerCase() ?? "";
+  const kind = classifyOffice(race.office);
   const special = parts.includes("special") ? " Special" : "";
 
-  if (year && state && office.includes("senate")) {
-    return `${year} ${state} U.S. Senate${special} Election`;
-  }
-  if (
-    year &&
-    state &&
-    (office.includes("house") || office.includes("representative"))
-  ) {
-    const district = houseDistrict(race, parts, year);
-    if (district)
-      return `${year} ${state}'s ${district} Congressional District${special} Election`;
-  }
-  if (
-    year &&
-    state &&
-    (office.includes("governor") || office.includes("gubernatorial"))
-  ) {
-    if (office.includes("lieutenant governor")) {
-      return `${year} ${state} Governor and Lieutenant Governor${special} Election`;
+  if (year && state) {
+    if (kind === "senate") {
+      return `${year} ${state} U.S. Senate${special} Election`;
     }
-    return `${year} ${state} Governor${special} Election`;
+    const district = kind === "house" && houseDistrict(race, parts, year);
+    if (district) {
+      return `${year} ${state}'s ${district} Congressional District${special} Election`;
+    }
+    if (kind === "lieutenant_governor") {
+      return `${year} ${state} Lieutenant Governor${special} Election`;
+    }
+    if (kind === "governor") {
+      const ticket = /lieutenant governor/i.test(race.office ?? "")
+        ? " and Lieutenant Governor"
+        : "";
+      return `${year} ${state} Governor${ticket}${special} Election`;
+    }
   }
 
   return race.title ?? race.office ?? "Election";
 }
-
-// ---------------------------------------------------------------------------
-// Search titles and descriptions
-// ---------------------------------------------------------------------------
 
 /** Search results truncate titles past ~60 characters and snippets past ~155. */
 export const TITLE_LIMIT = 60;
@@ -168,16 +161,12 @@ function raceLabels(race: TitleRace): RaceLabels {
   const parts = race.id.toLowerCase().split("-");
   const year = cycleYear(race, parts);
   const state = stateName(race);
-  const office = race.office?.toLowerCase() ?? "";
+  const office = classifyOffice(race.office);
   const special = parts.includes("special");
   const base = { year, state, special, place: null };
-  if (state && office.includes("senate"))
+  if (state && office === "senate")
     return { ...base, kind: "senate", short: `${state} Senate` };
-  if (
-    state &&
-    year &&
-    (office.includes("house") || office.includes("representative"))
-  ) {
+  if (state && year && office === "house") {
     const number = houseDistrictNumber(race, parts, year);
     const code = STATE_CODES_BY_NAME.get(state);
     if (number && code) {
@@ -192,10 +181,7 @@ function raceLabels(race: TitleRace): RaceLabels {
       };
     }
   }
-  if (
-    state &&
-    (office.includes("governor") || office.includes("gubernatorial"))
-  )
+  if (state && office === "governor")
     return { ...base, kind: "governor", short: `${state} Governor` };
   return { ...base, kind: "other", short: raceDisplayTitle(race) };
 }
@@ -263,15 +249,6 @@ function partyPhrase(party: string | null | undefined): string {
   return (party ?? "").trim().replace(/\s+party$/i, "");
 }
 
-function nameWithParty(candidate: {
-  name: string;
-  party?: string | null;
-}): string {
-  return candidate.party
-    ? `${candidate.name} (${partyAbbr(candidate.party)})`
-    : candidate.name;
-}
-
 /** "the 2026 Texas Senate race", "the 2026 House race in TX-12 (Texas 12th District)". */
 function raceInSentence(labels: RaceLabels, withPlace = true): string {
   const year = labels.year ? `${labels.year} ` : "";
@@ -307,7 +284,7 @@ export function raceMetaDescription(
   const whereShort = raceInSentence(labels, false);
 
   if (active.length === 1) {
-    const only = nameWithParty(active[0]);
+    const only = nameWithParty(active[0].name, active[0].party);
     return firstThatFits(
       [
         `${only} is the only candidate in ${where}. Sourced profile, positions and voter resources.${date}`,
@@ -328,7 +305,9 @@ export function raceMetaDescription(
   }
 
   const named = (count: number) => {
-    const names = active.slice(0, count).map(nameWithParty);
+    const names = active
+      .slice(0, count)
+      .map((c) => nameWithParty(c.name, c.party));
     const rest = active.length - count;
     if (rest <= 0) return naturalList(names);
     return `${names.join(", ")} and ${rest} other${rest === 1 ? "" : "s"}`;
@@ -380,7 +359,7 @@ export function candidatePageTitle(
   candidate: Pick<Candidate, "name"> & Partial<Pick<Candidate, "party">>,
   race: TitleRace | null | undefined,
 ): string {
-  const name = nameWithParty(candidate);
+  const name = nameWithParty(candidate.name, candidate.party);
   if (!race) return withSiteSuffix(name);
   const labels = raceLabels(race);
   const office = [labels.short, labels.special ? "special" : "", labels.year]
@@ -393,11 +372,7 @@ export function candidatePageTitle(
   );
 }
 
-/**
- * Search description for a candidate page (≤ 155 characters). Researched
- * candidates list the issues covered; discovery-only ones say who they are
- * (party, incumbency, office) instead of promising a biography.
- */
+/** Search description (≤ 155 characters): issues covered, or who they are when not yet researched. */
 export function candidateMetaDescription(
   candidate: MetadataCandidate | null | undefined,
   race: TitleRace | null | undefined,
@@ -448,9 +423,7 @@ export function candidateMetaDescription(
     );
   }
 
-  const subject = candidate.party
-    ? `${name} (${partyAbbr(candidate.party)})`
-    : name;
+  const subject = nameWithParty(name, candidate.party);
   const topics = (count: number) => {
     const shown = issueNames.slice(0, count);
     const rest = issueNames.length - shown.length;

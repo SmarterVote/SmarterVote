@@ -1,10 +1,4 @@
-"""Per-candidate, per-issue research (canonical issue stances).
-
-Contains the sequential per-candidate issue runner (``_run_issue_research_for_candidate``,
-currently unused by any caller but preserved verbatim), the isolated per-unit
-researcher used by the concurrent issues phase (``_research_issue_unit``), and
-the issues-phase runner (``run_issues_phase``) invoked from ``shared_runner.py``.
-"""
+"""Per-candidate, per-issue research of canonical issue stances."""
 
 import asyncio
 import copy
@@ -14,7 +8,7 @@ from typing import Any, Dict, List
 
 from shared.pipeline_config import PipelineRuntimeConfig
 
-from ..errors import PermanentProviderError, RetryableProviderError
+from ..errors import PermanentProviderError, RetryableProviderError, is_control_flow_exception
 from ..handlers import _make_editing_handlers
 from ..prompts import (
     CANONICAL_ISSUES,
@@ -25,217 +19,22 @@ from ..prompts import (
 )
 from ..run_budget import RunBudget, RunBudgetExceeded
 from ..selection import plan_candidate_work
+from ..stance import is_no_position_stance
 from ..tools import ISSUE_TOOLS, READ_PROFILE_TOOL
 from ..utils import make_logger
-from ..web_tools import _get_search_cache
 from ._common import (
     PipelineWorkRemaining,
     RunFailureReason,
     _await_advisory_with_run_budget,
     _build_handoff_context,
-    _is_control_flow_exception,
     _issue_stance_is_complete,
     _mark_pipeline_unit_complete,
     _pipeline_completed_units,
     _pipeline_issue_attempts,
     _race_identity_context,
     _record_step_failure,
-    logger,
 )
 from .context import PhaseContext
-
-
-async def _run_issue_research_for_candidate(
-    candidate_name: str,
-    race_json: Dict[str, Any],
-    *,
-    race_id: str,
-    model: str,
-    on_log: Any | None = None,
-    max_iterations: int = 12,
-    is_update: bool = False,
-    last_updated: str = "",
-    on_issue_progress: Any | None = None,
-    on_issue_checkpoint: Any | None = None,
-    resume_partial: bool = False,
-    run_budget: RunBudget | None = None,
-) -> None:
-    """Run per-issue research for one candidate, mutating race_json in place."""
-    from . import _agent_loop, _candidate_source_hints
-
-    log = make_logger(on_log)
-    handlers = _make_editing_handlers(race_json, log)
-    cache = _get_search_cache()
-    cached_info = cache.list_cached_for_race(race_id) if cache else None
-    source_hints = await _await_advisory_with_run_budget(
-        _candidate_source_hints(race_json, candidate_name),
-        run_budget=run_budget,
-        requested_timeout=20.0,
-        operation="candidate source hint crawl",
-        log=log,
-        continuation="continuing issue research with the candidate website only",
-    )
-    if source_hints is None:
-        candidate = next(
-            (c for c in race_json.get("candidates", []) if isinstance(c, dict) and c.get("name") == candidate_name),
-            {},
-        )
-        candidate_website, candidate_issue_urls = candidate.get("website") or "(unknown)", []
-    else:
-        candidate_website, candidate_issue_urls = source_hints
-    issue_hint_text = ", ".join(candidate_issue_urls) if candidate_issue_urls else "(none found)"
-    identity_context = _race_identity_context(race_json)
-
-    handoffs: List[Dict[str, Any]] = []
-    total_issues = len(CANONICAL_ISSUES)
-
-    for issue_idx, issue in enumerate(CANONICAL_ISSUES):
-        existing_issue_data: Dict[str, Any] | None = None
-        for c in race_json.get("candidates", []):
-            if isinstance(c, dict) and c.get("name") == candidate_name:
-                sd = c.get("issues", {}).get(issue)
-                if isinstance(sd, dict) and sd.get("stance"):
-                    existing_issue_data = sd
-                break
-
-        if resume_partial and existing_issue_data is not None:
-            log("info", f"    Issue {issue_idx + 1}/{total_issues}: {issue} already present; skipping")
-            handoffs.append(
-                {
-                    "issue": issue,
-                    "stance": existing_issue_data.get("stance", "(not set)"),
-                    "confidence": existing_issue_data.get("confidence", "?"),
-                }
-            )
-            if on_issue_checkpoint:
-                try:
-                    on_issue_checkpoint(issue_idx, issue)
-                except Exception as _e:
-                    if _is_control_flow_exception(_e):
-                        raise
-                    logger.debug("Issue checkpoint callback failed: %s", _e)
-            continue
-
-        if on_issue_progress:
-            try:
-                on_issue_progress(issue_idx, issue)
-            except Exception as _e:
-                if _is_control_flow_exception(_e):
-                    raise
-                logger.debug("Issue progress callback failed: %s", _e)
-
-        handoff_ctx = _build_handoff_context(handoffs, cached_info)
-
-        existing_stance = ""
-        if is_update:
-            for c in race_json.get("candidates", []):
-                if isinstance(c, dict) and c.get("name") == candidate_name:
-                    sd = c.get("issues", {}).get(issue)
-                    if isinstance(sd, dict):
-                        existing_stance = (
-                            f"  Stance: {sd.get('stance', '?')}\n"
-                            f"  Confidence: {sd.get('confidence', '?')}\n"
-                            f"  Sources: {json.dumps(sd.get('sources', []))}"
-                        )
-                    else:
-                        existing_stance = "  MISSING — no existing stance"
-                    break
-
-        if is_update:
-            sys_prompt = UPDATE_ISSUE_SUBAGENT_SYSTEM
-            usr_prompt = UPDATE_ISSUE_SUBAGENT_USER.format(
-                candidate_name=candidate_name,
-                race_id=race_id,
-                issue=issue,
-                last_updated=last_updated,
-                existing_stance=existing_stance or "  MISSING",
-                handoff_context=handoff_ctx,
-                candidate_website=candidate_website,
-                candidate_issue_urls=issue_hint_text,
-                race_identity_context=identity_context,
-            )
-        else:
-            sys_prompt = ISSUE_SUBAGENT_SYSTEM
-            usr_prompt = ISSUE_SUBAGENT_USER.format(
-                candidate_name=candidate_name,
-                race_id=race_id,
-                issue=issue,
-                handoff_context=handoff_ctx,
-                candidate_website=candidate_website,
-                candidate_issue_urls=issue_hint_text,
-                race_identity_context=identity_context,
-            )
-
-        log("info", f"    Issue {issue_idx + 1}/{total_issues}: {issue}")
-
-        try:
-            await _agent_loop(
-                sys_prompt,
-                usr_prompt,
-                model=model,
-                on_log=on_log,
-                race_id=race_id,
-                max_iterations=min(max_iterations, 10),
-                phase_name=f"issue-{candidate_name[:15]}-{issue[:15]}",
-                max_tokens=4096,
-                extra_tools=ISSUE_TOOLS + [READ_PROFILE_TOOL],
-                extra_tool_handlers=handlers,
-                tools_mode=True,
-                run_budget=run_budget,
-            )
-        except RetryableProviderError:
-            # Do not convert a transient provider outage into twelve missing
-            # stances. Let the durable runner checkpoint and retry later.
-            raise
-        except PermanentProviderError as exc:
-            if _is_control_flow_exception(exc):
-                raise
-            if exc.code == "policy_violation":
-                log(
-                    "error",
-                    f"    Issue sub-agent skipped for {candidate_name}/{issue} "
-                    f"due to OpenRouter policy violation — setting low-confidence placeholder",
-                )
-                # Set a low-confidence placeholder so the gap is visible and
-                # fixable in later phases (refinement / iteration).
-                handlers["set_issue_stance"](
-                    {
-                        "candidate_name": candidate_name,
-                        "issue": issue,
-                        "stance": "No public position found (research blocked by content policy)",
-                        "confidence": "low",
-                        "sources": [],
-                    }
-                )
-            else:
-                log("warning", f"    Issue sub-agent failed for {candidate_name}/{issue}: {exc}")
-        except Exception as exc:
-            if _is_control_flow_exception(exc):
-                raise
-            log("warning", f"    Issue sub-agent failed for {candidate_name}/{issue}: {exc}")
-
-        for c in race_json.get("candidates", []):
-            if isinstance(c, dict) and c.get("name") == candidate_name:
-                sd = c.get("issues", {}).get(issue, {})
-                handoffs.append(
-                    {
-                        "issue": issue,
-                        "stance": sd.get("stance", "(not set)") if isinstance(sd, dict) else "(not set)",
-                        "confidence": sd.get("confidence", "?") if isinstance(sd, dict) else "?",
-                    }
-                )
-                break
-
-        if cache:
-            cached_info = cache.list_cached_for_race(race_id)
-
-        if on_issue_checkpoint:
-            try:
-                on_issue_checkpoint(issue_idx, issue)
-            except Exception as _e:
-                if _is_control_flow_exception(_e):
-                    raise
-                logger.debug("Issue checkpoint callback failed: %s", _e)
 
 
 async def _research_issue_unit(
@@ -277,7 +76,7 @@ async def _research_issue_unit(
         for prior_issue, data in candidate_snapshot.get("issues", {}).items()
         if prior_issue != issue and isinstance(data, dict)
     ]
-    handoff_context = _build_handoff_context(prior_stances, None)
+    handoff_context = _build_handoff_context(prior_stances)
     issue_hint_text = ", ".join(candidate_issue_urls) if candidate_issue_urls else "(none found)"
     identity_context = race_identity_context or _race_identity_context({})
 
@@ -335,13 +134,11 @@ async def _research_issue_unit(
     except RetryableProviderError:
         raise
     except PermanentProviderError as exc:
-        if _is_control_flow_exception(exc):
-            raise
         if exc.code == "policy_violation":
             return None, {"status": "blocked_policy", "search_calls": 0, "page_fetches": 0}
         log("warning", f"    Issue sub-agent failed for {candidate_name}/{issue}: {exc}")
     except Exception as exc:
-        if _is_control_flow_exception(exc):
+        if is_control_flow_exception(exc):
             raise
         log("warning", f"    Issue sub-agent failed for {candidate_name}/{issue}: {exc}")
 
@@ -351,10 +148,7 @@ async def _research_issue_unit(
     if not isinstance(result, dict):
         return None, trace
     if result == existing_issue_data:
-        # set_issue_stance was never called this attempt (crash, timeout, ran out
-        # of iterations) — this is a genuine failure, not a conclusion, so signal
-        # "nothing happened" rather than echoing back stale pre-existing data
-        # (which could otherwise be mistaken for a fresh verdict by the caller).
+        # Unchanged data is a verdict only when this attempt did research; otherwise nothing happened.
         research_actions = int(trace.get("search_calls", 0) or 0) + int(trace.get("page_fetches", 0) or 0)
         if is_update and research_actions > 0 and str(result.get("stance") or "").strip():
             trace["confirmed_existing"] = True
@@ -398,11 +192,8 @@ async def run_issues_phase(ctx: PhaseContext) -> None:
         issue_research = {}
         race_json["pipeline_state"]["issue_research"] = issue_research
     if not resume_partial:
-        # Reset only the candidates this run will actually research. Clearing
-        # race-wide destroyed the research audit for everyone else, and review
-        # flags a "No public position found" stance whose audit is missing — so a
-        # targeted candidate_names repair re-broke every candidate it skipped and
-        # no sequence of targeted runs could ever converge.
+        # Reset only the candidates in scope: review rejects a "No public position found" stance whose audit
+        # is missing, so clearing race-wide would break everyone a targeted run skips.
         scoped_names = {str(name) for name in candidate_names}
 
         def _belongs_to_scope(unit: str) -> bool:
@@ -499,12 +290,7 @@ async def run_issues_phase(ctx: PhaseContext) -> None:
                     "status": "retry_limit",
                     "attempts": issue_attempts.get(unit_id, 0),
                 }
-                # A unit that actually researched and simply never committed a
-                # verdict has still documented the absence, and leaving the slot
-                # empty made the whole race unpublishable over one issue that no
-                # amount of rerunning would fill. Record the absence with the
-                # research that genuinely happened. Below the evidence bar we
-                # still leave it open rather than assert an unearned finding.
+                # Enough research without a verdict documents an absence; below that bar the unit stays open.
                 if searched >= 2:
                     candidate = candidates_by_name[cand_name]
                     candidate.setdefault("issues", {})[issue] = {
@@ -590,7 +376,7 @@ async def run_issues_phase(ctx: PhaseContext) -> None:
                     search_calls = int(prior_audit.get("search_calls", 0) or 0) + int(trace.get("search_calls", 0) or 0)
                     page_fetches = int(prior_audit.get("page_fetches", 0) or 0) + int(trace.get("page_fetches", 0) or 0)
                     research_actions = search_calls + page_fetches
-                    if "no public position found" in stance.lower() and research_actions < 2:
+                    if is_no_position_stance(stance) and research_actions < 2:
                         log(
                             "warning",
                             f"    Rejecting unsupported no-position result for {candidate_name}/{issue_name}: "
@@ -615,23 +401,10 @@ async def run_issues_phase(ctx: PhaseContext) -> None:
                         "token_budget_reached": bool(trace.get("token_budget_reached", False)),
                         "max_iterations_reached": bool(trace.get("max_iterations_reached", False)),
                     }
-                    # A non-None patch means the sub-agent successfully called
-                    # set_issue_stance — either with a real stance, or (the only
-                    # other way past that handler's validation) a deliberate
-                    # "no public position found" conclusion after investigating.
-                    # Either way the model reached a reasoned verdict, so accept
-                    # it as final for this run instead of burning another full
-                    # attempt re-researching something already concluded absent.
-                    # Only a truly empty patch (crash/timeout/no tool call at
-                    # all) is a genuine failure worth retrying.
+                    # Any stance, "no public position found" included, is a verdict; only an empty patch is retried.
                     if patch is not None and str(patch.get("stance") or "").strip():
                         candidate = candidates_by_name[candidate_name]
-                        # Attach the audit to the stance itself. pipeline_state is
-                        # rebuilt per logical run, so an audit that lives only there
-                        # disappears for every candidate a later targeted run does
-                        # not re-research — and review then rejects their documented
-                        # absences. Stored on the stance, the evidence travels with
-                        # the data across runs, handoffs, and checkpoint restores.
+                        # Stored on the stance because pipeline_state is rebuilt per run and review needs the audit.
                         patch["research_audit"] = dict(issue_research[unit_id])
                         candidate.setdefault("issues", {})[issue_name] = patch
                         _mark_pipeline_unit_complete(race_json, unit_id)
@@ -648,9 +421,6 @@ async def run_issues_phase(ctx: PhaseContext) -> None:
                             race_json=race_json,
                         )
                     elif patch is None:
-                        # A truly empty patch: the sub-agent crashed, timed out, or
-                        # made no tool call at all — a genuine failure, not a
-                        # deliberate "no position found" conclusion.
                         _record_step_failure(
                             race_json,
                             "issues",

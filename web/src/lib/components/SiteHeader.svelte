@@ -4,12 +4,21 @@
   import { page } from "$app/stores";
   import { onMount, tick } from "svelte";
   import type { RaceSummary } from "$lib/types";
-  import { getSearchIndex } from "$lib/api";
+  import { getLocalSearchIndex, getSearchIndex } from "$lib/api";
   import { candidateSlug } from "$lib/utils/format";
+  import {
+    mergePeople,
+    prepareLocalIndex,
+    searchLocal,
+    type LocalSearchIndex,
+  } from "$lib/officials/localSearch";
+  import { isElectionPath } from "$lib/electionPages";
+  import { OFFICIALS_PATH } from "$lib/officials/paths";
   import { debounce } from "$lib/utils/debounce";
   import {
     buildSearchIndex,
     prepareSearchIndex,
+    searchFederalOfficials,
     searchIndex as runSearch,
     type SearchIndex,
   } from "$lib/utils/searchIndex";
@@ -28,6 +37,8 @@
   // Supplied races (tests, pages that already hold the catalog) are indexed
   // locally; otherwise the compact build-time index is fetched on first use.
   let index: SearchIndex = buildSearchIndex(races);
+  /** State and local officials: a second file, fetched after the main one. */
+  let localIndex: LocalSearchIndex | null = null;
   let searchLoading = false;
   let searchLoaded = races.length > 0;
   $: if (races.length > 0) {
@@ -66,6 +77,15 @@
       .then((loadedIndex) => {
         index = loadedIndex;
         searchLoaded = true;
+        // Results so far stay on screen; these people are added on arrival.
+        if (loadedIndex.local)
+          getLocalSearchIndex()
+            .then((local) => {
+              localIndex = local;
+              // They go first, so a highlight below them would move.
+              activeIndex = -1;
+            })
+            .catch(() => undefined);
       })
       .catch(() => {
         searchLoadError = true;
@@ -78,6 +98,7 @@
   }
 
   const MAX_MATCHES = 5;
+  const MAX_PLACES = 3;
 
   // Normalize every searchable field once per index load; doing it per
   // keystroke across hundreds of races is what made typing stutter.
@@ -85,11 +106,30 @@
   $: results = runSearch(prepared, query, MAX_MATCHES);
   $: raceMatches = results.races;
   $: candidateMatches = results.candidates;
-  $: resultCount = raceMatches.length + candidateMatches.length;
-  // Options: races, candidates, then "See all N results" last.
+  $: preparedLocal = prepareLocalIndex(localIndex);
+  $: local = searchLocal(preparedLocal, query, MAX_MATCHES);
+  $: officialMatches = mergePeople(
+    searchFederalOfficials(prepared, query, MAX_MATCHES),
+    local.people,
+    MAX_MATCHES,
+  );
+  // States can be listed before anything has loaded; wait for the rest.
+  $: placeMatches = searchLoaded ? local.places.slice(0, MAX_PLACES) : [];
+  // Options: officials, places, races, candidates, then the "See all" link.
+  $: placesStart = officialMatches.length;
+  $: racesStart = placesStart + placeMatches.length;
+  $: candidatesStart = racesStart + raceMatches.length;
+  $: resultCount = candidatesStart + candidateMatches.length;
   $: totalMatches = resultCount > 0 ? resultCount + 1 : 0;
   $: seeAllIndex = resultCount;
-  $: electionsHref = `/elections/?q=${encodeURIComponent(query.trim())}`;
+  // The election directory has nothing to show for a query that only matches
+  // sitting officials, so those lead to the officials directory.
+  $: officialsOnly =
+    results.totalRaces === 0 &&
+    officialMatches.length + placeMatches.length > 0;
+  $: seeAllHref = officialsOnly
+    ? `${OFFICIALS_PATH}?q=${encodeURIComponent(query.trim())}`
+    : `/elections/?q=${encodeURIComponent(query.trim())}`;
 
   // Adopt the homepage `?q=` only on real navigations (load, back/forward,
   // links). Our own URL writes are shallow, so they never echo back into the
@@ -140,7 +180,7 @@
     open = false;
     activeIndex = -1;
     mobileSearchOpen = false;
-    goto(electionsHref);
+    goto(seeAllHref);
   }
 
   function selectCandidate(raceId: string, name: string) {
@@ -150,6 +190,13 @@
     goto(`/races/${raceId}/${candidateSlug(name)}/`);
   }
 
+  function selectOfficialPage(href: string) {
+    open = false;
+    mobileSearchOpen = false;
+    query = "";
+    goto(href);
+  }
+
   function clearSearch() {
     query = "";
     lastQuery = "";
@@ -157,13 +204,23 @@
     updateHomepageQuery("");
   }
 
+  /** Keep the highlighted option in view: three groups outgrow the panel. */
+  async function revealActiveOption() {
+    await tick();
+    document
+      .getElementById(`site-search-option-${activeIndex}`)
+      ?.scrollIntoView?.({ block: "nearest" });
+  }
+
   function handleKeydown(event: KeyboardEvent) {
     if (event.key === "ArrowDown" && totalMatches) {
       event.preventDefault();
       activeIndex = (activeIndex + 1) % totalMatches;
+      void revealActiveOption();
     } else if (event.key === "ArrowUp" && totalMatches) {
       event.preventDefault();
       activeIndex = (activeIndex - 1 + totalMatches) % totalMatches;
+      void revealActiveOption();
     } else if (event.key === "Escape") {
       if (open) {
         // First Escape only closes the results; keep the panel open.
@@ -173,15 +230,11 @@
       }
     } else if (event.key === "Enter") {
       event.preventDefault();
-      if (activeIndex >= 0 && activeIndex < raceMatches.length)
-        selectRace(raceMatches[activeIndex].i);
-      else if (activeIndex >= raceMatches.length && activeIndex < resultCount) {
-        const candidate = candidateMatches[activeIndex - raceMatches.length];
-        selectCandidate(candidate.raceId, candidate.name);
-      } else if (query.trim()) {
-        // The "See all" option, or Enter with nothing highlighted.
-        seeAllResults();
-      }
+      const option = document.getElementById(
+        `site-search-option-${activeIndex}`,
+      );
+      if (option) option.click();
+      else if (query.trim()) seeAllResults();
     }
   }
 
@@ -226,7 +279,9 @@
   }
 
   function isCurrent(pathname: string, href: string): boolean {
-    return pathname === href || pathname.startsWith(href);
+    return href === "/results/"
+      ? isElectionPath(pathname)
+      : pathname.startsWith(href);
   }
 
   // One persistent live region whose text changes, so status messages are
@@ -238,16 +293,14 @@
       : searchLoading
         ? "Loading search results…"
         : searchLoaded && query.trim()
-          ? "No matching elections or candidates."
+          ? "No matching elections, candidates or officials."
           : searchLoadError
             ? "Search is temporarily unavailable. Press Enter to browse elections."
             : "";
 
   const primaryLinks = [
-    { href: "/my-ballot/", label: "My Ballot" },
-    { href: "/elections/", label: "Elections" },
-    { href: "/forecast/", label: "Forecast" },
-    { href: "/results/", label: "Results" },
+    { href: OFFICIALS_PATH, label: "Officials" },
+    { href: "/results/", label: "2026 election" },
     { href: "/about/", label: "About" },
     { href: "/support/", label: "Support" },
   ];
@@ -360,8 +413,9 @@
               ? "page"
               : undefined}
             class="inline-flex min-h-11 items-center whitespace-nowrap px-2 py-3 text-base text-content-muted hover:text-content sh-nav-link"
-            >Admin</a
           >
+            Admin
+          </a>
         {/if}
       </nav>
 
@@ -371,9 +425,9 @@
           : 'hidden'} sh-search"
         bind:this={searchContainer}
       >
-        <label class="sr-only" for="site-search"
-          >Search elections and candidates</label
-        >
+        <label class="sr-only" for="site-search">
+          Search elections, candidates and officials
+        </label>
         <div
           class="sr-only"
           role="status"
@@ -393,7 +447,7 @@
           }}
           on:keydown={handleKeydown}
           class="min-h-11 w-full rounded-full border border-stroke bg-surface-alt py-2 pl-4 pr-12 text-sm text-content focus:border-primary focus:outline-hidden focus:ring-2 focus:ring-primary"
-          placeholder="Search elections or candidates"
+          placeholder="Search officials or elections"
           autocomplete="off"
           role="combobox"
           aria-autocomplete="list"
@@ -409,16 +463,19 @@
             on:click={clearSearch}
             class="absolute inset-y-0 right-0 inline-flex min-h-11 min-w-11 items-center justify-center text-content-subtle hover:text-content"
             aria-label="Clear search"
-            ><svg
+          >
+            <svg
               aria-hidden="true"
               viewBox="0 0 24 24"
               class="h-4 w-4"
               fill="none"
               stroke="currentColor"
               stroke-width="2"
-              stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg
-            ></button
-          >
+              stroke-linecap="round"
+            >
+              <path d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
         {/if}
 
         {#if open && totalMatches > 0}
@@ -426,31 +483,95 @@
             id={resultsId}
             class="absolute left-0 right-0 top-full z-50 mt-2 sh-panel max-h-96 overflow-y-auto rounded-xl border border-stroke bg-surface py-2 shadow-2xl"
             role="listbox"
+            aria-label="Search results"
           >
+            {#if officialMatches.length}
+              <div role="group" aria-labelledby="site-search-group-officials">
+                <div
+                  id="site-search-group-officials"
+                  role="presentation"
+                  class="sh-group px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wider text-content-subtle"
+                >
+                  Current officials
+                </div>
+                {#each officialMatches as official, index}
+                  {@const itemIndex = index}
+                  <button
+                    id={`site-search-option-${itemIndex}`}
+                    type="button"
+                    tabindex="-1"
+                    on:click={() => selectOfficialPage(official.href)}
+                    class:bg-surface-alt={itemIndex === activeIndex}
+                    class="block min-h-11 w-full px-3 py-2 text-left text-xs text-content hover:bg-surface-alt"
+                    role="option"
+                    aria-selected={itemIndex === activeIndex}
+                  >
+                    <span class="block truncate font-medium">
+                      {official.name}
+                    </span>
+                    <span class="block truncate text-content-subtle">
+                      {[official.label, official.party]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
+            {#if placeMatches.length}
+              <div role="group" aria-labelledby="site-search-group-places">
+                <div
+                  id="site-search-group-places"
+                  role="presentation"
+                  class="sh-group px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wider text-content-subtle"
+                >
+                  Officials by place
+                </div>
+                {#each placeMatches as place, index}
+                  {@const itemIndex = placesStart + index}
+                  <button
+                    id={`site-search-option-${itemIndex}`}
+                    type="button"
+                    tabindex="-1"
+                    on:click={() => selectOfficialPage(place.href)}
+                    class:bg-surface-alt={itemIndex === activeIndex}
+                    class="block min-h-11 w-full px-3 py-2 text-left text-xs text-content hover:bg-surface-alt"
+                    role="option"
+                    aria-selected={itemIndex === activeIndex}
+                  >
+                    <span class="block truncate font-medium">{place.name}</span>
+                    <span class="block truncate text-content-subtle">
+                      {place.detail}
+                    </span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
             {#if raceMatches.length}
               <div role="group" aria-labelledby="site-search-group-elections">
                 <div
                   id="site-search-group-elections"
                   role="presentation"
-                  class="px-3 py-1 text-xs font-semibold uppercase tracking-wider text-content-subtle"
+                  class="sh-group px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wider text-content-subtle"
                 >
                   Elections
                 </div>
                 {#each raceMatches as race, index}
+                  {@const itemIndex = racesStart + index}
                   <button
-                    id={`site-search-option-${index}`}
+                    id={`site-search-option-${itemIndex}`}
                     type="button"
                     tabindex="-1"
                     on:click={() => selectRace(race.i)}
-                    class:bg-surface-alt={index === activeIndex}
+                    class:bg-surface-alt={itemIndex === activeIndex}
                     class="block min-h-11 w-full px-3 py-2 text-left text-xs text-content hover:bg-surface-alt"
                     role="option"
-                    aria-selected={index === activeIndex}
+                    aria-selected={itemIndex === activeIndex}
                   >
                     <span class="block truncate font-medium">{race.t}</span>
-                    <span class="block truncate text-content-subtle"
-                      >{race.s}</span
-                    >
+                    <span class="block truncate text-content-subtle">
+                      {race.s}
+                    </span>
                   </button>
                 {/each}
               </div>
@@ -460,12 +581,12 @@
                 <div
                   id="site-search-group-candidates"
                   role="presentation"
-                  class="border-t border-stroke px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wider text-content-subtle"
+                  class="sh-group px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wider text-content-subtle"
                 >
                   Candidates
                 </div>
                 {#each candidateMatches as candidate, index}
-                  {@const itemIndex = raceMatches.length + index}
+                  {@const itemIndex = candidatesStart + index}
                   <button
                     id={`site-search-option-${itemIndex}`}
                     type="button"
@@ -477,14 +598,14 @@
                     role="option"
                     aria-selected={itemIndex === activeIndex}
                   >
-                    <span class="block truncate font-medium"
-                      >{candidate.name}</span
-                    >
-                    <span class="block truncate text-content-subtle"
-                      >{[candidate.party, candidate.raceTitle]
+                    <span class="block truncate font-medium">
+                      {candidate.name}
+                    </span>
+                    <span class="block truncate text-content-subtle">
+                      {[candidate.party, candidate.raceTitle]
                         .filter(Boolean)
-                        .join(" · ")}</span
-                    >
+                        .join(" · ")}
+                    </span>
                   </button>
                 {/each}
               </div>
@@ -499,8 +620,12 @@
               role="option"
               aria-selected={seeAllIndex === activeIndex}
             >
-              See all {results.totalRaces}
-              {results.totalRaces === 1 ? "result" : "results"} &rarr;
+              {#if officialsOnly}
+                See all matching officials &rarr;
+              {:else}
+                See all {results.totalRaces}
+                {results.totalRaces === 1 ? "election" : "elections"} &rarr;
+              {/if}
             </button>
           </div>
         {:else if open && searchLoading}
@@ -511,25 +636,29 @@
             Loading search results&hellip;
           </div>
         {:else if open && searchLoaded && query.trim()}
-          <!-- Not a dead end: offer the two other ways to find a race. -->
+          <!-- Not a dead end: offer two other ways in. -->
           <div
             class="absolute left-0 right-0 top-full z-50 mt-2 sh-panel rounded-xl border border-stroke bg-surface px-4 py-3 text-xs text-content-subtle shadow-2xl"
           >
-            <p aria-hidden="true">No matching elections or candidates.</p>
+            <p aria-hidden="true">
+              No matching elections, candidates or officials.
+            </p>
             <ul class="mt-2 flex flex-wrap gap-x-4">
               <li>
                 <a
                   href="/elections/"
                   class="inline-flex min-h-11 items-center font-semibold text-primary-700 hover:underline dark:text-primary-300"
-                  >Browse all elections</a
                 >
+                  Browse all elections
+                </a>
               </li>
               <li>
                 <a
-                  href="/my-ballot/"
+                  href="{OFFICIALS_PATH}#find"
                   class="inline-flex min-h-11 items-center font-semibold text-primary-700 hover:underline dark:text-primary-300"
-                  >Find races by address</a
                 >
+                  Find your officials
+                </a>
               </li>
             </ul>
           </div>
@@ -575,6 +704,10 @@
 </header>
 
 <style>
+  [role="group"] + [role="group"] .sh-group {
+    border-top: 1px solid rgb(var(--sv-border));
+  }
+
   /*
    * The full inline header (nav links + search box) needs about 64em of
    * width. An em breakpoint (not Tailwind's px-based lg:) keeps the compact
@@ -597,7 +730,7 @@
       width: auto;
       flex-direction: row;
       align-items: center;
-      column-gap: 1rem;
+      column-gap: 0.5rem;
       border-top-width: 0;
       font-size: 0.875rem;
       line-height: 1.25rem;
@@ -623,6 +756,13 @@
       left: auto;
       width: 28rem;
       max-width: calc(100vw - 2rem);
+    }
+  }
+  /* At 64em the search box takes what the links leave; space them out only
+     where its placeholder still fits. */
+  @media (min-width: 72em) {
+    .sh-nav {
+      column-gap: 1rem;
     }
   }
 </style>

@@ -7,9 +7,8 @@ import httpx
 import pytest
 from openai import APIConnectionError
 
-from pipeline_client.agent.agent import _agent_loop
 from pipeline_client.agent.errors import RetryableProviderError
-from pipeline_client.agent.llm import _await_with_run_budget, _call_openrouter, _provider_usage_cost
+from pipeline_client.agent.llm import _agent_loop, _await_with_run_budget, _call_openrouter, _provider_usage_cost
 from pipeline_client.agent.model_registry import (
     DEFAULT_RESEARCH_MODEL,
     MODEL_CATALOG,
@@ -331,7 +330,7 @@ async def test_agent_loop_passes_race_id_to_search():
             race_id="my-race-2024",
         )
 
-    mock_search.assert_called_once_with("test", race_id="my-race-2024")
+    mock_search.assert_called_once_with("test", race_id="my-race-2024", run_budget=None)
 
 
 # ---------------------------------------------------------------------------
@@ -456,7 +455,7 @@ async def test_agent_loop_handles_web_image_search_tool_call():
         result = await _agent_loop("system", "user", model="gpt-5.4-mini", phase_name="test")
 
     assert result == {"done": True}
-    mock_image_search.assert_called_once_with("candidate photo", race_id=None)
+    mock_image_search.assert_called_once_with("candidate photo", race_id=None, run_budget=None)
 
 
 @pytest.mark.asyncio
@@ -603,6 +602,18 @@ async def test_agent_loop_retries_on_truncated_response():
 
 
 @pytest.mark.asyncio
+async def test_agent_loop_stops_after_three_truncated_answers_on_the_same_model():
+    truncated = _mock_openai_response(content='{"partial": tr', finish_reason="length")
+
+    with patch("pipeline_client.agent.llm._call_openrouter", new_callable=AsyncMock) as mock_call:
+        mock_call.return_value = truncated
+        with pytest.raises(RuntimeError, match="failed to produce valid JSON"):
+            await _agent_loop("system", "user", model=DEFAULT_RESEARCH_MODEL, phase_name="test", max_iterations=10)
+
+    assert [call.kwargs["model"] for call in mock_call.call_args_list] == [DEFAULT_RESEARCH_MODEL] * 3
+
+
+@pytest.mark.asyncio
 async def test_agent_loop_raises_after_max_json_retries_exhausted():
     bad = _mock_openai_response(content="not json at all")
 
@@ -635,11 +646,14 @@ async def test_agent_loop_nudges_model_toward_final_answer_in_json_mode():
         patch("pipeline_client.agent.llm._serper_search", new_callable=AsyncMock) as mock_search,
     ):
         mock_call.side_effect = [tool_response, tool_response, tool_response, final_response]
-        mock_search.return_value = []
+        mock_search.return_value = [{"title": "t", "url": "https://fec.gov/x", "snippet": "raised $1,234,567"}]
 
         result = await _agent_loop("system", "user", model="gpt-5.4-mini", phase_name="test", max_iterations=5)
 
     assert result == {"done": True}
+    final_request = mock_call.call_args_list[-1].args[0]
+    assert "compile your findings" in final_request[-1]["content"]
+    assert any("raised $1,234,567" in m["content"] for m in final_request if m.get("role") == "tool")
 
 
 @pytest.mark.asyncio

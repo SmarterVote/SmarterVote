@@ -33,10 +33,8 @@ def plan_candidate_work(
     target_no_info: bool,
     log: Any,
 ) -> CandidateWorkPlan:
-    """Create a bounded candidate batch without deleting deferred candidates.
-
-    Sorts candidates by existing info density.  When *target_no_info* is True
-    the least-informed candidates come first; otherwise the most-informed do.
+    """Order candidates by existing info (least first with *target_no_info*) and take a bounded batch, keeping the
+    rest listed.
     """
     if max_candidates is None and not target_no_info:
         return CandidateWorkPlan(selected=list(candidate_names), deferred=[])

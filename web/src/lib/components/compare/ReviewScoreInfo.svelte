@@ -13,8 +13,10 @@
     aria-controls={open ? panelId : undefined}
     title="About this automated research score"
     on:click={() => (open = !open)}
-    on:keydown={(event) => event.key === "Escape" && (open = false)}>i</button
+    on:keydown={(event) => event.key === "Escape" && (open = false)}
   >
+    i
+  </button>
 </span>
 
 {#if open}

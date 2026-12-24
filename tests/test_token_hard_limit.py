@@ -67,3 +67,23 @@ async def test_handler_fails_instead_of_handing_off_on_token_hard_limit(monkeypa
     ):
         with pytest.raises(cost.TokenBudgetExceeded):
             await handler.handle({"race_id": "x-2026"}, {"run_id": "run-1", "deadline_at": 0})
+
+
+@pytest.mark.asyncio
+async def test_photo_inspection_obeys_the_token_limit_and_the_dollar_guard(acc):
+    from unittest.mock import MagicMock
+
+    from pipeline_client.agent import spend_guard
+    from pipeline_client.agent.image_vision import inspect_candidate_photo
+
+    client = MagicMock()  # Any request would fail the await below with TypeError.
+    token = spend_guard._guard_ctx.set(MagicMock())
+    try:
+        with pytest.raises(spend_guard.SpendCapExceeded):
+            await inspect_candidate_photo("https://example.com/a.jpg", model="m", api_key="k", client=client)
+    finally:
+        spend_guard._guard_ctx.reset(token)
+
+    acc["prompt_tokens"] = 10_000_000
+    with pytest.raises(cost.TokenBudgetExceeded):
+        await inspect_candidate_photo("https://example.com/a.jpg", model="m", api_key="k", client=client)

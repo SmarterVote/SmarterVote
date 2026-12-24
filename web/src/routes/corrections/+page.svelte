@@ -26,14 +26,16 @@
       Email the report to
       <a
         class="font-medium text-primary underline hover:no-underline"
-        href={correctionsMailto}>{correctionsEmail}</a
-      >, or file it as a public GitHub issue if you want its status and
+        href={correctionsMailto}
+      >
+        {correctionsEmail}
+      </a>, or file it as a public GitHub issue if you want its status and
       resolution to be reviewable openly (that option needs a GitHub account).
     </p>
     <div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
-      <a class="btn-primary w-full sm:w-auto" href={correctionsMailto}
-        >Email a correction</a
-      >
+      <a class="btn-primary w-full sm:w-auto" href={correctionsMailto}>
+        Email a correction
+      </a>
       <a
         href="https://github.com/SmarterVote/SmarterVote/issues/new?template=correction.yml"
         target="_blank"

@@ -32,9 +32,9 @@
   >
     <p class="mt-3 text-sm text-content-subtle">
       Error {status}. If you followed a link here, check the URL or
-      <a href="/elections/" class="text-primary underline hover:no-underline"
-        >search the election directory</a
-      >.
+      <a href="/elections/" class="text-primary underline hover:no-underline">
+        search the election directory
+      </a>.
     </p>
   </EmptyState>
 </div>

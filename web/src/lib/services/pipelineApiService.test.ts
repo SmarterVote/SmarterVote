@@ -1,14 +1,17 @@
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { fetchWithAuth } = vi.hoisted(() => ({
-  fetchWithAuth: vi.fn(),
-}));
+const { fetchWithAuth } = vi.hoisted(() => ({ fetchWithAuth: vi.fn() }));
+vi.mock("$lib/stores/apiStore", () => ({ fetchWithAuth }));
 
-vi.mock("$lib/stores/apiStore", () => ({
-  fetchWithAuth,
-}));
+import { ApiError, PipelineApiService } from "./pipelineApiService";
+import {
+  API_TIMEOUT_SHORT,
+  API_TIMEOUT_DEFAULT,
+  API_TIMEOUT_ARTIFACT,
+} from "$lib/config/constants";
 
-import { PipelineApiService } from "./pipelineApiService";
+const BASE = "https://api.test";
+const svc = new PipelineApiService(BASE);
 
 function jsonResponse(
   body: unknown,
@@ -26,209 +29,564 @@ function jsonResponse(
   } as Response;
 }
 
-describe("PipelineApiService production admin API contract", () => {
-  beforeEach(() => {
-    fetchWithAuth.mockReset();
-  });
+function lastCall() {
+  const [url, init, timeout] = fetchWithAuth.mock.calls.at(-1) as [
+    string,
+    RequestInit | undefined,
+    number | undefined,
+  ];
+  return { url, init: init ?? {}, timeout };
+}
 
-  it("loads draft race summaries from the canonical draft endpoint", async () => {
-    fetchWithAuth.mockResolvedValueOnce(
-      jsonResponse({
-        races: [
-          {
-            id: "az-senate-2026",
-            title: "Arizona Senate 2026",
-            office: "U.S. Senate",
-            jurisdiction: "Arizona",
-            election_date: "2026-11-03",
-            updated_utc: "2026-05-01T00:00:00Z",
-            candidates: [{ name: "Alice Example", party: "D" }],
-          },
-        ],
-      }),
-    );
+beforeEach(() => {
+  fetchWithAuth.mockReset();
+});
 
-    const api = new PipelineApiService("https://api.example.test");
-    const drafts = await api.loadDraftRaces();
+// ---------------------------------------------------------------------------
+// Endpoint shape: URL, verb, timeout class
+// ---------------------------------------------------------------------------
 
-    expect(fetchWithAuth).toHaveBeenCalledWith(
-      "https://api.example.test/api/races/drafts",
-      {},
-      expect.any(Number),
-    );
-    expect(drafts).toHaveLength(1);
-    expect(drafts[0].id).toBe("az-senate-2026");
-    expect(drafts[0].candidates[0].name).toBe("Alice Example");
-  });
+type Case = {
+  name: string;
+  run: () => Promise<unknown>;
+  path: string;
+  method?: string;
+  timeout?: number;
+  payload?: unknown;
+};
 
-  it("queues races through the production /api/races/queue endpoint", async () => {
-    fetchWithAuth.mockResolvedValueOnce(
-      jsonResponse({
-        added: [{ race_id: "az-senate-2026", status: "queued" }],
-        errors: [],
-      }),
-    );
+const cases: Case[] = [
+  // -- Runs -----------------------------------------------------------------
+  {
+    name: "loadRunHistoryPage (poll default)",
+    run: () => svc.loadRunHistoryPage(),
+    path: "/runs?limit=50",
+    timeout: API_TIMEOUT_ARTIFACT,
+    payload: { runs: [] },
+  },
+  {
+    name: "getRunLogsTail",
+    run: () => svc.getRunLogsTail("run-1", 500),
+    path: "/runs/run-1/logs?tail=true&limit=500",
+    timeout: API_TIMEOUT_SHORT,
+    payload: { logs: [] },
+  },
+  {
+    name: "cancelRun",
+    run: () => svc.cancelRun("run-1"),
+    path: "/runs/run-1/cancel",
+    method: "POST",
+    timeout: API_TIMEOUT_SHORT,
+  },
+  {
+    name: "getRunDetails",
+    run: () => svc.getRunDetails("run-1"),
+    path: "/runs/run-1",
+    timeout: API_TIMEOUT_DEFAULT,
+  },
+  {
+    name: "getRunDiagnostics",
+    run: () => svc.getRunDiagnostics("run-1"),
+    path: "/runs/run-1/diagnostics",
+    timeout: API_TIMEOUT_ARTIFACT,
+  },
+  {
+    name: "getRunLogs (incremental)",
+    run: () => svc.getRunLogs("run-1", "cursor-003"),
+    path: "/runs/run-1/logs?limit=1000&cursor=cursor-003",
+    timeout: API_TIMEOUT_SHORT,
+  },
+  // -- Queue ----------------------------------------------------------------
+  {
+    name: "loadQueue",
+    run: () => svc.loadQueue(),
+    path: "/api/queue",
+    timeout: API_TIMEOUT_SHORT,
+  },
+  {
+    name: "removeQueueItem",
+    run: () => svc.removeQueueItem("item-1"),
+    path: "/api/queue/item-1",
+    method: "DELETE",
+    timeout: API_TIMEOUT_SHORT,
+  },
+  {
+    name: "clearPendingQueue",
+    run: () => svc.clearPendingQueue(),
+    path: "/api/queue/pending",
+    method: "DELETE",
+    timeout: undefined,
+  },
+  {
+    name: "queueRaces",
+    run: () => svc.queueRaces(["a"]),
+    path: "/api/races/queue",
+    method: "POST",
+    timeout: undefined,
+  },
+  // -- Race records ---------------------------------------------------------
+  {
+    name: "listRaces",
+    run: () => svc.listRaces(),
+    path: "/api/races",
+    timeout: API_TIMEOUT_DEFAULT,
+  },
+  {
+    name: "deleteRaceRecord",
+    run: () => svc.deleteRaceRecord("mo-senate-2024"),
+    path: "/api/races/mo-senate-2024",
+    method: "DELETE",
+    timeout: API_TIMEOUT_DEFAULT,
+  },
+  {
+    name: "cancelRace",
+    run: () => svc.cancelRace("mo-senate-2024"),
+    path: "/api/races/mo-senate-2024/cancel",
+    method: "POST",
+    timeout: API_TIMEOUT_SHORT,
+  },
+  {
+    name: "recheckRace",
+    run: () => svc.recheckRace("mo-senate-2024"),
+    path: "/api/races/mo-senate-2024/recheck",
+    method: "POST",
+    timeout: API_TIMEOUT_DEFAULT,
+  },
+  {
+    name: "publishRace",
+    run: () => svc.publishRace("mo-senate-2024"),
+    path: "/api/races/mo-senate-2024/publish",
+    method: "POST",
+    timeout: API_TIMEOUT_DEFAULT,
+  },
+  {
+    name: "batchPublishRaces",
+    run: () => svc.batchPublishRaces(["a", "b"]),
+    path: "/api/races/publish",
+    method: "POST",
+    timeout: API_TIMEOUT_ARTIFACT,
+  },
+  {
+    name: "unpublishRaceRecord",
+    run: () => svc.unpublishRaceRecord("mo-senate-2024"),
+    path: "/api/races/mo-senate-2024/unpublish",
+    method: "POST",
+    timeout: API_TIMEOUT_DEFAULT,
+  },
+  // -- Research program -----------------------------------------------------
+  {
+    name: "getResearchProgramStatus",
+    run: () => svc.getResearchProgramStatus(),
+    path: "/api/research/status",
+    timeout: API_TIMEOUT_ARTIFACT,
+  },
+  {
+    name: "recordResearchCheckpoint",
+    run: () => svc.recordResearchCheckpoint("mo-senate-2024", {} as never),
+    path: "/api/research/checkpoints/mo-senate-2024",
+    method: "PUT",
+    timeout: API_TIMEOUT_DEFAULT,
+  },
+  // -- Chamber forecasts ----------------------------------------------------
+  {
+    name: "getPublishedChamberForecasts",
+    run: () => svc.getPublishedChamberForecasts(),
+    path: "/races/chamber_forecasts",
+    timeout: API_TIMEOUT_SHORT,
+  },
+  {
+    name: "getChamberForecastDraft",
+    run: () => svc.getChamberForecastDraft(),
+    path: "/api/races/chamber_forecasts/draft",
+    timeout: API_TIMEOUT_SHORT,
+  },
+  {
+    name: "publishChamberForecastDraft",
+    run: () => svc.publishChamberForecastDraft(),
+    path: "/api/races/chamber_forecasts/publish",
+    method: "POST",
+    timeout: API_TIMEOUT_DEFAULT,
+  },
+];
 
-    const api = new PipelineApiService("https://api.example.test");
-    await api.queueRaces(["az-senate-2026"], {
-      cheap_mode: false,
-      enabled_steps: ["review", "iteration"],
-      gemini_model: "gemini-test",
-      grok_model: "grok-test",
-    });
+describe("PipelineApiService endpoint shape", () => {
+  it.each(cases.map((c) => [c.name, c] as const))(
+    "%s targets the documented URL, verb, and timeout",
+    async (_name, testCase) => {
+      fetchWithAuth.mockResolvedValue(jsonResponse(testCase.payload ?? {}));
 
-    expect(fetchWithAuth).toHaveBeenCalledWith(
-      "https://api.example.test/api/races/queue",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          race_ids: ["az-senate-2026"],
-          options: {
-            cheap_mode: false,
-            enabled_steps: ["review", "iteration"],
-            gemini_model: "gemini-test",
-            grok_model: "grok-test",
-          },
-        }),
-      },
-    );
-  });
+      await testCase.run();
 
-  it("publishes drafts through the production race publish endpoint", async () => {
-    fetchWithAuth.mockResolvedValueOnce(jsonResponse({ message: "published" }));
+      const { url, init, timeout } = lastCall();
+      expect(url).toBe(`${BASE}${testCase.path}`);
+      expect(init.method ?? "GET").toBe(testCase.method ?? "GET");
+      expect(timeout).toBe(testCase.timeout);
+    },
+  );
+});
 
-    const api = new PipelineApiService("https://api.example.test");
-    await api.publishDraft("az-senate-2026");
+// ---------------------------------------------------------------------------
+// Error propagation
+// ---------------------------------------------------------------------------
 
-    expect(fetchWithAuth).toHaveBeenCalledWith(
-      "https://api.example.test/api/races/az-senate-2026/publish",
-      { method: "POST" },
-      expect.any(Number),
-    );
-  });
-
-  it("reconciles active race state when loading the admin race list", async () => {
-    fetchWithAuth.mockResolvedValueOnce(jsonResponse({ races: [] }));
-
-    const api = new PipelineApiService("https://api.example.test");
-    await api.listRaces();
-
-    expect(fetchWithAuth).toHaveBeenCalledWith(
-      "https://api.example.test/api/races",
-      {},
-      expect.any(Number),
-    );
-  });
-
-  it("loads, saves, generates, and publishes chamber forecasts", async () => {
-    fetchWithAuth
-      .mockResolvedValueOnce(
-        jsonResponse({
-          schema_version: "chamber_forecasts.v2",
-          house: "House narrative",
-          senate: "Senate narrative",
-          governors: "Governors narrative",
-          chambers: {},
-          updated_at: "2026-06-01T00:00:00Z",
-        }),
-      )
-      .mockResolvedValueOnce(
-        jsonResponse({
-          message: "generated",
-          updated_at: "2026-06-03T00:00:00Z",
-          forecast: {
-            house: "Generated house",
-            senate: "Generated senate",
-            governors: "Generated governors",
-          },
-        }),
-      )
-      .mockResolvedValueOnce(
-        jsonResponse({
-          message: "published",
-          updated_at: "2026-06-04T00:00:00Z",
-        }),
+describe("PipelineApiService error propagation", () => {
+  it.each(cases.map((c) => [c.name, c] as const))(
+    "%s rejects on a non-ok response",
+    async (_name, testCase) => {
+      fetchWithAuth.mockResolvedValue(
+        jsonResponse("upstream boom", false, 500, "Internal Server Error"),
       );
 
-    const api = new PipelineApiService("https://api.example.test");
+      await expect(testCase.run()).rejects.toThrow(/HTTP 500/);
+    },
+  );
 
-    await api.getChamberForecastDraft();
-    await api.generateChamberForecastDraft("test-model");
-    await api.publishChamberForecastDraft();
+  // The mutating endpoints append the response body, because "HTTP 400" alone
+  // is useless when the API is explaining *why* a publish was refused.
+  it.each([
+    ["cancelRun", () => svc.cancelRun("r")],
+    ["publishRace", () => svc.publishRace("r")],
+    ["batchPublishRaces", () => svc.batchPublishRaces(["r"])],
+    ["unpublishRaceRecord", () => svc.unpublishRaceRecord("r")],
+  ])("%s includes the response body in its error", async (_name, run) => {
+    fetchWithAuth.mockResolvedValue(
+      jsonResponse("race is not publishable", false, 400, "Bad Request"),
+    );
 
-    expect(fetchWithAuth).toHaveBeenNthCalledWith(
-      1,
-      "https://api.example.test/api/races/chamber_forecasts/draft",
-      {},
-      expect.any(Number),
-    );
-    expect(fetchWithAuth).toHaveBeenNthCalledWith(
-      2,
-      "https://api.example.test/api/races/chamber_forecasts/generate",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({ model: "test-model" }),
-      }),
-      120000,
-    );
-    expect(fetchWithAuth).toHaveBeenNthCalledWith(
-      3,
-      "https://api.example.test/api/races/chamber_forecasts/publish",
-      { method: "POST" },
-      expect.any(Number),
+    await expect(run()).rejects.toThrow(
+      "HTTP 400: Bad Request. race is not publishable",
     );
   });
 
-  it("normalizes Firestore run stage fields into steps", async () => {
-    fetchWithAuth.mockResolvedValueOnce(
-      jsonResponse({
-        run_id: "run-1",
-        race_id: "az-senate-2026",
-        status: "running",
-        progress: 20,
-        progress_message: "Issues checkpoint - Alice - Healthcare",
-        current_step: "issues",
-        current_step_progress: 37,
-        remaining_steps: ["issues", "finance"],
-        started_at: "2026-05-01T00:00:00Z",
-        options: { enabled_steps: ["discovery", "issues", "finance"] },
-      }),
+  it.each([
+    ["cancelRun", () => svc.cancelRun("r")],
+    ["queueRaces", () => svc.queueRaces(["r"])],
+    ["publishRace", () => svc.publishRace("r")],
+    ["batchPublishRaces", () => svc.batchPublishRaces(["r"])],
+    ["unpublishRaceRecord", () => svc.unpublishRaceRecord("r")],
+  ])(
+    "%s falls back to 'Unknown error' when the body cannot be read",
+    async (_name, run) => {
+      fetchWithAuth.mockResolvedValue({
+        ok: false,
+        status: 500,
+        statusText: "Internal Server Error",
+        text: () => Promise.reject(new Error("stream already consumed")),
+      } as unknown as Response);
+
+      await expect(run()).rejects.toThrow(
+        "HTTP 500: Internal Server Error. Unknown error",
+      );
+    },
+  );
+});
+
+describe("ApiError", () => {
+  it("exposes the status and the server's detail", async () => {
+    fetchWithAuth.mockResolvedValue(
+      jsonResponse({ detail: "Run is not active" }, false, 409, "Conflict"),
+    );
+    const error = await svc.cancelRun("r").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({
+      status: 409,
+      detail: "Run is not active",
+      message: 'HTTP 409: Conflict. {"detail":"Run is not active"}',
+    });
+  });
+
+  it("falls back to the message when the body carries no detail", () => {
+    expect(new ApiError(500, "HTTP 500: boom", "boom").detail).toBe(
+      "HTTP 500: boom",
+    );
+  });
+
+  it("shows only the body for chamber forecasts", async () => {
+    fetchWithAuth.mockResolvedValue(
+      jsonResponse("storage down", false, 503, "Service Unavailable"),
+    );
+    await expect(svc.getChamberForecastDraft()).rejects.toThrow(
+      /^HTTP 503: storage down$/,
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Behaviours that are not just URL shape
+// ---------------------------------------------------------------------------
+
+describe("PipelineApiService special-case behaviour", () => {
+  it("percent-encodes ids so a slug with a slash cannot escape its path", async () => {
+    fetchWithAuth.mockResolvedValue(jsonResponse({}));
+
+    await svc.deleteRaceRecord("mo/senate 2024");
+
+    expect(lastCall().url).toBe(`${BASE}/api/races/mo%2Fsenate%202024`);
+  });
+
+  it("adds ?force=true only when force is requested", async () => {
+    fetchWithAuth.mockResolvedValue(jsonResponse({}));
+
+    await svc.removeQueueItem("item-1");
+    expect(lastCall().url).toBe(`${BASE}/api/queue/item-1`);
+
+    await svc.removeQueueItem("item-1", true);
+    expect(lastCall().url).toBe(`${BASE}/api/queue/item-1?force=true`);
+  });
+
+  it("posts the race ids for a batch publish", async () => {
+    fetchWithAuth.mockResolvedValue(
+      jsonResponse({ published: ["a"], errors: [] }),
     );
 
-    const api = new PipelineApiService("https://api.example.test");
-    const run = await api.getRunDetails("run-1");
+    await svc.batchPublishRaces(["a", "b"]);
 
-    expect(fetchWithAuth).toHaveBeenCalledWith(
-      "https://api.example.test/runs/run-1",
-      {},
-      expect.any(Number),
-    );
-    expect(run.current_step).toBe("issues");
-    expect(run.progress).toBe(20);
-    expect(run.progress_message).toBe("Issues checkpoint - Alice - Healthcare");
-    expect(run.current_step_progress).toBe(37);
+    expect(JSON.parse(lastCall().init.body as string)).toEqual({
+      race_ids: ["a", "b"],
+    });
+  });
+
+  it("posts race ids and options when queueing", async () => {
+    fetchWithAuth.mockResolvedValue(jsonResponse({ queued: [] }));
+
+    await svc.queueRaces(["a"], { model_profile: "default" });
+
+    expect(JSON.parse(lastCall().init.body as string)).toEqual({
+      race_ids: ["a"],
+      options: { model_profile: "default" },
+    });
+  });
+
+  // The default model deliberately lives server-side; the browser must not
+  // invent one. An omitted/blank model has to send {} so the API decides.
+  it.each([
+    ["omitted", undefined, {}],
+    ["blank", "   ", {}],
+    ["provided", "  some/model  ", { model: "some/model" }],
+  ])(
+    "sends %s chamber-forecast model as %j",
+    async (_label, model, expected) => {
+      fetchWithAuth.mockResolvedValue(jsonResponse({}));
+
+      await svc.generateChamberForecastDraft(model as string | undefined);
+
+      const { url, init, timeout } = lastCall();
+      expect(url).toBe(`${BASE}/api/races/chamber_forecasts/generate`);
+      expect(timeout).toBe(120_000);
+      expect(JSON.parse(init.body as string)).toEqual(expected);
+    },
+  );
+
+  it("unwraps list envelopes and tolerates a missing key", async () => {
+    fetchWithAuth.mockResolvedValue(jsonResponse({}));
+    await expect(svc.listRaces()).resolves.toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// normalizeRun — the only real logic in this file
+// ---------------------------------------------------------------------------
+
+describe("normalizeRun", () => {
+  async function normalizeVia(raw: Record<string, unknown>) {
+    fetchWithAuth.mockResolvedValue(jsonResponse(raw));
+    return svc.getRunDetails("run-1");
+  }
+
+  it("prefers run_id but falls back to id", async () => {
+    expect((await normalizeVia({ run_id: "a", id: "b" })).run_id).toBe("a");
+    expect((await normalizeVia({ id: "b" })).run_id).toBe("b");
+    expect((await normalizeVia({})).run_id).toBe("");
+  });
+
+  it("recovers race_id from the payload when absent at top level", async () => {
+    const run = await normalizeVia({ payload: { race_id: "mo-senate-2024" } });
+
+    expect(run.race_id).toBe("mo-senate-2024");
+  });
+
+  it("synthesizes a payload from race_id when none is present", async () => {
+    const run = await normalizeVia({ race_id: "mo-senate-2024" });
+
+    expect(run.payload).toEqual({ race_id: "mo-senate-2024" });
+  });
+
+  it("defaults status to pending", async () => {
+    expect((await normalizeVia({})).status).toBe("pending");
+  });
+
+  it("keeps an existing steps array untouched", async () => {
+    const steps = [{ name: "discovery", label: "D", weight: 1, status: "x" }];
+
+    const run = await normalizeVia({ steps });
+
+    expect(run.steps).toEqual(steps);
+  });
+
+  it("marks steps outside enabled_steps as skipped", async () => {
+    const run = await normalizeVia({
+      options: { enabled_steps: ["discovery"] },
+    });
+
+    const discovery = run.steps?.find((s) => s.name === "discovery");
+    const issues = run.steps?.find((s) => s.name === "issues");
+    expect(discovery?.status).toBe("pending");
+    expect(issues?.status).toBe("skipped");
+  });
+
+  it("derives completed steps from remaining_steps", async () => {
+    const run = await normalizeVia({
+      status: "running",
+      options: { enabled_steps: ["discovery", "issues"] },
+      remaining_steps: ["issues"],
+      current_step: "issues",
+    });
+
     expect(run.steps?.find((s) => s.name === "discovery")?.status).toBe(
       "completed",
     );
     expect(run.steps?.find((s) => s.name === "issues")?.status).toBe("running");
-    expect(run.steps?.find((s) => s.name === "issues")?.progress_pct).toBe(37);
-    expect(run.steps?.find((s) => s.name === "images")?.status).toBe("skipped");
   });
 
-  it("uses an opaque cursor for incremental run log reads", async () => {
+  it("marks every enabled step completed when the run is completed", async () => {
+    const run = await normalizeVia({
+      status: "completed",
+      options: { enabled_steps: ["discovery", "issues"] },
+    });
+
+    const enabled = run.steps?.filter((s) =>
+      ["discovery", "issues"].includes(s.name),
+    );
+    expect(enabled?.every((s) => s.status === "completed")).toBe(true);
+  });
+
+  it("attaches per-step progress only to the current step", async () => {
+    const run = await normalizeVia({
+      status: "running",
+      options: { enabled_steps: ["discovery", "issues"] },
+      current_step: "discovery",
+      current_step_progress: 42,
+    });
+
+    expect(run.steps?.find((s) => s.name === "discovery")?.progress_pct).toBe(
+      42,
+    );
+    expect(
+      run.steps?.find((s) => s.name === "issues")?.progress_pct,
+    ).toBeUndefined();
+  });
+
+  it("falls back to the full step list when enabled_steps is empty", async () => {
+    const run = await normalizeVia({ options: { enabled_steps: [] } });
+
+    expect(run.steps?.length).toBeGreaterThan(1);
+    expect(run.steps?.every((s) => s.status === "pending")).toBe(true);
+  });
+
+  it("drops non-numeric progress and non-string current_step", async () => {
+    const run = await normalizeVia({
+      progress: "80",
+      progress_message: 12,
+      current_step: 5,
+      current_step_progress: "40",
+    });
+
+    expect(run.progress).toBeUndefined();
+    expect(run.progress_message).toBeUndefined();
+    expect(run.current_step).toBeNull();
+    expect(run.current_step_progress).toBeUndefined();
+  });
+});
+
+describe("loadRunHistoryPage shaping", () => {
+  it("numbers runs newest-first and derives updated_at", async () => {
+    fetchWithAuth.mockResolvedValue(
+      jsonResponse({
+        runs: [
+          { run_id: "a", started_at: "2026-01-01", completed_at: "2026-01-02" },
+          { run_id: "b", started_at: "2026-01-03" },
+        ],
+      }),
+    );
+
+    const history = (await svc.loadRunHistoryPage()).runs;
+
+    expect(history.map((h) => h.display_id)).toEqual([2, 1]);
+    // completed_at wins when present, else started_at.
+    expect(history[0].updated_at).toBe("2026-01-02");
+    expect(history[1].updated_at).toBe("2026-01-03");
+  });
+
+  it("tolerates a response with no runs key", async () => {
+    fetchWithAuth.mockResolvedValue(jsonResponse({}));
+
+    await expect(svc.loadRunHistoryPage()).resolves.toMatchObject({
+      runs: [],
+      truncated: false,
+    });
+  });
+});
+
+describe("loadRunHistoryPage truncation", () => {
+  it("requests the server cap and flags a full page as truncated", async () => {
+    const runs = Array.from({ length: 3 }, (_, i) => ({ run_id: `r${i}` }));
+    fetchWithAuth.mockResolvedValue(jsonResponse({ runs }));
+
+    const page = await svc.loadRunHistoryPage(3);
+
+    expect(lastCall().url).toBe(`${BASE}/runs?limit=3`);
+    expect(page.truncated).toBe(true);
+    expect(page.runs).toHaveLength(3);
+  });
+
+  it("clamps oversized limits to the server maximum", async () => {
+    fetchWithAuth.mockResolvedValue(jsonResponse({ runs: [{ run_id: "a" }] }));
+
+    const page = await svc.loadRunHistoryPage(10_000);
+
+    expect(lastCall().url).toBe(`${BASE}/runs?limit=500`);
+    expect(page.truncated).toBe(false);
+  });
+});
+
+describe("getRunLogsTail", () => {
+  const log = (id: string) => ({
+    id,
+    level: "info",
+    message: id,
+    timestamp: "2026-01-01T00:00:00Z",
+  });
+
+  it("reads the newest entries in one bounded tail request", async () => {
     fetchWithAuth.mockResolvedValueOnce(
-      jsonResponse({ logs: [], total: 4, next_cursor: "cursor-004" }),
+      jsonResponse({
+        logs: [log("8"), log("9"), log("10")],
+        next_cursor: "10",
+        has_more: false,
+        truncated: true,
+      }),
     );
 
-    const api = new PipelineApiService("https://api.example.test");
-    const result = await api.getRunLogs("run-1", "cursor-003");
+    const tail = await svc.getRunLogsTail("run-1", 3);
 
-    expect(fetchWithAuth).toHaveBeenCalledWith(
-      "https://api.example.test/runs/run-1/logs?limit=1000&cursor=cursor-003",
-      {},
-      expect.any(Number),
+    expect(fetchWithAuth).toHaveBeenCalledTimes(1);
+    expect(fetchWithAuth.mock.calls[0][0]).toBe(
+      `${BASE}/runs/run-1/logs?tail=true&limit=3`,
     );
-    expect(result.next_cursor).toBe("cursor-004");
+    expect(tail.logs.map((l) => (l as { id?: string }).id)).toEqual([
+      "8",
+      "9",
+      "10",
+    ]);
+    expect(tail.truncated).toBe(true);
+    expect(tail.next_cursor).toBe("10");
+  });
+
+  it("reports an empty run as untruncated with no cursor", async () => {
+    fetchWithAuth.mockResolvedValueOnce(jsonResponse({ logs: [] }));
+
+    const tail = await svc.getRunLogsTail("run-1", 500);
+
+    expect(tail).toEqual({ logs: [], next_cursor: null, truncated: false });
   });
 });

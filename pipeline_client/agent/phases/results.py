@@ -6,11 +6,12 @@ from datetime import datetime, timezone
 
 from shared.election_results import poll_close_utc
 
+from ..errors import is_control_flow_exception
 from ..handlers import _make_results_handlers
 from ..prompts import RESULTS_SYSTEM, RESULTS_USER
 from ..tools import RECORD_RACE_RESULT_TOOL
 from ..web_tools import fresh_web_reads
-from ._common import _classify_exception, _is_control_flow_exception, _record_step_failure
+from ._common import _classify_exception, _record_step_failure
 from .context import PhaseContext
 
 #: Bounds one check. A race the model cannot settle in this many turns stays
@@ -65,7 +66,7 @@ async def run_results_phase(ctx: PhaseContext) -> None:
                 run_budget=ctx.run_budget,
             )
     except Exception as exc:
-        if _is_control_flow_exception(exc):
+        if is_control_flow_exception(exc):
             raise
         log("warning", f"  Results phase failed: {exc}")
         _record_step_failure(race_json, "results", _classify_exception(exc), str(exc))

@@ -12,8 +12,9 @@
     RaceSummary,
   } from "$lib/types";
   import { liveResults, newestResult, resultGroup } from "$lib/utils/results";
-  import { neutralCandidateOrder } from "$lib/utils/candidates";
+  import { activeCandidates } from "$lib/utils/candidates";
   import { formatElectionDate } from "$lib/utils/electionDate";
+  import { officeDisplayName } from "$lib/utils/office";
 
   export let races: RaceSummary[] = [];
 
@@ -24,15 +25,7 @@
   let loadError = "";
 
   function officeLabel(race: RaceSummary): string {
-    const office = race.office ?? "Race";
-    const normalized = office.toLowerCase();
-    if (normalized.includes("house") || normalized.includes("representative")) {
-      return "U.S. House";
-    }
-    if (normalized.includes("senate")) return "U.S. Senate";
-    if (normalized.includes("governor") || normalized.includes("gubernatorial"))
-      return "Governor";
-    return office;
+    return officeDisplayName(race.office) || "Race";
   }
 
   /** Second line on each race tab, so similar offices stay distinguishable. */
@@ -47,17 +40,11 @@
   /** A side-by-side comparison needs at least this many candidates. */
   const MIN_COMPARED = 2;
 
-  function activeCandidates(race: Race): Candidate[] {
-    return neutralCandidateOrder(
-      race.candidates.filter((candidate) => !candidate.withdrawn),
-    );
-  }
-
   function candidatesFor(
     race: Race,
     selections: Record<string, Candidate[]>,
   ): Candidate[] {
-    const active = activeCandidates(race);
+    const active = activeCandidates(race.candidates);
     const selected = selections[race.id];
     if (!selected) return active;
     // Recover from a stale or invalid selection (e.g. a candidate withdrew or
@@ -106,7 +93,7 @@
     );
     selectedCandidates = {
       ...selectedCandidates,
-      [race.id]: activeCandidates(race).filter((candidate) =>
+      [race.id]: activeCandidates(race.candidates).filter((candidate) =>
         nextNames.has(candidate.name),
       ),
     };
@@ -304,8 +291,9 @@
             <a
               href="/races/{selectedRace.id}/"
               class="btn-primary text-sm font-bold"
-              >Open full race page <UiIcon name="arrow-right" size="sm" /></a
             >
+              Open full race page <UiIcon name="arrow-right" size="sm" />
+            </a>
             <p class="mt-1.5 text-xs text-content-muted">
               Polling, forecast, and complete candidate profiles
             </p>

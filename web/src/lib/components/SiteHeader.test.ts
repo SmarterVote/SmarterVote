@@ -1,6 +1,10 @@
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RaceSummary } from "$lib/types";
+import type { SearchIndex } from "$lib/utils/searchIndex";
+import { STATE_FIXTURE } from "$lib/officials/__fixtures__/state";
+import { indexStateFile } from "$lib/officials/data.server";
+import { buildLocalIndex } from "$lib/officials/localIndex";
 import SiteHeader from "./SiteHeader.svelte";
 
 const {
@@ -8,12 +12,18 @@ const {
   replaceState,
   afterNavigateCallbacks,
   getRaceSummaries,
+  indexOfficials,
+  localIndex,
   pageControl,
 } = vi.hoisted(() => ({
   goto: vi.fn(),
   replaceState: vi.fn(),
   afterNavigateCallbacks: [] as Array<(nav: { to: { url: URL } }) => void>,
   getRaceSummaries: vi.fn(),
+  // Officials in the prebuilt index; undefined is an older index file.
+  indexOfficials: { value: undefined as unknown },
+  // The separate state and local file; undefined when the build has none.
+  localIndex: { value: undefined as unknown },
   // Filled in by the $app/stores factory below so tests can drive the route.
   pageControl: { setUrl: (_: string) => {} },
 }));
@@ -36,7 +46,15 @@ vi.mock("$app/stores", async () => {
 vi.mock("$lib/api", async () => {
   const { buildSearchIndex } = await import("$lib/utils/searchIndex");
   return {
-    getSearchIndex: async () => buildSearchIndex(await getRaceSummaries()),
+    getSearchIndex: async () => ({
+      ...buildSearchIndex(await getRaceSummaries()),
+      officials: indexOfficials.value,
+      local: localIndex.value ? 1 : undefined,
+    }),
+    getLocalSearchIndex: async () => {
+      if (localIndex.value instanceof Error) throw localIndex.value;
+      return localIndex.value;
+    },
   };
 });
 
@@ -100,6 +118,8 @@ beforeEach(() => {
   replaceState.mockReset();
   getRaceSummaries.mockReset();
   getRaceSummaries.mockResolvedValue([race()]);
+  indexOfficials.value = undefined;
+  localIndex.value = undefined;
 });
 
 afterEach(() => {
@@ -169,7 +189,7 @@ describe("SiteHeader navigation", () => {
     const { container } = renderHeader();
     const input = searchBox(container);
 
-    await type(input, "Missouri");
+    await type(input, "Missouri U.S. Senate");
     await fireEvent.keyDown(input, { key: "ArrowDown" });
     await fireEvent.keyDown(input, { key: "Enter" });
 
@@ -232,7 +252,7 @@ describe("SiteHeader keyboard navigation", () => {
   it("wraps around the end of the result list", async () => {
     const { container } = renderHeader();
     const input = searchBox(container);
-    await type(input, "Missouri");
+    await type(input, "Missouri Senate");
 
     // One race + one candidate = two results; three downs wraps to the first.
     await fireEvent.keyDown(input, { key: "ArrowDown" });
@@ -251,7 +271,7 @@ describe("SiteHeader keyboard navigation", () => {
   it("selects the first result when ArrowUp is pressed with nothing highlighted", async () => {
     const { container } = renderHeader();
     const input = searchBox(container);
-    await type(input, "Missouri");
+    await type(input, "Missouri Senate");
 
     await fireEvent.keyDown(input, { key: "ArrowUp" });
     await fireEvent.keyDown(input, { key: "Enter" });
@@ -262,7 +282,7 @@ describe("SiteHeader keyboard navigation", () => {
   it("steps backwards through results once one is highlighted", async () => {
     const { container } = renderHeader();
     const input = searchBox(container);
-    await type(input, "Missouri");
+    await type(input, "Missouri U.S. Senate");
 
     // Down to the race (0), down to the candidate (1), up back to the race (0).
     await fireEvent.keyDown(input, { key: "ArrowDown" });
@@ -543,7 +563,7 @@ describe("SiteHeader global shortcuts", () => {
     await type(searchBox(container), "zzzz-no-match");
     await waitFor(() =>
       expect(status?.textContent).toContain(
-        "No matching elections or candidates.",
+        "No matching elections, candidates or officials.",
       ),
     );
     expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
@@ -552,10 +572,10 @@ describe("SiteHeader global shortcuts", () => {
   it("marks the current section's nav link with aria-current", () => {
     const { getByRole } = renderHeader();
     expect(
-      getByRole("link", { name: "Elections" }).getAttribute("aria-current"),
+      getByRole("link", { name: "2026 election" }).getAttribute("aria-current"),
     ).toBe("page");
     expect(
-      getByRole("link", { name: "Forecast" }).getAttribute("aria-current"),
+      getByRole("link", { name: "Officials" }).getAttribute("aria-current"),
     ).toBeNull();
   });
 
@@ -581,14 +601,14 @@ describe("SiteHeader result options", () => {
     await type(searchBox(container), "Missouri");
 
     const seeAll = await waitFor(() =>
-      getByRole("option", { name: /See all 1 result/ }),
+      getByRole("option", { name: /See all 1 election/ }),
     );
     await fireEvent.click(seeAll);
 
     expect(goto).toHaveBeenCalledWith("/elections/?q=Missouri");
   });
 
-  it("offers browse and address links when nothing matches", async () => {
+  it("offers elections and officials when nothing matches", async () => {
     const { container, getByRole } = renderHeader();
     await type(searchBox(container), "zzzz-no-match");
 
@@ -600,8 +620,8 @@ describe("SiteHeader result options", () => {
       ).toBe("/elections/"),
     );
     expect(
-      getByRole("link", { name: "Find races by address" }).getAttribute("href"),
-    ).toBe("/my-ballot/");
+      getByRole("link", { name: "Find your officials" }).getAttribute("href"),
+    ).toBe("/officials/#find");
   });
 
   it("ranks a state's Senate race ahead of its House seats", async () => {
@@ -630,8 +650,115 @@ describe("SiteHeader result options", () => {
 
     await waitFor(() =>
       expect(
-        container.querySelector("#site-search-option-0")?.textContent,
+        container.querySelector(
+          '[aria-labelledby="site-search-group-elections"] [role="option"]',
+        )?.textContent,
       ).toContain("Texas U.S. Senate"),
     );
+  });
+});
+
+describe("SiteHeader officials", () => {
+  const officials: SearchIndex["officials"] = [
+    { n: "Jane Doe", o: "S", c: "MO", p: "Democratic" },
+    { i: "sam-poe-mo", n: "Sam Poe", o: "H", c: "MO-05", p: "Republican" },
+  ];
+
+  async function search(query: string) {
+    const { container } = renderHeader({ races: [] });
+    const input = searchBox(container);
+    await type(input, query);
+    await waitFor(() =>
+      expect(container.querySelector("#site-search-results")).not.toBeNull(),
+    );
+    return { container, input };
+  }
+
+  it("lists a person who is both a candidate and an official in both groups", async () => {
+    indexOfficials.value = officials;
+    const { container } = await search("Jane Doe");
+
+    const groups = [
+      ...container.querySelectorAll('#site-search-results [role="group"]'),
+    ].map((group) => ({
+      label: document
+        .getElementById(group.getAttribute("aria-labelledby")!)
+        ?.textContent?.trim(),
+      text: group.textContent,
+    }));
+    expect(groups.map((group) => group.label)).toEqual([
+      "Current officials",
+      "Candidates",
+    ]);
+    expect(groups[0].text).toContain("U.S. Senator, Missouri · Democratic");
+  });
+
+  it("walks every option in order and opens the official's profile", async () => {
+    indexOfficials.value = officials;
+    const { container, input } = await search("Missouri");
+    const options = [...container.querySelectorAll('[role="option"]')];
+    // Senator, representative, the state's page, race, "See all".
+    expect(options.map((option) => option.id)).toEqual(
+      [0, 1, 2, 3, 4].map((n) => `site-search-option-${n}`),
+    );
+
+    for (let i = 0; i < 2; i += 1)
+      await fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(input.getAttribute("aria-activedescendant")).toBe(
+      "site-search-option-1",
+    );
+    expect(options[1].getAttribute("aria-selected")).toBe("true");
+    await fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(goto).toHaveBeenCalledWith("/officials/sam-poe-mo/");
+  });
+
+  it("leads to the officials directory when no election matches", async () => {
+    indexOfficials.value = officials;
+    const { container, input } = await search("Sam Poe");
+    expect(
+      container.querySelector("#site-search-option-1")?.textContent,
+    ).toContain("See all matching officials");
+
+    await fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(goto).toHaveBeenCalledWith("/officials/?q=Sam%20Poe");
+  });
+
+  it("adds state and local people and places once their file arrives", async () => {
+    indexOfficials.value = officials;
+    localIndex.value = buildLocalIndex([indexStateFile(STATE_FIXTURE)]);
+    const { container, input } = await search("Elm Springs");
+    await waitFor(() =>
+      expect(
+        container.querySelector('[aria-labelledby="site-search-group-places"]')
+          ?.textContent,
+      ).toContain("Elm Springs School District"),
+    );
+    expect(
+      container.querySelector('[aria-labelledby="site-search-group-officials"]')
+        ?.textContent,
+    ).toContain("Mayor, Elm Springs, Arkansas");
+
+    const place = [...container.querySelectorAll('[role="option"]')].findIndex(
+      (option) => option.textContent?.trim().startsWith("Elm Springs "),
+    );
+    for (let i = 0; i <= place; i += 1)
+      await fireEvent.keyDown(input, { key: "ArrowDown" });
+    await fireEvent.keyDown(input, { key: "Enter" });
+    expect(goto).toHaveBeenCalledWith("/officials/state/ar/elm-springs/");
+  });
+
+  it("still searches when the state and local file cannot load", async () => {
+    indexOfficials.value = officials;
+    localIndex.value = new Error("offline");
+    const { container } = await search("Sam Poe");
+    expect(container.textContent).toContain("U.S. Representative");
+  });
+
+  it("still searches with an index that predates officials", async () => {
+    const { container } = await search("Missouri");
+    expect(container.textContent).toContain("Missouri U.S. Senate");
+    expect(container.querySelector("#site-search-group-officials")).toBeNull();
   });
 });

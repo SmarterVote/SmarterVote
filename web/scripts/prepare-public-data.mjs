@@ -14,7 +14,8 @@
  *      _redirects rules: there are thousands of these, and Cloudflare Pages
  *      caps _redirects at 2,000 static rules.
  *   3. Strips the internal pipeline fields the public site never reads
- *      (pipeline_state, agent_metrics, run_audit) from every served copy.
+ *      (pipeline_state, agent_metrics, run_audit) from every served copy,
+ *      research on sitting officials (static/official_research/) included.
  *
  * Step 2 must read pipeline_state before step 3 removes it.
  *
@@ -46,6 +47,9 @@ export const FORECAST_DETAIL_FIELDS = [
 
 /** Directory, relative to the static root, holding the per-race payloads. */
 export const FORECAST_DIR = "forecast";
+
+/** Directory, relative to the static root, holding research on sitting officials. */
+export const OFFICIAL_RESEARCH_DIR = "official_research";
 
 const NON_RACE_FILES = new Set([
   "summaries.json",
@@ -203,6 +207,26 @@ function stripPrivate(d) {
 }
 
 /**
+ * Strip internal fields from published research on officials. No directory or
+ * no files is fine. A file whose slug is not its own name stops the build.
+ * @param {string} staticDir
+ */
+export function prepareOfficialResearch(staticDir) {
+  const dir = path.join(staticDir, OFFICIAL_RESEARCH_DIR);
+  if (!fs.existsSync(dir)) return 0;
+  const files = fs.readdirSync(dir).filter((file) => file.endsWith(".json"));
+  for (const file of files) {
+    const filePath = path.join(dir, file);
+    const data = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    if (!isObject(data) || `${data.slug}.json` !== file)
+      throw new Error(`Unexpected official research file ${file}`);
+    stripPrivate(data);
+    fs.writeFileSync(filePath, JSON.stringify(data));
+  }
+  return files.length;
+}
+
+/**
  * Prepare every published JSON file in `staticDir` in place.
  * @param {string} staticDir
  * @param {{ log?: (message: string) => void }} [options]
@@ -251,6 +275,9 @@ export function preparePublicData(staticDir, { log = console.log } = {}) {
     }
     fs.writeFileSync(filePath, JSON.stringify(data));
   }
+
+  const officials = prepareOfficialResearch(staticDir);
+  if (officials) log(`Prepared research on ${officials} officials.`);
 
   log(
     `Wrote ${forecasts} forecast payloads and ${stubs} removed-candidate redirect pages.`,

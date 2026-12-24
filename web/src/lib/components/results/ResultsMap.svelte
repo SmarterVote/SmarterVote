@@ -1,6 +1,6 @@
 <script lang="ts" context="module">
   import type { PublicRaceResult } from "$lib/types";
-  import { partyAbbr, partyKey } from "$lib/utils/party";
+  import { nameWithParty, partyKey } from "$lib/utils/party";
   import {
     formatPctReporting,
     resultGroup,
@@ -32,10 +32,6 @@
     return key === "dem" ? "D" : key === "rep" ? "R" : "O";
   }
 
-  function named(name: string, party: string | null | undefined): string {
-    return party ? `${name} (${partyAbbr(party)})` : name;
-  }
-
   /** Where one race stands for the map: called, someone leading, or awaiting. */
   export function mapCall(result: PublicRaceResult | null): MapCall {
     const counted = formatPctReporting(result?.pct_reporting);
@@ -51,7 +47,7 @@
         return {
           stage: "called",
           side: sideOf(party),
-          who: name ? named(name, party) : (party ?? ""),
+          who: name ? nameWithParty(name, party) : (party ?? ""),
           margin: null,
           counted,
         };
@@ -70,14 +66,14 @@
         return {
           stage: "rcv",
           side: null,
-          who: named(top.name, top.party),
+          who: nameWithParty(top.name, top.party),
           margin,
           counted,
         };
       return {
         stage: "leading",
         side: sideOf(top.party),
-        who: named(top.name, top.party),
+        who: nameWithParty(top.name, top.party),
         margin,
         counted,
       };
@@ -207,12 +203,7 @@
 
   const SIDES: MapSide[] = ["D", "R", "O"];
 
-  /**
-   * One state's House delegation shade: solid when every seat is called for
-   * one party; the lighter Lean shade when every seat is called but split;
-   * hatched in the party called or leading in more seats while counts
-   * continue; the split pattern on a tie; grey hatch before any report.
-   */
+  /** House delegation shade: solid if swept, light if split, hatched while counting, grey before. */
   export function houseFill(tally: HouseTally): string {
     if (tally.awaiting >= tally.total) return AWAITING_FILL;
     if ((tally.rcv ?? 0) + tally.awaiting >= tally.total) return RCV_FILL;
@@ -498,8 +489,10 @@
           type="button"
           class={pill(office === option.id)}
           aria-pressed={office === option.id}
-          on:click={() => (office = option.id)}>{option.label}</button
+          on:click={() => (office = option.id)}
         >
+          {option.label}
+        </button>
       {/each}
     </div>
   </div>
@@ -509,8 +502,8 @@
     aria-live="polite"
     data-testid="results-map-counts"
   >
-    <span class="sr-only"
-      >{office === "house" ? "House seats" : `${officeName} races`}:
+    <span class="sr-only">
+      {office === "house" ? "House seats" : `${officeName} races`}:
     </span>{legendSummary(map.counts)}
   </p>
 
@@ -546,9 +539,10 @@
     <details class="mt-3">
       <summary
         class="min-h-11 cursor-pointer py-2 text-sm font-semibold text-primary-700 dark:text-primary-300"
-        >Show the map as a list ({map.stateRows.length}
-        {map.stateRows.length === 1 ? "state" : "states"})</summary
       >
+        Show the map as a list ({map.stateRows.length}
+        {map.stateRows.length === 1 ? "state" : "states"})
+      </summary>
       <table class="mt-2 w-full text-left text-sm">
         <caption class="sr-only">House results by state</caption>
         <thead class="text-xs text-content-subtle">
@@ -564,8 +558,9 @@
                 <a
                   href={row.href}
                   class="font-semibold text-primary-700 hover:underline dark:text-primary-300"
-                  >{row.state}</a
                 >
+                  {row.state}
+                </a>
               </td>
               <td class="py-2 tabular-nums text-content">{row.tally}</td>
             </tr>
@@ -577,9 +572,10 @@
     <details class="mt-3">
       <summary
         class="min-h-11 cursor-pointer py-2 text-sm font-semibold text-primary-700 dark:text-primary-300"
-        >Show the map as a list ({map.rows.length}
-        {map.rows.length === 1 ? "race" : "races"})</summary
       >
+        Show the map as a list ({map.rows.length}
+        {map.rows.length === 1 ? "race" : "races"})
+      </summary>
       <div class="overflow-x-auto">
         <table class="mt-2 w-full text-left text-sm">
           <caption class="sr-only">{officeName} results by state</caption>
@@ -597,13 +593,14 @@
                   <a
                     href={raceHref(race.id)}
                     class="font-semibold text-primary-700 hover:underline dark:text-primary-300"
-                    >{race.title}</a
                   >
+                    {race.title}
+                  </a>
                 </td>
                 <td class="py-2 pr-3 text-content">{describeCall(call)}</td>
-                <td class="py-2 tabular-nums text-content-muted"
-                  >{call.counted || "–"}</td
-                >
+                <td class="py-2 tabular-nums text-content-muted">
+                  {call.counted || "–"}
+                </td>
               </tr>
             {/each}
           </tbody>

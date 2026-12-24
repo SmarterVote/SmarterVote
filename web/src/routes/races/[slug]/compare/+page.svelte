@@ -9,10 +9,11 @@
   import { raceElectionYear } from "$lib/utils/archive";
   import { liveResults, newestResult } from "$lib/utils/results";
   import UiIcon from "$lib/components/UiIcon.svelte";
-  import { getDraftRace, getRace } from "$lib/api";
+  import { createRaceLoader } from "$lib/races/raceLoader";
+  import RaceLoadError from "$lib/components/race/RaceLoadError.svelte";
+  import RaceNotFound from "$lib/components/race/RaceNotFound.svelte";
   import type { CanonicalIssue, Race } from "$lib/types";
   import { CANONICAL_ISSUES } from "$lib/types";
-  import { neutralCandidateOrder } from "$lib/utils/candidates";
   import { candidateSlug, matchesCandidateSlug } from "$lib/utils/format";
   import { onMount, tick } from "svelte";
   import {
@@ -20,10 +21,7 @@
     comparePageTitle,
     raceDisplayTitle,
   } from "$lib/utils/raceTitle";
-  import {
-    isNotFoundError,
-    selectComparedCandidates,
-  } from "$lib/utils/racePage";
+  import { selectComparedCandidates } from "$lib/utils/racePage";
 
   export let data: { prerenderedRace?: Race | null };
 
@@ -31,47 +29,23 @@
     ? newestResult(race.result, $liveResults.get(race.id))
     : null;
 
-  let race: Race | null = data.prerenderedRace ?? null;
-  let loading = !race;
-  let error: string | null = null;
-  let notFound = false;
-  let isDraftPreview = false;
+  const loader = createRaceLoader(data.prerenderedRace);
+  $: ({ race, status, isDraft: isDraftPreview } = $loader);
 
   $: slug = $page.params.slug as string;
 
   let mounted = false;
-  let loadedKey: string | null = null;
-  let requestId = 0;
-  /** Race whose draft fetch failed: its `?draft=true` is ignored from then on. */
-  let draftRejectedSlug: string | null = null;
+  $: if (mounted) loader.sync(slug, $page.url, data.prerenderedRace);
 
   // `?candidates=` is read only in the browser: prerendering has no query
   // string, so the static page shows every active candidate.
   $: candidatesParam =
     mounted && browser ? $page.url.searchParams.get("candidates") : null;
   $: candidates = selectComparedCandidates(race, candidatesParam);
-  $: draftParam =
-    mounted &&
-    browser &&
-    $page.url.searchParams.get("draft") === "true" &&
-    draftRejectedSlug !== slug;
-  $: if (mounted && `${slug}|${draftParam}` !== loadedKey)
-    loadRace(slug, draftParam);
 
   $: description = compareMetaDescription(race);
   $: pageTitle = comparePageTitle(race);
   $: draftQuery = isDraftPreview ? "?draft=true" : "";
-
-  // Client-side navigation within the same race (another candidate, say)
-  // brings new embedded data; follow it unless a draft is being previewed.
-  $: if (
-    mounted &&
-    !draftParam &&
-    data.prerenderedRace &&
-    data.prerenderedRace.id === slug &&
-    race !== data.prerenderedRace
-  )
-    race = data.prerenderedRace;
 
   // The compared issue lives in `?issue=<slug>` so a shared link opens on it.
   let selectedIssue: CanonicalIssue = "Healthcare";
@@ -159,86 +133,11 @@
     copyTimer = setTimeout(() => (copyStatus = ""), 4000);
   }
 
-  // Same policy as the race page: the build-embedded race renders as is; a
-  // draft, or a page built without data, fetches after mount, keeping any
-  // embedded copy if that fetch fails.
-  async function loadRace(target: string, draft: boolean) {
-    const previousSlug = loadedKey?.split("|")[0];
-    loadedKey = `${target}|${draft}`;
-    const id = ++requestId;
-    const prerendered =
-      data.prerenderedRace && data.prerenderedRace.id === target
-        ? data.prerenderedRace
-        : null;
-    if (previousSlug !== target) race = prerendered;
-    isDraftPreview = draft;
-    error = null;
-    notFound = false;
-    // The build embedded this race: nothing to refetch (drafts always fetch).
-    if (!draft && prerendered) {
-      race = prerendered;
-      loading = false;
-      return;
-    }
-    loading = !race;
-
-    try {
-      let next: Race;
-      if (draft) {
-        try {
-          next = await getDraftRace(target);
-        } catch {
-          next = await getRace(target, fetch, false);
-          if (id !== requestId) return;
-          isDraftPreview = false;
-          loadedKey = `${target}|false`;
-          draftRejectedSlug = target;
-          const params = new URLSearchParams($page.url.searchParams);
-          params.delete("draft");
-          const query = params.toString();
-          await goto(`/races/${target}/compare/${query ? `?${query}` : ""}`, {
-            replaceState: true,
-            keepFocus: true,
-            noScroll: true,
-          }).catch(() => undefined);
-        }
-      } else {
-        next = await getRace(target);
-      }
-      if (id !== requestId) return;
-      race = next;
-    } catch (caught) {
-      if (id !== requestId) return;
-      if (race && race.id === target) {
-        if (draft) isDraftPreview = false;
-        return;
-      }
-      try {
-        const fallback = await getRace(target, fetch, true);
-        if (id !== requestId) return;
-        race = fallback;
-      } catch {
-        if (id !== requestId) return;
-        race = null;
-        if (isNotFoundError(caught)) notFound = true;
-        else
-          error =
-            caught instanceof Error
-              ? caught.message
-              : "Failed to load race data";
-      }
-    } finally {
-      if (id === requestId) loading = false;
-    }
-  }
-
   function toggleSelection(candidateName: string) {
     if (!race) return;
     const selectedSlug = candidateSlug(candidateName);
     const params = currentParams();
-    const active = neutralCandidateOrder(
-      race.candidates.filter((candidate) => !candidate.withdrawn),
-    );
+    const active = selectComparedCandidates(race, null);
     // Normalise whatever is in the URL (including legacy slugs) to the
     // canonical slugs of the currently compared candidates.
     let current = candidates.map((candidate) => candidateSlug(candidate.name));
@@ -263,7 +162,7 @@
 </script>
 
 <svelte:head>
-  {#if notFound}
+  {#if status === "not-found"}
     <title>Race not found | Smarter.Vote</title>
     <meta name="robots" content="noindex" />
   {:else}
@@ -293,11 +192,8 @@
 </svelte:head>
 
 <div class="page-container py-6 sm:py-8">
-  {#if notFound}
-    <EmptyState
-      title="Race not found"
-      body="We couldn't find a published race at this address. It may have been renamed, retired after the election, or never published."
-    />
+  {#if status === "not-found"}
+    <RaceNotFound />
   {:else}
     <header class="compare-header">
       <a href="/races/{slug}/{draftQuery}" class="compare-back-link">
@@ -333,7 +229,7 @@
       {/if}
     </header>
 
-    {#if loading}
+    {#if status === "loading"}
       <div class="space-y-6">
         <div
           class="h-16 animate-pulse rounded-xl border border-stroke bg-surface"
@@ -342,17 +238,12 @@
           class="h-96 animate-pulse rounded-xl border border-stroke bg-surface"
         ></div>
       </div>
-    {:else if error}
-      <div class="alert-error mx-auto max-w-xl p-6 text-center" role="alert">
-        <h2 class="text-xl font-semibold">We couldn't load this comparison</h2>
-        <p class="mt-2">
-          Something went wrong while loading the race data. Please check your
-          connection and try again.
-        </p>
-        <a href="/races/{slug}/{draftQuery}" class="btn-secondary mt-4"
-          >Return to Race Overview</a
-        >
-      </div>
+    {:else if status === "error"}
+      <RaceLoadError subject="comparison" level={2}>
+        <a href="/races/{slug}/{draftQuery}" class="btn-secondary mt-4">
+          Return to Race Overview
+        </a>
+      </RaceLoadError>
     {:else if race && candidates.length === 0}
       <EmptyState
         level={2}
