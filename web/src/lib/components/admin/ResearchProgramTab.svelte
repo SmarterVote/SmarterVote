@@ -1,9 +1,5 @@
 <script lang="ts" context="module">
-  /**
-   * Checkpoints store UTC ISO timestamps; <input type="datetime-local"> wants
-   * local wall-clock "YYYY-MM-DDTHH:mm". Slicing the UTC string shifted every
-   * timestamp by the viewer's UTC offset on each save.
-   */
+  /** UTC ISO timestamp to the local wall-clock value <input type="datetime-local"> wants. */
   export function isoToLocalInput(iso?: string | null): string {
     if (!iso) return "";
     const date = new Date(iso);
@@ -30,6 +26,8 @@
   import { onMount } from "svelte";
   import { analyticsService } from "$lib/services/analyticsService";
   import type { PipelineApiService } from "$lib/services/pipelineApiService";
+  import { errorMessage } from "./format";
+  import { pageviewsByRace } from "./raceTraffic";
   import { researchEventChoices } from "$lib/utils/researchProgram";
   import type {
     ResearchCheckpointInput,
@@ -67,7 +65,7 @@
   let initialFirstCheckedAt = "";
   let initialSecondCheckedAt = "";
 
-  $: trafficByRace = aggregateTraffic(traffic?.top_pages ?? []);
+  $: trafficByRace = pageviewsByRace(traffic?.top_pages ?? []);
   $: states = [
     ...new Set((status?.rows ?? []).map((row) => row.manifest.state)),
   ].sort();
@@ -92,19 +90,6 @@
         (trafficByRace.get(b.race_id) ?? 0) -
         (trafficByRace.get(a.race_id) ?? 0),
     );
-
-  function aggregateTraffic(
-    pages: { name: string; pageviews: number }[],
-  ): Map<string, number> {
-    const totals = new Map<string, number>();
-    for (const page of pages) {
-      const match = page.name.match(/^\/races\/([^/?#]+)/);
-      if (!match) continue;
-      const raceId = decodeURIComponent(match[1]);
-      totals.set(raceId, (totals.get(raceId) ?? 0) + page.pageviews);
-    }
-    return totals;
-  }
 
   function money(value: number): string {
     return value.toLocaleString(undefined, {
@@ -246,7 +231,7 @@
       notice = "Checkpoint saved.";
     } catch (err) {
       noticeType = "error";
-      notice = `Save failed: ${err instanceof Error ? err.message : String(err)}`;
+      notice = `Save failed: ${errorMessage(err)}`;
     } finally {
       saving = false;
     }

@@ -1,46 +1,34 @@
 <script lang="ts">
   import { replaceState } from "$app/navigation";
   import { createEventDispatcher, onMount, tick } from "svelte";
+  import AddressForm from "$lib/components/AddressForm.svelte";
   import BallotExplorer from "$lib/components/ballot/BallotExplorer.svelte";
   import UiIcon from "$lib/components/UiIcon.svelte";
   import type { RaceSummary } from "$lib/types";
   import {
-    lookupElectionGeography,
     matchingNationalRaces,
     normalizeDistrictCode,
+    type ElectionGeography,
   } from "$lib/services/electionLookup";
-  import {
-    abandonAddressSession,
-    suggestUsAddresses,
-    type AddressSuggestion,
-  } from "$lib/services/googlePlaces";
-  import { debounce } from "$lib/utils/debounce";
   import { canonicalStateName } from "$lib/utils/states";
   import {
     clearSavedBallot,
     readSavedBallot,
     writeSavedBallot,
   } from "$lib/utils/ballotSession";
-  import { scrollBehavior } from "$lib/utils/motion";
 
   export let races: RaceSummary[] = [];
   /** True when the published race list could not be loaded at all. */
   export let loadError = false;
   const dispatch = createEventDispatcher<{ exploring: boolean }>();
 
-  let address = "";
-  let loading = false;
   let submitted = false;
   let state = "";
   let district = "";
   let results: RaceSummary[] = [];
   let error = "";
-  let suggestions: AddressSuggestion[] = [];
-  let suggestionsOpen = false;
-  let activeSuggestionIndex = -1;
-  let suggestionRequest = 0;
 
-  let addressInput: HTMLInputElement | undefined;
+  let addressForm: AddressForm | undefined;
   let resultsHeading: HTMLHeadingElement | undefined;
   // Persistent polite live region: its text changes, the element never does,
   // so screen readers reliably announce lookup outcomes.
@@ -54,94 +42,8 @@
       : `Found ${count} ${count === 1 ? "race" : "races"} for your district.`;
   }
 
-  const updateSuggestions = debounce(async (query: string, request: number) => {
-    try {
-      const matches = await suggestUsAddresses(query);
-      if (request !== suggestionRequest) return;
-      suggestions = matches;
-      suggestionsOpen = matches.length > 0;
-      activeSuggestionIndex = -1;
-    } catch {
-      if (request === suggestionRequest) {
-        suggestions = [];
-        suggestionsOpen = false;
-        activeSuggestionIndex = -1;
-      }
-    }
-  }, 600);
-
   $: isDistrictOfColumbia =
     (canonicalStateName(state) ?? state) === "District of Columbia";
-
-  /**
-   * On a phone the on-screen keyboard covers the lower half of the screen,
-   * so bring the field (and the suggestions under it) to the top.
-   */
-  function handleAddressFocus() {
-    suggestionsOpen = suggestions.length > 0;
-    if (
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(max-width: 639px)").matches
-    ) {
-      addressInput?.scrollIntoView({
-        behavior: scrollBehavior(),
-        block: "start",
-      });
-    }
-  }
-
-  function handleAddressInput() {
-    const request = ++suggestionRequest;
-    if (address.trim().length < 5) {
-      suggestions = [];
-      suggestionsOpen = false;
-      activeSuggestionIndex = -1;
-      return;
-    }
-    updateSuggestions(address, request);
-  }
-
-  async function selectSuggestion(suggestion: AddressSuggestion) {
-    suggestionsOpen = false;
-    activeSuggestionIndex = -1;
-    try {
-      address = await suggestion.resolveAddress();
-    } catch {
-      address = suggestion.text;
-      abandonAddressSession();
-    }
-    suggestions = [];
-  }
-
-  function handleAddressKeydown(event: KeyboardEvent) {
-    if (event.key === "Escape") {
-      if (!suggestionsOpen) return;
-      event.preventDefault();
-      suggestionsOpen = false;
-      activeSuggestionIndex = -1;
-      return;
-    }
-
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      if (!suggestions.length) return;
-      event.preventDefault();
-      suggestionsOpen = true;
-      const direction = event.key === "ArrowDown" ? 1 : -1;
-      activeSuggestionIndex =
-        (activeSuggestionIndex + direction + suggestions.length) %
-        suggestions.length;
-      return;
-    }
-
-    if (
-      event.key === "Enter" &&
-      suggestionsOpen &&
-      activeSuggestionIndex >= 0
-    ) {
-      event.preventDefault();
-      void selectSuggestion(suggestions[activeSuggestionIndex]);
-    }
-  }
 
   function restoreFromGeography(savedState: string, savedDistrict: string) {
     // Shared links may carry a postal code or any case (`?state=AK`).
@@ -218,50 +120,25 @@
     }
   });
 
-  async function findElections() {
-    const query = address.trim();
-    if (!query || loading) return;
-    loading = true;
-    // Drop any pending or in-flight suggestion lookup so it cannot reopen the
-    // listbox after the voter has submitted.
-    updateSuggestions.cancel();
-    suggestionRequest += 1;
-    suggestions = [];
-    suggestionsOpen = false;
-    activeSuggestionIndex = -1;
-    abandonAddressSession();
-    submitted = false;
+  function startLookup() {
     error = "";
     results = [];
     announcement = "Looking up your district…";
-    let found = false;
-    try {
-      const geography = await lookupElectionGeography(query);
-      state = geography.state;
-      district = geography.congressionalDistrict;
-      results = matchingNationalRaces(races, geography);
-      submitted = true;
-      dispatch("exploring", true);
-      rememberBallot();
-      updateShareableUrl();
-      address = "";
-      announcement = resultsAnnouncement(results.length);
-      found = true;
-    } catch (caught) {
-      error =
-        caught instanceof Error
-          ? caught.message
-          : "We could not look up that address.";
-      announcement = "";
-    } finally {
-      loading = false;
-    }
-    if (found) {
-      // Move focus to the new results so keyboard and screen-reader users are
-      // not left on <body> after the form disappears.
-      await tick();
-      resultsHeading?.focus();
-    }
+  }
+
+  async function showElections(geography: ElectionGeography) {
+    state = geography.state;
+    district = geography.congressionalDistrict;
+    results = matchingNationalRaces(races, geography);
+    submitted = true;
+    dispatch("exploring", true);
+    rememberBallot();
+    updateShareableUrl();
+    announcement = resultsAnnouncement(results.length);
+    // Move focus to the new results so keyboard and screen-reader users are
+    // not left on <body> after the form disappears.
+    await tick();
+    resultsHeading?.focus();
   }
 
   async function searchAnotherAddress() {
@@ -279,7 +156,7 @@
     replaceState(url, {});
     dispatch("exploring", false);
     await tick();
-    addressInput?.focus();
+    addressForm?.focus();
   }
 </script>
 
@@ -296,78 +173,29 @@
       <h2
         class="text-xl font-bold tracking-tight text-content sm:mt-2 sm:text-3xl"
       >
-        Where are you registered to vote?
+        Where were you registered to vote?
       </h2>
       <p class="mt-2 text-sm leading-6 text-content-muted sm:hidden">
         Enter your full home address to see your House, Senate, and governor
         races.
       </p>
       <p class="mt-4 hidden max-w-xl leading-7 text-content-muted sm:block">
-        Enter the full residential address where you are registered. We’ll
+        Enter the full residential address where you were registered. We’ll
         identify your district and show the U.S. House, Senate, and governor
         research available for it.
       </p>
 
-      <form class="mt-4 sm:mt-7" on:submit|preventDefault={findElections}>
-        <label for="home-address" class="text-sm font-semibold text-content">
-          Home address
-        </label>
-        <div class="relative">
-          <input
-            id="home-address"
-            bind:this={addressInput}
-            bind:value={address}
-            on:input={handleAddressInput}
-            on:keydown={handleAddressKeydown}
-            on:focus={handleAddressFocus}
-            required
-            autocomplete="street-address"
-            role="combobox"
-            aria-autocomplete="list"
-            aria-controls={suggestionsOpen ? "address-suggestions" : undefined}
-            aria-expanded={suggestionsOpen}
-            aria-activedescendant={suggestionsOpen && activeSuggestionIndex >= 0
-              ? `address-suggestion-${suggestions[activeSuggestionIndex].id}`
-              : undefined}
-            placeholder="301 W 2nd St, Austin, TX 78701"
-            class="mt-2 min-h-[60px] scroll-mt-24 w-full rounded-xl border border-stroke bg-surface px-5 text-base text-content shadow-xs transition placeholder:text-content-subtle hover:border-primary-300 focus:border-primary-500 focus:outline-hidden focus:ring-4 focus:ring-primary-500/15"
-          />
-          {#if suggestionsOpen}
-            <div
-              id="address-suggestions"
-              role="listbox"
-              class="relative z-20 mt-1 w-full overflow-hidden rounded-xl border border-stroke bg-surface py-1 shadow-xl"
-            >
-              {#each suggestions as suggestion, index}
-                <button
-                  id="address-suggestion-{suggestion.id}"
-                  type="button"
-                  role="option"
-                  aria-selected={index === activeSuggestionIndex}
-                  on:mouseenter={() => (activeSuggestionIndex = index)}
-                  on:click={() => selectSuggestion(suggestion)}
-                  class:bg-surface-alt={index === activeSuggestionIndex}
-                  class="block min-h-11 w-full px-4 py-3 text-left text-sm text-content hover:bg-surface-alt focus:bg-surface-alt focus:outline-hidden"
-                >
-                  {suggestion.text}
-                </button>
-              {/each}
-              <p
-                class="border-t border-stroke px-4 py-1.5 text-right text-xs font-semibold text-content-subtle"
-              >
-                Powered by Google
-              </p>
-            </div>
-          {/if}
-        </div>
-        <button
-          type="submit"
-          disabled={loading || !address.trim()}
-          class="btn-primary mt-4 min-h-[56px] w-full rounded-xl text-base"
-        >
-          {loading ? "Finding your district…" : "Show my elections"}
-        </button>
-      </form>
+      <AddressForm
+        bind:this={addressForm}
+        submitLabel="Show my elections"
+        class="mt-4 sm:mt-7"
+        on:start={startLookup}
+        on:found={(event) => showElections(event.detail)}
+        on:failed={(event) => {
+          error = event.detail;
+          announcement = "";
+        }}
+      />
 
       <p class="mt-4 text-xs leading-5 text-content-subtle">
         Optional suggestions come directly from Google; completed addresses go
@@ -433,22 +261,11 @@
           <p
             class="mt-2 max-w-3xl text-sm leading-6 text-content-muted sm:text-base"
           >
-            Explore every published race we matched to your district. This is
-            not a complete official ballot; confirm voting information with your
-            election authority.
+            The 2026 U.S. House, Senate and governor races we covered for your
+            district. Your ballot had other contests too.
           </p>
           <p class="mt-3 text-sm leading-6 text-content-muted">
             Save or share this page's URL to return to this district.
-            <a
-              href="https://www.vote411.org/ballot"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="ml-1 font-semibold text-primary-700 hover:underline dark:text-primary-300"
-            >
-              See what's on your full ballot at VOTE411<span class="sr-only">
-                (opens in a new tab)
-              </span>
-            </a>.
           </p>
         </div>
         <button

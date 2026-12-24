@@ -350,6 +350,14 @@
     @apply text-lg font-semibold text-content;
   }
 
+  /* Links inside body text, and buttons that read as links. */
+  .inline-link {
+    @apply font-medium text-primary underline hover:no-underline;
+  }
+  .link-button {
+    @apply inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-primary hover:underline;
+  }
+
   /* Inline alerts */
   .alert-error {
     @apply rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800
@@ -384,6 +392,20 @@
     background-color: transparent;
     color: rgb(var(--sv-text-subtle));
   }
+}
+
+/* On the dark band atop officials pages, fields, quiet buttons and initials
+   tint the band instead of punching holes in it. Unlayered to outrank their
+   own utilities. */
+.band :is(input, .btn-secondary, .candidate-avatar.candidate-avatar--initials) {
+  border-color: rgb(255 255 255 / 0.35);
+  background-color: rgb(255 255 255 / 0.1);
+}
+.band .btn-secondary:hover {
+  background-color: rgb(255 255 255 / 0.2);
+}
+.band input::placeholder {
+  color: rgb(255 255 255 / 0.7);
 }
 
 /* Fallback focus indicator for keyboard users. Many controls strip the UA

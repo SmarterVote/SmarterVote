@@ -1,4 +1,4 @@
-"""Tests for the hourly community race-issue triage script."""
+"""Tests for the community race-issue triage script."""
 
 from __future__ import annotations
 

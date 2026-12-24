@@ -274,6 +274,7 @@ web/screenshots/
 web/static/sitemap.xml
 web/static/forecast/
 web/static/races/
+web/static/official_research/
 
 # Mac/Linux
 web/.DS_Store
@@ -305,19 +306,13 @@ data/cache/
 test_enhanced_fetcher_extractor.py
 test_backward_compatibility.py
 pipeline_client/artifacts/*
-pipeline_client/runs/*
 scratch/*
 !scratch/.gitkeep
 !scratch/README.md
 /social-assets/
-pipeline_client/queue.json
-pipeline_client/pipeline_client/runs/*
 pipeline_client/data/
 web/vite.config.js.timestamp-*
 services/races-api/data/analytics.db
-data/pipeline_metrics.db
-data/pipeline_metrics.db-shm
-data/pipeline_metrics.db-wal
 services/races-api/data/analytics.db-wal
 services/races-api/data/analytics.db-shm
 services/races-api/data/published/

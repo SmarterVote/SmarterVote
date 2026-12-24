@@ -13,7 +13,7 @@ test.describe("elections directory", () => {
     await gotoAndSettle(page, "/elections/");
 
     await expect(
-      page.getByRole("heading", { name: "Explore elections." }),
+      page.getByRole("heading", { name: "2026 candidate guides" }),
     ).toBeVisible();
     await expect(page.getByText("Showing 4 of 4 races").first()).toBeVisible();
     await expect(

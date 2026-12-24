@@ -7,14 +7,10 @@ from dataclasses import replace
 
 import pytest
 
-from pipeline_client.agent.agent import _build_run_audit
-from pipeline_client.agent.phases.forecast import (
-    PANEL_METHOD,
-    STABILIZED_PANEL_METHOD,
-    apply_stability_guard,
-    build_consensus,
-    forecast_evidence_key,
-)
+from pipeline_client.agent.phases.forecast import PANEL_METHOD, STABILIZED_PANEL_METHOD
+from pipeline_client.agent.phases.forecast_guard import apply_stability_guard, forecast_evidence_key
+from pipeline_client.agent.phases.forecast_panel import build_consensus
+from pipeline_client.agent.run_audit import build_run_audit
 from shared.forecast_math import cap_probability_shift, forecast_probability_shift, poll_identity, rating_band_bounds
 from tests.test_forecast_panel_phase import _ctx, _fake_loop, _race
 
@@ -104,7 +100,7 @@ def _iso_days_ago(days):
 def test_guard_does_not_hold_an_old_baseline_on_unchanged_evidence():
     # An unpolled race's evidence key never changes, so without an age limit the
     # exact-evidence guard would hold its rating band forever.
-    from pipeline_client.agent.phases.forecast import STABILITY_GUARD_MAX_BASELINE_AGE_DAYS
+    from pipeline_client.agent.phases.forecast_guard import STABILITY_GUARD_MAX_BASELINE_AGE_DAYS
 
     race = _ar02()
     baseline = copy.deepcopy(race["forecast"])
@@ -340,7 +336,7 @@ async def test_phase_publishes_the_capped_numbers_and_records_the_guard():
     assert forecast["party_probabilities"]["Democratic"] == pytest.approx(0.62)
     assert forecast["rating"] == "tilt_d"
     assert forecast["method"] == STABILIZED_PANEL_METHOD
-    audit = _build_run_audit(baseline, race)
+    audit = build_run_audit(baseline, race)
     assert any("Stability guard applied" in change for change in audit["forecast_changes"])
 
 

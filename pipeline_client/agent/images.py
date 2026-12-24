@@ -1,6 +1,9 @@
 """Image URL validation, accessibility checking, and candidate image resolution."""
 
 import asyncio
+import csv
+import hashlib
+import io
 import logging
 import os
 import re
@@ -12,23 +15,52 @@ from urllib.parse import unquote, urljoin, urlparse
 import httpx
 
 from shared.model_catalog import DEFAULT_IMAGE_VISION_MODEL
+from shared.us_states import FIFTY_STATES
 
 from .ballotpedia import lookup_candidate_image as _ballotpedia_lookup
 from .ballotpedia import state_name_in_text
-from .image_denylist import is_denied_image
+from .errors import is_control_flow_exception
+from .image_denylist import image_key, is_denied_image
 from .image_vision import inspect_candidate_photo
-from .run_budget import RunBudget, RunBudgetExceeded
+from .run_budget import RunBudget
 from .utils import make_logger
-from .web_tools import _WIKIMEDIA_API_UA, MAX_PAGE_BYTES, _get_validated, _serper_image_search, ssrf_request_hook
-from .wikimedia_hosts import WIKIMEDIA_FILE_HOSTS, is_wikimedia_file_host
+from .web_tools import _BROWSER_UA, _WIKIMEDIA_API_UA, MAX_PAGE_BYTES, _get_validated, _serper_image_search, ssrf_request_hook
+from .wikimedia_hosts import is_wikimedia_file_host
 
 logger = logging.getLogger("pipeline")
 # Validate every request (redirect hops included) against the SSRF guard.
 _SSRF_HOOKS = {"request": [ssrf_request_hook]}
 
-_IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif"})
+_IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif")
 
-_BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+_COMMONS_FILE_PAGE = "commons.wikimedia.org/wiki/File:"
+
+
+def _image_host(url: str) -> str:
+    try:
+        return (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _host_matches(host: str, domains: Sequence[str]) -> bool:
+    return any(host == domain or host.endswith("." + domain) for domain in domains)
+
+
+def _url_path(url: str) -> str:
+    try:
+        return unquote(urlparse(url).path)
+    except ValueError:
+        return ""
+
+
+def _basename(url: str) -> str:
+    return _url_path(url).rsplit("/", 1)[-1]
+
+
+def _basename_stem(url: str) -> str:
+    return re.sub(r"\.[A-Za-z0-9]{2,5}$", "", _basename(url)).strip()
+
 
 _NON_PHOTO_TOKENS = frozenset(
     {
@@ -43,8 +75,6 @@ _NON_PHOTO_TOKENS = frozenset(
         "herobg",
         "homepage",
         "icon",
-        # A news site's obituary photo of a namesake ("justine-ula-keller-...-obit.jpg"
-        # was attached to OH-Gov candidate Ron Ula); the path carries no /obituary/.
         "obit",
         "obituary",
         "landscape",
@@ -72,43 +102,33 @@ class _PageImageParser(HTMLParser):
         self._text_parts: List[str] = []
         self._text_len = 0
         self._open_tags: List[Tuple[str, bool]] = []
-        self._widget_depth = 0
 
     @property
     def text(self) -> str:
         return "".join(self._text_parts)
 
     def handle_data(self, data: str) -> None:
-        if not data:
-            return
         self._text_parts.append(data)
         self._text_len += len(data)
 
     def handle_endtag(self, tag: str) -> None:
-        name = tag.lower()
         for position in range(len(self._open_tags) - 1, -1, -1):
-            open_tag, is_widget = self._open_tags[position]
-            if open_tag == name:
-                if is_widget:
-                    self._widget_depth = max(0, self._widget_depth - 1)
+            if self._open_tags[position][0] == tag:
                 del self._open_tags[position:]
                 return
 
     def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
-        values = {key.lower(): value or "" for key, value in attrs}
-        name = tag.lower()
-        if name not in _VOID_HTML_TAGS:
+        values = {key: value or "" for key, value in attrs}
+        if tag not in _VOID_HTML_TAGS:
             marker = f"{values.get('class', '')} {values.get('id', '')}".lower()
-            is_widget = any(token in marker for token in _ROTATING_WIDGET_TOKENS)
-            if is_widget:
-                self._widget_depth += 1
-            self._open_tags.append((name, is_widget))
-        if tag.lower() == "meta":
+            self._open_tags.append((tag, any(token in marker for token in _ROTATING_WIDGET_TOKENS)))
+        if tag == "meta":
             property_name = (values.get("property") or values.get("name") or "").lower()
             if property_name in {"og:image", "og:image:url", "og:image:secure_url", "twitter:image"}:
                 self.images.append((values.get("content", ""), property_name, 0, 0, "", self._text_len))
             return
-        if tag.lower() != "img":
+        # A slide in a rotating widget usually shows somebody else, even on the candidate's own page.
+        if tag != "img" or any(is_widget for _, is_widget in self._open_tags):
             return
 
         source = values.get("data-image") or values.get("data-src") or values.get("src") or ""
@@ -118,44 +138,20 @@ class _PageImageParser(HTMLParser):
             height = int(values.get("height", "0"))
         except ValueError:
             width = height = 0
-        if self._widget_depth:
-            # A rotating widget (Ballotpedia's Candidate Connection carousel,
-            # a site slideshow) cycles through OTHER people's photos, so an
-            # <img> inside one is not this candidate's portrait even though it
-            # sits on their own page.  Nebraska's Senate race stored a survey
-            # carousel slide of an unrelated candidate as Dan Osborn's photo.
-            return
         self.images.append((source, "img", width, height, alt, self._text_len))
 
 
 def _fold_accents(value: str) -> str:
-    """Strip diacritics so accented names survive ASCII tokenization.
-
-    Without this, "Peña" tokenizes as "pe" + "a" -- both below the length
-    floor -- so the surname vanishes and every guard that compares names
-    silently passes anything sharing the given name.  tx-house-37-2026 stored a
-    1945 press photo of the actress Lauren Bacall for Lauren B. Peña that way.
-    """
+    """Strip diacritics: ASCII tokenization would otherwise lose a surname such as "Peña"."""
     return "".join(ch for ch in unicodedata.normalize("NFKD", value) if not unicodedata.combining(ch))
 
 
+def _tokens(value: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", _fold_accents(value).lower()))
+
+
 def _name_tokens(candidate_name: str) -> set[str]:
-    return {token for token in re.findall(r"[a-z0-9]+", _fold_accents(candidate_name).lower()) if len(token) >= 3}
-
-
-_NAME_SUFFIXES = frozenset({"jr", "sr", "ii", "iii", "iv", "esq"})
-
-
-def _surname_for_search_match(candidate_name: str) -> Optional[str]:
-    """Lower-cased surname, skipping generational suffixes ("Vicente Gonzalez Jr." -> "gonzalez")."""
-    tokens = [t for t in re.findall(r"[a-z0-9]+", _fold_accents(candidate_name).lower()) if t not in _NAME_SUFFIXES]
-    return tokens[-1] if tokens and len(tokens[-1]) >= 2 else None
-
-
-def _candidate_surname_token(candidate_name: str) -> Optional[str]:
-    """Return the candidate's surname (last name token, by naming convention), or None."""
-    tokens = [t for t in re.findall(r"[a-zA-Z0-9]+", candidate_name) if len(t) >= 3]
-    return tokens[-1].lower() if tokens else None
+    return {token for token in _tokens(candidate_name) if len(token) >= 3}
 
 
 _WIKIMEDIA_NON_CANDIDATE_QUALIFIERS = frozenset(
@@ -163,33 +159,17 @@ _WIKIMEDIA_NON_CANDIDATE_QUALIFIERS = frozenset(
 )
 
 
-# Hosts that serve Wikimedia Commons files (upload. and thumb.wikimedia.org);
-# defined in ``wikimedia_hosts`` so ``image_denylist`` can share it. Use
-# ``is_wikimedia_file_host`` rather than comparing against one host by name.
-_WIKIMEDIA_FILE_HOSTS = WIKIMEDIA_FILE_HOSTS
-
-
 def _is_untrusted_wikimedia_match(url: str, candidate_name: str) -> bool:
-    """True if a Wikimedia file's filename does not match the full name.
-
-    Guards against the same fuzzy-match risk as Wikipedia's opensearch API
-    (e.g. "Sam Mead" resolving to "Sam Mendes"), but for a URL that was
-    already persisted onto the candidate from an earlier run rather than a
-    fresh search result — the existing-URL fast path below would otherwise
-    just re-validate it's still *accessible* without checking it's still the
-    right person.
-    """
-    if _image_host(url) not in _WIKIMEDIA_FILE_HOSTS:
+    """True if a Wikimedia file's name does not name this candidate, or names a performer's or athlete's page."""
+    if not is_wikimedia_file_host(url) or not _name_tokens(candidate_name):
         return False
-    if not _name_tokens(candidate_name):
-        return False
-    url_tokens = _name_tokens(unquote(url))
-    return not _filename_names_candidate(url, candidate_name) or bool(url_tokens & _WIKIMEDIA_NON_CANDIDATE_QUALIFIERS)
+    return not _filename_names_candidate(url, candidate_name) or bool(
+        _name_tokens(unquote(url)) & _WIKIMEDIA_NON_CANDIDATE_QUALIFIERS
+    )
 
 
-# Common English nicknames, so "Senator_Dan_Sullivan" or "Mike_Lawler" still
-# names Daniel S. Sullivan or Michael Lawler.  Prefix forms (dan/daniel) need
-# no entry here.
+# Deliberately narrower than shared.name_variants, whose merged groups would let a photo of
+# Samantha pass for Samuel. Prefix forms (dan/daniel) need no entry.
 _GIVEN_NAME_NICKNAMES = frozenset(
     frozenset(pair)
     for pair in (
@@ -217,6 +197,23 @@ _GIVEN_NAME_NICKNAMES = frozenset(
 )
 
 
+_IMAGE_SUFFIX = re.compile(r"\.(?:avif|bmp|gif|heic|jfif|jpe?g|png|svg|tiff?|webp)$", re.IGNORECASE)
+
+
+def _split_words(basename: str) -> List[str]:
+    """Lower-cased words of a filename, camelCase split, single letters kept."""
+    return [word.lower() for word in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", _IMAGE_SUFFIX.sub("", basename))]
+
+
+def _filename_words(url: str) -> List[str]:
+    return _split_words(_fold_accents(_basename(url)))
+
+
+def _filename_tokens(url: str) -> set[str]:
+    """Filename words plus the unsplit runs, so "McCollum" is found as well as "mc" and "collum"."""
+    return _tokens(_basename(url)) | set(_filename_words(url))
+
+
 def _given_names_match(left: str, right: str) -> bool:
     """True for the same given name, a prefix form of it (dan/daniel), or a known nickname."""
     if left == right:
@@ -226,48 +223,27 @@ def _given_names_match(left: str, right: str) -> bool:
     return frozenset((left, right)) in _GIVEN_NAME_NICKNAMES
 
 
-def _basename_words(url: str) -> List[str]:
-    """Lower-cased words of an image filename, camelCase split, single letters kept."""
-    basename = _fold_accents(unquote(urlparse(url).path).rsplit("/", 1)[-1])
-    words: List[str] = []
-    for chunk in re.split(r"[^A-Za-z]+", basename):
-        if chunk:
-            words.extend(w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", chunk))
-    return words
-
-
 def _filename_names_candidate(url: str, candidate_name: str) -> bool:
     """True if an image filename names this candidate rather than a namesake.
 
-    The surname must appear; a given name must match exactly, as a prefix form
-    or as a nickname; and a lone middle initial beside the surname must not
-    contradict the candidate's own.  va-house-04-2026 stored the actress
-    Kristen Bell for Joan E. Bell (surname only) and the coal executive
-    Robert E. Murray for Robert P. Murray (conflicting initial), while an exact
-    given-name test discarded "Senator_Dan_Sullivan_official" for Daniel S.
-    Sullivan.
+    The surname must appear, with a matching given name, and a lone initial before the
+    surname must be the candidate's own: "Robert_E._Murray" is not Robert P. Murray.
     """
     surname = _candidate_surname(candidate_name)
     if not surname:
         return True
-    basename = _fold_accents(unquote(urlparse(url).path).rsplit("/", 1)[-1]).lower()
-    words = _basename_words(url)
-    file_tokens = set(re.findall(r"[a-z0-9]+", basename)) | set(words)
+    file_tokens = _filename_tokens(url)
     if surname not in file_tokens:
         return False
-    given = [t for t in _name_tokens(candidate_name) if t != surname and t not in _NAME_SUFFIX_TOKENS]
-    if given and not any(_given_names_match(g, token) for g in given for token in file_tokens if token != surname):
+    given = _name_tokens(candidate_name) - _NAME_SUFFIX_TOKENS - {surname}
+    if given and not any(_given_names_match(g, token) for g in given for token in file_tokens - {surname}):
         return False
     mine = _middle_initial(candidate_name)
-    if mine:
-        for index, word in enumerate(words):
-            if word == surname and index >= 1 and len(words[index - 1]) == 1 and words[index - 1] != mine:
-                return False
-    return True
+    words = _filename_words(url)
+    return not mine or all(len(before) != 1 or before == mine for before, word in zip(words, words[1:]) if word == surname)
 
 
-# Words that appear in a Ballotpedia filename without being part of anybody's
-# name, so they must not count toward "this file is named after a person".
+# Photo and CMS jargon: these words must not count toward "this file is named after a person".
 _FILENAME_NON_NAME_TOKENS = frozenset(
     {
         "ballotpedia",
@@ -304,10 +280,6 @@ _FILENAME_NON_NAME_TOKENS = frozenset(
         "rep",
         "sen",
         "gov",
-        # Photo jargon a self-submitting candidate leaves in the filename.
-        # Ballotpedia keeps whatever the uploader's camera roll or CMS called
-        # the file, so "Press-pic-2" and "Screenshot-…-Gallery" were reading as
-        # first/last name pairs and condemning correct portraits.
         "avatar",
         "banner",
         "default",
@@ -332,29 +304,19 @@ _FILENAME_NON_NAME_TOKENS = frozenset(
 
 
 def _filename_person_tokens(url: str) -> List[str]:
-    """Return name-like word tokens from an image filename.
+    """Return the words of an image filename that could be part of a person's name.
 
-    Splits on punctuation and on camelCase runs so "PeteRicketts2015" and
-    "Audrey_Hatch_20240808_095600" both reduce to a first/last name pair.
+    Accents are not folded: the given-name leniency in _is_mismatched_person_filename would widen.
     """
-    basename = unquote(urlparse(url).path).rsplit("/", 1)[-1]
-    basename = re.sub(r"\.[A-Za-z0-9]{2,5}$", "", basename)
-    words: List[str] = []
-    for chunk in re.split(r"[^A-Za-z]+", basename):
-        if not chunk:
-            continue
-        words.extend(re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", chunk))
     return [
-        w.lower()
-        for w in words
-        # A name has a vowel.  Without this, hex runs inside a GUID filename
-        # ("...46bdb6089bbb...") read as two name-like tokens and condemn the
-        # photo.
-        if len(w) >= 3 and w.lower() not in _FILENAME_NON_NAME_TOKENS and re.search(r"[aeiouy]", w, re.I)
+        word
+        for word in _split_words(_basename(url))
+        # The vowel test drops hex runs inside a GUID filename.
+        if len(word) >= 3 and word not in _FILENAME_NON_NAME_TOKENS and re.search(r"[aeiouy]", word)
     ]
 
 
-_NAME_SUFFIX_TOKENS = frozenset({"jnr", "jr", "snr", "sr", "ii", "iii", "iv", "v", "vi"})
+_NAME_SUFFIX_TOKENS = frozenset({"esq", "jnr", "jr", "snr", "sr", "ii", "iii", "iv", "v", "vi"})
 
 
 def _candidate_surname(candidate_name: str) -> Optional[str]:
@@ -373,89 +335,45 @@ def _middle_initial(name: str) -> Optional[str]:
     return middles[0].lower() if len(middles) == 1 else None
 
 
-def _middle_initials_conflict(candidate_name: str, basename: str) -> bool:
-    """True if the file names a namesake distinguished only by middle initial.
-
-    va-house-04-2026 stored the Wikipedia portrait of Robert E. Murray -- the
-    Murray Energy chief executive, who died in 2020 -- for the candidate
-    Robert P. Murray.  Given and family names both matched, so only the middle
-    initial separated a living candidate from a dead coal executive.
-
-    The initial must stand alone as its own word in the filename.  Matching it
-    inside a flattened string reads the "n" of "StevenParsons" as an initial
-    and rejects Steve G. Parsons' own photo.
-    """
+def _names_a_different_middle_initial(url: str, candidate_name: str) -> bool:
+    """True if the file is "First X. Last" for this candidate's first and last names but another initial."""
     mine = _middle_initial(candidate_name)
     if not mine:
         return False
-    name_parts = [p.lower() for p in re.findall(r"[A-Za-z]+", _fold_accents(candidate_name))]
-    first, last = name_parts[0], name_parts[-1]
-    words: List[str] = []
-    for chunk in re.split(r"[^A-Za-z]+", _fold_accents(basename)):
-        if chunk:
-            words.extend(w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", chunk))
-    for index, word in enumerate(words):
-        if word != first or index + 2 >= len(words) + 1:
-            continue
-        rest = words[index + 1 :]
-        if len(rest) >= 2 and len(rest[0]) == 1 and rest[1] == last:
-            return rest[0] != mine
-    return False
+    first = re.findall(r"[a-z]+", _fold_accents(candidate_name).lower())[0]
+    surname = _candidate_surname(candidate_name)
+    words = _filename_words(url)
+    return any(
+        (before, after) == (first, surname) and len(initial) == 1 and initial != mine
+        for before, initial, after in zip(words, words[1:], words[2:])
+    )
 
 
 def _is_mismatched_person_filename(url: str, candidate_name: str) -> bool:
     """True if an image filename is named after a different person.
 
-    Two separate failures motivate this.  Ballotpedia's own markup is not
-    always right: on Dan Osborn's page the Nebraska Senate votebox rendered
-    ``Audrey_Hatch_20240808_095600.jpg`` under ``alt="Image of Dan Osborn"``,
-    so the page vouched for the wrong face.  And a Colorado candidate's photo
-    was served from ``.../advisor/wayne.r.verity/wayne-verity_400x490.jpg`` —
-    an Ameriprise adviser who merely shares a given name with Wayne Thornton.
-
-    So when a filename spells out a full name, the *surname* has to be this
-    candidate's; a shared first name is not enough.  Filenames that name
-    nobody (``IMG-20260117-WA0002``, ``Carl4congress_profile``) are left alone
-    because candidates upload those themselves.
+    The page is not proof: Ballotpedia served ``Audrey_Hatch_20240808_095600.jpg`` under
+    ``alt="Image of Dan Osborn"``.
     """
-    # A conflicting middle initial is checked on every host, and before the
-    # surname match below, because a namesake shares the surname.  It demands
-    # an explicit initial on both sides, so a slogan filename cannot trip it.
-    if _middle_initials_conflict(candidate_name, unquote(urlparse(url).path).rsplit("/", 1)[-1]):
+    if _names_a_different_middle_initial(url, candidate_name):
         return True
-    # Otherwise only Ballotpedia names its files after people by convention.
-    # On an arbitrary campaign host a filename is as likely to be a slogan --
-    # "GrahamforMaine_HeroPhoto.jpg" is Graham Platner's own hero image, and
-    # his surname is nowhere in it.
+    # Only Ballotpedia names files after people by convention; a campaign host's filename
+    # is as likely a slogan ("GrahamforMaine_HeroPhoto.jpg").
     if "ballotpedia" not in url.lower():
         return False
     surname = _candidate_surname(candidate_name)
-    if not surname:
-        return False
     file_tokens = _filename_person_tokens(url)
     # One bare token is too weak a signal to overrule the page it came from.
-    if len(file_tokens) < 2:
+    if not surname or len(file_tokens) < 2:
         return False
-    # Compare against the letters-only filename, not just the split tokens: a
-    # camelCase split fractures "McGuire" into Mc/Guire and drops the two-letter
-    # fragment, which would otherwise condemn every Mc-, Mac-, De- and La- name
-    # in the catalog.
-    flattened = re.sub(r"[^a-z]", "", unquote(urlparse(url).path).rsplit("/", 1)[-1].lower())
-    if surname in flattened:
+    # Joined, because the camelCase split breaks "McGuire" apart.
+    if surname in "".join(_split_words(_basename(url))):
         return False
-    # Candidates upload descriptively named photos of themselves
-    # ("Connie-Centered.png", "IlhanPortrait3.jpg", "meet-paige.jpg").  If the
-    # file names this candidate at all, believe the page it came from.  Match
-    # whole tokens here rather than substrings, so a short given name like
-    # "Dan" cannot be satisfied by "Jordan".
+    # Self-uploads often carry only a given name ("meet-paige.jpg"). Whole tokens, so "Dan" is not found in "Jordan".
     if _name_tokens(candidate_name).intersection(file_tokens):
         return False
-    # Ballotpedia misspells names ("Tom_Periello" for Perriello, "Jessi_Eben"
-    # for Ebben).  Those are still the right person, so allow a near miss --
-    # but only for a surname long enough that proximity means something.
-    if len(surname) >= 5 and any(_within_edit_distance(surname, token, 2) for token in file_tokens):
-        return False
-    return True
+    # Ballotpedia misspells names ("Tom_Periello"); proximity means little for a short surname.
+    return len(surname) < 5 or not any(_within_edit_distance(surname, token, 2) for token in file_tokens)
 
 
 def _within_edit_distance(left: str, right: str, limit: int) -> bool:
@@ -471,9 +389,7 @@ def _within_edit_distance(left: str, right: str, limit: int) -> bool:
     return previous[-1] <= limit
 
 
-# Generic Open-Graph / social-share cards served by data and reference sites
-# (e.g. https://www.fec.gov/static/img/social/fec-data.png) are never a
-# candidate headshot even though they pass the extension check.
+# Site-wide social-share cards, never a portrait even when they pass the extension check.
 _GENERIC_CARD_MARKERS = (
     "/static/img/social",
     "/social/",
@@ -486,11 +402,7 @@ _GENERIC_CARD_MARKERS = (
     "share-card",
     "fb_share",
     "fb-share",
-    # An official site's own meta-tag image is the institution's branding, not a
-    # portrait: tx-house-13-2026 stored jackson.house.gov/images/facebook-meta.jpg
-    # -- the House of Representatives seal -- as Rep. Ronny Jackson's headshot.
-    # `seal` was already a non-photo token, but the *filename* gives nothing away,
-    # so the social-card name itself has to be the signal.
+    # jackson.house.gov/images/facebook-meta.jpg is the House seal.
     "facebook-meta",
     "og-image",
     "og_image",
@@ -499,9 +411,7 @@ _GENERIC_CARD_MARKERS = (
     "social-web",
 )
 
-# Current candidates should never inherit portraits from obituary or memorial
-# repositories.  Those URLs are often valid image files, so reachability alone
-# cannot distinguish the common-name collision from a candidate headshot.
+# Obituary and memorial sites picture namesakes, not current candidates.
 _MEMORIAL_IMAGE_MARKERS = (
     "/obituaries/",
     "/obituary/",
@@ -515,85 +425,7 @@ _MEMORIAL_IMAGE_MARKERS = (
     "dignitymemorial",
 )
 
-# Assets served out of a CMS theme/template directory *may* be site furniture —
-# stock "VOTE" banners, masthead art, decorative headers — shipped with the
-# website template rather than a photo of the candidate.  The directory alone
-# is not enough to judge: WordPress campaign sites routinely serve the real
-# headshot from wp-content/themes/<theme>/, so the filename must also read as
-# furniture before the image is rejected.
-_SITE_THEME_DIR_MARKERS = (
-    "/templates/",
-    "/template/",
-    "/themes/",
-    "/theme/",
-)
-
-# Campaign collateral published alongside a candidate's photos — policy
-# one-pagers, agenda graphics, yard-sign art.  These are legitimate uploads in
-# the site's own media directory, so no path marker separates them from a
-# headshot; only the filename does.
-# Licensed stock libraries.  Their watermarked comps are never a candidate
-# portrait, they are usually a namesake or an unrelated stock model, and
-# republishing one is a licensing problem on top of a factual one.  Twice this
-# session a Getty archive photo was stored as a headshot: a 1947 picture of the
-# jazz singer Mildred Bailey for a candidate named Mildred Hall (matched via
-# "Carnegie HALL"), and a 1989 picture of the British astronaut candidates
-# Helen Sharman and Timothy Mace for a candidate named Tim S. Sharman.
-_STOCK_PHOTO_HOSTS = (
-    "gettyimages.com",
-    "gettyimages.co",
-    "shutterstock.com",
-    "alamy.com",
-    "istockphoto.com",
-    "dreamstime.com",
-    "depositphotos.com",
-    "stock.adobe.com",
-    "123rf.com",
-    "bigstockphoto.com",
-)
-
-
-# Retail product CDNs.  A surname that is also a common noun drags these in:
-# mi-house-13-2026 stored a Home Depot pendant light fixture
-# ("matte-black-rennnsan-pendant-lights-pl8101") as the headshot for a
-# candidate named Raelyn Light, and the surname matched the filename.
-_PRODUCT_IMAGE_HOSTS = (
-    # Crowdfunding platforms serve campaign *graphics* -- a donate banner with
-    # headline text, a QR code and the subject's face in one corner.
-    # mi-house-10-2026 stored a GoFundMe banner advertising a candidate's book
-    # as his headshot.
-    "gofundme.com",
-    "gofund.me",
-    "kickstarter.com",
-    "indiegogo.com",
-    "givebutter.com",
-    "thdstatic.com",
-    "lowes.com",
-    "walmartimages.com",
-    "media-amazon.com",
-    "ssl-images-amazon.com",
-    "ebayimg.com",
-    "wayfair.com",
-    "etsystatic.com",
-    "shopifycdn.com",
-    "cdn.shopify.com",
-    "scene7.com",
-)
-
-
-def _is_product_image(url: str) -> bool:
-    parsed = urlparse(url)
-    host = (parsed.hostname or "").lower()
-    if any(host == m or host.endswith("." + m) or m in host for m in _PRODUCT_IMAGE_HOSTS):
-        return True
-    return "/productimages/" in parsed.path.lower()
-
-
-def _is_stock_photo_host(url: str) -> bool:
-    host = (urlparse(url).hostname or "").lower()
-    return any(host == marker or host.endswith("." + marker) or marker in host for marker in _STOCK_PHOTO_HOSTS)
-
-
+# Policy one-pagers, yard signs and buttons sit beside real photos in a site's media directory.
 _CAMPAIGN_COLLATERAL_TOKENS = (
     "agenda",
     "brochure",
@@ -611,15 +443,59 @@ _CAMPAIGN_COLLATERAL_TOKENS = (
     "-plan-",
     "plan_for",
     "plan-for",
-    "plan_fore",
-    "plan-fore",
 )
 
-# Containers that rotate through several unrelated entries.  An <img> inside
-# one belongs to whichever item the widget happens to show first, which is
-# routinely a different person than the page is about.  Kept deliberately
-# narrow: a plain "sidebar" or "related" block legitimately holds the infobox
-# portrait on Ballotpedia and Wikipedia.
+# A theme directory alone proves nothing: WordPress campaign sites serve real headshots from
+# wp-content/themes/, so the filename must also read as furniture (_SITE_FURNITURE_TOKENS).
+_SITE_THEME_DIR_MARKERS = (
+    "/templates/",
+    "/template/",
+    "/themes/",
+    "/theme/",
+)
+
+# Matched anywhere in the host name, to cover regional and CDN variants.
+_NON_PORTRAIT_HOSTS = (
+    # Licensed stock libraries: namesakes and models, and not ours to republish.
+    "gettyimages.com",
+    "gettyimages.co",
+    "shutterstock.com",
+    "alamy.com",
+    "istockphoto.com",
+    "dreamstime.com",
+    "depositphotos.com",
+    "stock.adobe.com",
+    "123rf.com",
+    "bigstockphoto.com",
+    # Crowdfunding banners.
+    "gofundme.com",
+    "gofund.me",
+    "kickstarter.com",
+    "indiegogo.com",
+    "givebutter.com",
+    # Retail products, matched by surnames that are common nouns (a pendant light for Raelyn Light).
+    "thdstatic.com",
+    "lowes.com",
+    "walmartimages.com",
+    "media-amazon.com",
+    "ssl-images-amazon.com",
+    "ebayimg.com",
+    "wayfair.com",
+    "etsystatic.com",
+    "shopifycdn.com",
+    "cdn.shopify.com",
+    "scene7.com",
+    # U.S. Term Limits pledge cards: captioned graphics, some showing another person or a map.
+    "termlimits.com",
+)
+
+
+def _is_non_portrait_host(url: str) -> bool:
+    host = _image_host(url)
+    return any(marker in host for marker in _NON_PORTRAIT_HOSTS) or "/productimages/" in _url_path(url).lower()
+
+
+# Kept narrow: a "sidebar" or "related" block holds the infobox portrait on Ballotpedia and Wikipedia.
 _ROTATING_WIDGET_TOKENS = (
     "carousel",
     "slideshow",
@@ -661,99 +537,59 @@ _SITE_FURNITURE_TOKENS = (
 )
 
 
-# A CMS's auto-generated filename for an image saved from somewhere else
-# ("download-83.png", "unnamed.jpg", "img_1024.jpeg").  On a news site these
-# are usually article art — a composite of several people, a graphic, a scene
-# — never a portrait tied to one candidate.  Matched on the filename stem
-# alone so a "/downloads/" directory or a candidate actually named e.g.
-# "Imogen" is unaffected, and so dated capture names like the
-# "screenshot-2026-07-30-154741.png" used by newsroom questionnaires still pass.
+# A CMS auto-name ("download-83.png", "unnamed.jpg") is article art, not a portrait tied to a person.
 _GENERIC_CMS_FILENAME_RE = re.compile(r"^(?:download|unnamed|untitled|image|img|photo|picture|file|default)[-_ ]?\d*$")
 
 
 def _looks_like_generic_cms_filename(url: str) -> bool:
-    """True when the filename carries no identity, only a CMS auto-name."""
-    try:
-        path = unquote(urlparse(url).path)
-    except Exception:
-        return False
-    stem = path.rsplit("/", 1)[-1].rsplit(".", 1)[0].strip().lower()
-    if not stem:
-        return False
-    return bool(_GENERIC_CMS_FILENAME_RE.match(stem))
+    return bool(_GENERIC_CMS_FILENAME_RE.match(_basename(url).rsplit(".", 1)[0].strip().lower()))
 
 
 def _looks_like_site_furniture(haystack: str) -> bool:
     """True for template art (a stock banner), not a portrait stored in a theme."""
-    if not any(marker in haystack for marker in _SITE_THEME_DIR_MARKERS):
-        return False
-    return any(token in haystack for token in _SITE_FURNITURE_TOKENS)
+    return any(marker in haystack for marker in _SITE_THEME_DIR_MARKERS) and any(
+        token in haystack for token in _SITE_FURNITURE_TOKENS
+    )
 
 
 def _contains_word(haystack: str, token: str) -> bool:
-    """True if `token` appears in `haystack` other than inside a longer word.
+    """True if `token` appears in lower-case `haystack` and a word (or its plural "s") ends there.
 
-    A plain substring test reads "icon" inside "NikiConforti", "banner" inside
-    "Bannerman" and "seal" inside "Seale", condemning those candidates' own
-    photos.  What separates those from a real hit is the character that
-    *follows*: a lowercase letter means the token is a fragment of a longer
-    word.  Names run on before the token often enough
-    ("halliewebsiteshoffnerhomepage.png") that the preceding character cannot
-    be required to be a boundary.  A plural "s" still counts as the end of the
-    word, so "creamlogos3.png" matches while "Logothetis.jpg" does not.
+    So "icon" is not found in "nikiconforti". Only the end is checked, since names run on
+    before the token ("halliewebsiteshoffnerhomepage.png").
     """
-
-    def _boundary(index: int) -> bool:
-        if index >= len(haystack):
-            return True
-        char = haystack[index]
-        if not (char.isalpha() and char.islower()):
-            return True
-        return char == "s" and not (
-            index + 1 < len(haystack) and haystack[index + 1].isalpha() and haystack[index + 1].islower()
-        )
-
-    return any(_boundary(m.end()) for m in re.finditer(re.escape(token), haystack, re.IGNORECASE))
+    return re.search(rf"{re.escape(token)}s?(?![a-z])", haystack) is not None
 
 
 def _looks_like_non_photo(url: str, alt: str = "") -> bool:
     haystack = unquote(f"{url} {alt}").lower()
-    # Some CMSes join words with "+" ("Social+Share+Card"), so test a variant
-    # with separators unified to "-" as well.
+    # Some CMSes join words with "+" ("Social+Share+Card").
     unified = re.sub(r"[+_\s]+", "-", haystack)
-    if any(_contains_word(haystack, token) or _contains_word(unified, token) for token in _NON_PHOTO_TOKENS):
-        return True
-    if any(marker in haystack for marker in (*_GENERIC_CARD_MARKERS, *_MEMORIAL_IMAGE_MARKERS)):
-        return True
-    if any(token in haystack for token in _CAMPAIGN_COLLATERAL_TOKENS):
-        return True
-    if _looks_like_generic_cms_filename(url):
-        return True
-    if _is_stock_photo_host(url) or _is_product_image(url):
-        return True
-    if _looks_like_archival_photo(url):
-        return True
-    if _is_advocacy_pledge_graphic(url):
-        return True
-    if _is_video_thumbnail(url):
-        return True
-    if _looks_like_ui_icon_asset(url):
-        return True
-    if _is_seo_spam_host(url):
-        return True
-    if _looks_like_social_card(url):
-        return True
-    if _looks_like_banner_crop(url):
-        return True
-    if _is_wikimedia_occupational_namesake(url):
-        return True
-    if _looks_like_endorsement_badge(url):
-        return True
-    return _looks_like_site_furniture(haystack)
+    return (
+        any(_contains_word(haystack, token) or _contains_word(unified, token) for token in _NON_PHOTO_TOKENS)
+        or any(
+            marker in haystack for marker in (*_GENERIC_CARD_MARKERS, *_MEMORIAL_IMAGE_MARKERS, *_CAMPAIGN_COLLATERAL_TOKENS)
+        )
+        or _looks_like_site_furniture(haystack)
+        or any(
+            check(url)
+            for check in (
+                _looks_like_generic_cms_filename,
+                _is_non_portrait_host,
+                _looks_like_archival_photo,
+                _is_video_thumbnail,
+                _looks_like_ui_icon_asset,
+                _is_seo_spam_host,
+                _looks_like_social_card,
+                _looks_like_banner_crop,
+                _is_wikimedia_occupational_namesake,
+                _looks_like_endorsement_badge,
+            )
+        )
+    )
 
 
-# Material Design ships icons at density-independent sizes ("_28dp"), and sites
-# group their social glyphs under a shared directory.
+# Material Design sizes ("linkedin_white_28dp.png") and shared social-glyph directories.
 _UI_ICON_PATTERNS = (
     re.compile(r"_\d{2,3}dp(?:[-_.]|$)"),
     re.compile(r"/(?:sociallinks|social-icons?|icons?)/"),
@@ -761,82 +597,48 @@ _UI_ICON_PATTERNS = (
 
 
 def _looks_like_ui_icon_asset(url: str) -> bool:
-    """True for page furniture the image picker mistook for a portrait.
-
-    IN-04 stored Google's 290-byte white LinkedIn glyph,
-    "ssl.gstatic.com/atari/images/sociallinks/linkedin_white_28dp.png", as
-    David Bokash's headshot -- the "photo" nearest his name on the page was the
-    icon of the link to his profile.
-    """
-    path = unquote(urlparse(url).path).lower()
+    path = _url_path(url).lower()
     return any(pattern.search(path) for pattern in _UI_ICON_PATTERNS)
 
 
-# Indonesian gambling-spam SEO farms recycle image hosts.  "situs" ("site") and
-# these operator names never appear in an English-language campaign photo.
+# Gambling-spam farms recycle image hosts; none of these words appears in a campaign photo's URL.
 _SEO_SPAM_PATTERN = re.compile(r"(?:^|[^a-z])(?:situs|judi|bandar|pkv|sbobet|slot[-_]?gacor)(?:[^a-z]|$)")
 
 
 def _is_seo_spam_host(url: str) -> bool:
-    """True for a photo served from a search-spam farm.
-
-    IN-04 published its incumbent's portrait from
-    "imgstore.io/images/2026/05/26/platform-situs-toto-1.webp" -- an online
-    gambling spam asset, not a photograph of Jim Baird.
-    """
     return bool(_SEO_SPAM_PATTERN.search(unquote(url).lower()))
 
 
 _SOCIAL_CARD_PATTERN = re.compile(
     r"(?:^|[-_.])(?:og[-_]?image|opengraph|social[-_](?:card|share|image)|twitter[-_]card)(?:[-_.]|$)"
 )
-
-
 _SOCIAL_CARD_PATH_PATTERN = re.compile(r"/(?:og|opengraph|social[-_]?card|social[-_]?share)/")
 
 
 def _looks_like_social_card(url: str) -> bool:
-    """True for the Open Graph preview image a site advertises a candidate with.
+    """True for an Open Graph preview card, branding even on the candidate's own domain.
 
-    These live on the candidate's own domain — normally the most trustworthy
-    source — but they are branding, not portraits: CO-06 stored a "RESPECT /
-    RESTORE / REFORM" banner as Samir Witta's headshot, and NY-26 a card that
-    is mostly the words "DENNIS HANNON FOR CONGRESS".
-
-    Card *generators* name the file after the candidate and put the giveaway in
-    the path instead, so both are checked: "linktr.ee/og/image/
-    wingfieldforcongress.jpg" is a Linktree card, and "themidtermproject.org/
-    api/og/candidate/barnett-shafina.png" renders the initials "SB" on a tile
-    where the photograph would be.
+    Card generators name the file after the candidate, so the path is checked too
+    ("linktr.ee/og/image/wingfieldforcongress.jpg").
     """
-    path = unquote(urlparse(url).path).lower()
-    if _SOCIAL_CARD_PATH_PATTERN.search(path):
-        return True
-    return bool(_SOCIAL_CARD_PATTERN.search(path.rsplit("/", 1)[-1]))
+    return bool(
+        _SOCIAL_CARD_PATH_PATTERN.search(_url_path(url).lower()) or _SOCIAL_CARD_PATTERN.search(_basename(url).lower())
+    )
 
 
 _BANNER_DIMENSIONS_PATTERN = re.compile(r"(?:^|[-_])(\d{2,5})x(\d{2,5})(?:[-_.]|$)")
 
 
 def _looks_like_banner_crop(url: str) -> bool:
-    """True when the filename's own dimensions describe a banner, not a portrait.
-
-    A CMS records the crop it produced, so "WebsiteUpdate2-1920x860.jpg" is a
-    page-wide hero strip — CA-44 stored one, a press conference in front of the
-    Capitol, as Nanette Barragan's headshot.  No portrait is twice as wide as
-    it is tall.
-    """
-    basename = unquote(urlparse(url).path).rsplit("/", 1)[-1].lower()
-    match = _BANNER_DIMENSIONS_PATTERN.search(basename)
+    """True when the filename's own dimensions are at least twice as wide as tall ("Update2-1920x860.jpg")."""
+    match = _BANNER_DIMENSIONS_PATTERN.search(_basename(url).lower())
     if not match:
         return False
     width, height = int(match.group(1)), int(match.group(2))
     return bool(height) and width / height >= 2.0
 
 
-# A parenthetical on a Wikimedia file is how MediaWiki disambiguates a name.
-# These qualifiers describe the file, or a politician, so they are not evidence
-# of a namesake.
+# Qualifiers that describe the file or a politician, so are no evidence of a namesake.
 _WIKIMEDIA_SAFE_QUALIFIERS = frozenset(
     {
         "attorney",
@@ -865,105 +667,34 @@ _WIKIMEDIA_SAFE_QUALIFIERS = frozenset(
     }
 )
 
-_US_STATE_WORDS = frozenset(
-    {
-        "alabama",
-        "alaska",
-        "arizona",
-        "arkansas",
-        "california",
-        "carolina",
-        "colorado",
-        "connecticut",
-        "dakota",
-        "delaware",
-        "florida",
-        "georgia",
-        "hampshire",
-        "hawaii",
-        "idaho",
-        "illinois",
-        "indiana",
-        "iowa",
-        "island",
-        "jersey",
-        "kansas",
-        "kentucky",
-        "louisiana",
-        "maine",
-        "maryland",
-        "massachusetts",
-        "mexico",
-        "michigan",
-        "minnesota",
-        "mississippi",
-        "missouri",
-        "montana",
-        "nebraska",
-        "nevada",
-        "ohio",
-        "oklahoma",
-        "oregon",
-        "pennsylvania",
-        "rhode",
-        "tennessee",
-        "texas",
-        "utah",
-        "vermont",
-        "virginia",
-        "washington",
-        "wisconsin",
-        "wyoming",
-        "york",
-    }
-)
+# Distinctive words only: "new" or "west" in a qualifier says nothing about a state.
+_US_STATE_WORDS = frozenset(name.split()[-1].lower() for name in FIFTY_STATES.values())
 
 _PARTY_STATE_TAG = re.compile(r"^[rdi]-[a-z]{2}$")
 
 
 def _is_wikimedia_occupational_namesake(url: str) -> bool:
-    """True for a Wikimedia portrait disambiguated to somebody else's occupation.
+    """True for a Wikimedia file disambiguated to somebody else, e.g. "Ryan_Kelly_(American_football).JPG".
 
-    A shared surname defeats every name check, so the qualifier MediaWiki adds
-    to break the tie is the only signal that the file is a different person:
-    "Eric_Jones_(solo_climber)" was a British mountaineer stored for a CA-04
-    candidate, "Ryan_Kelly_(American_football)" a Colts lineman, and
-    "James_Burke_(science_historian)" the television presenter.
-
-    MediaWiki also breaks ties with a hyphenated suffix rather than a
-    parenthetical, which reads as part of the name to every check here:
-    "Peter_Williams_-_JPS_Norton_cropped.JPG" was a helmeted motorcycle racer
-    stored for a LA-02 candidate.
-
-    Qualifiers carrying a digit ("(119th Congress)", "(1)", "(3x4)", Flickr
-    ids), a party-state tag ("(R-TN)"), or a political/file word are how
-    genuine official portraits are named, so they are left alone.
+    A shared name defeats every other name check, so MediaWiki's qualifier is the only signal.
     """
-    # Files on either file host, plus commons.wikimedia.org/wiki/File: pages.
+    # commons.wikimedia.org serves the File: pages.
     if not (is_wikimedia_file_host(url) or _image_host(url) == "commons.wikimedia.org"):
         return False
-    basename = unquote(urlparse(url).path).rsplit("/", 1)[-1].lower()
-    for qualifier in _wikimedia_qualifiers(basename):
-        if _is_namesake_qualifier(qualifier):
-            return True
-    return False
+    return any(_is_namesake_qualifier(qualifier) for qualifier in _wikimedia_qualifiers(_basename(url).lower()))
 
 
 def _wikimedia_qualifiers(basename: str) -> Iterator[str]:
-    """Yield each disambiguating qualifier MediaWiki appended to a filename."""
-    for match in re.finditer(r"\(([^)]*)\)", basename):
-        yield match.group(1)
+    """Yield each parenthetical or hyphenated ("Peter_Williams_-_JPS_Norton") qualifier in a filename."""
+    yield from re.findall(r"\(([^)]*)\)", basename)
     stem = re.sub(r"\.[a-z0-9]{2,4}$", "", basename)
-    # Strip parentheticals first so " - " inside one is not read as a suffix.
-    stem = re.sub(r"\([^)]*\)", " ", stem)
-    hyphenated = re.search(r"[_ ]-[_ ](.+)$", stem)
+    # Without the parentheticals, so " - " inside one is not read as a suffix.
+    hyphenated = re.search(r"[_ ]-[_ ](.+)$", re.sub(r"\([^)]*\)", " ", stem))
     if hyphenated:
         yield hyphenated.group(1)
 
 
-# Words describing what was done to the file, not who is in it.  They are
-# appended *after* a disambiguating qualifier ("Peter Williams - JPS Norton
-# cropped"), so they must be removed before the qualifier is judged.
+# What was done to the file; these can trail a real qualifier ("- JPS Norton cropped").
 _FILE_PROCESSING_WORDS = frozenset(
     {
         "alt",
@@ -1004,126 +735,56 @@ _FILE_PROCESSING_WORDS = frozenset(
 
 
 def _is_namesake_qualifier(qualifier: str) -> bool:
-    """True when a qualifier describes somebody other than a candidate."""
+    """True when a qualifier describes somebody other than a candidate.
+
+    Official portraits carry digits ("119th Congress"), a party tag ("R-TN") or a political word.
+    """
     inner = qualifier.strip()
-    if any(character.isdigit() for character in inner):
-        return False
-    if _PARTY_STATE_TAG.match(inner):
+    if any(character.isdigit() for character in inner) or _PARTY_STATE_TAG.match(inner):
         return False
     words = set(re.findall(r"[a-z]+", inner)) - _FILE_PROCESSING_WORDS
-    if not words or words & _WIKIMEDIA_SAFE_QUALIFIERS or words & _US_STATE_WORDS:
-        return False
-    return True
+    return bool(words) and not words & (_WIKIMEDIA_SAFE_QUALIFIERS | _US_STATE_WORDS)
 
 
+# Party endorsement seals sit on the candidate's own site beside real portraits.
 _ENDORSEMENT_BADGE_PATTERNS = (
-    # "CAGOP ENDORSED CANDIDATE" seals, and the party-organisation variants of
-    # them, are hosted on the candidate's own site alongside real portraits.
     re.compile(r"(?:^|[-_])[a-z]{2}(?:gop|dems?|dp|rp)[-_](?:endorsed|candidate)(?:[-_.]|$)"),
     re.compile(r"(?:^|[-_])(?:endorsed|endorsement)(?:[-_.]|$)"),
 )
 
 
 def _looks_like_endorsement_badge(url: str) -> bool:
-    """True for party endorsement seals, which carry a logo rather than a face.
-
-    A candidate's own campaign site is normally the most trustworthy source for
-    a headshot, so these graphics slip past every host-based check: CA-38 stored
-    a green "CAGOP ENDORSED CANDIDATE" rosette from ``casasforcongress.com`` as
-    Pedro Casas' portrait.  The badge names a designation, never a person.
-    """
-    basename = unquote(urlparse(url).path).rsplit("/", 1)[-1].lower()
+    basename = _basename(url).lower()
     return any(pattern.search(basename) for pattern in _ENDORSEMENT_BADGE_PATTERNS)
 
 
-# An advocacy group's "thank you for signing the pledge" card is a promotional
-# graphic, never a portrait somebody chose to represent themselves with.
-_PLEDGE_GRAPHIC_HOSTS = frozenset({"termlimits.com", "www.termlimits.com"})
-
-
-def _is_advocacy_pledge_graphic(url: str) -> bool:
-    """True for a campaign-pledge card served by an advocacy organisation.
-
-    U.S. Term Limits publishes one per signatory, always overlaid with "Thank
-    you ... for signing the Term Limits on Congress pledge".  What sits behind
-    the text varies and none of it is usable: NC-13's card was a *map* of the
-    district, TN-01's showed a different person entirely (Cody Cox, a state
-    house candidate), and IL-11's was the right man under heavy branding.
-    """
-    try:
-        return urlparse(url).netloc.lower() in _PLEDGE_GRAPHIC_HOSTS
-    except Exception:
-        return False
-
-
-# A video platform's thumbnail endpoint returns a frame from a video, never a
-# portrait somebody chose to represent themselves with.
+# A video frame matches on its title alone ("CATCHING UP WITH TIM & TEAGAN!") and shows anybody.
 _VIDEO_THUMBNAIL_HOSTS = re.compile(
     r"^(?:i\d*\.ytimg\.com|img\.youtube\.com|vumbnail\.com|(?:i\.)?[a-z0-9-]*\.?vimeocdn\.com)$"
 )
 
 
 def _is_video_thumbnail(url: str) -> bool:
-    """True for a still frame lifted from a video.
-
-    The picker matches on words near the image, so a video *title* containing
-    the candidate's name is enough to select the frame: MI-06 stored an
-    Adelaide Footy League thumbnail, "CATCHING UP WITH TIM & TEAGAN!", for
-    candidate Tim Teagan, and MD-04 and CO-07 stored split-screen podcast
-    thumbnails showing two people.
-    """
-    try:
-        netloc = urlparse(url).netloc.lower()
-    except Exception:
-        return False
-    return bool(_VIDEO_THUMBNAIL_HOSTS.match(netloc))
+    return bool(_VIDEO_THUMBNAIL_HOSTS.match(_image_host(url)))
 
 
 def _looks_like_archival_photo(url: str) -> bool:
-    """True if the filename dates the image to before any current candidate's career.
-
-    A historical namesake is a recurring failure: a 19th-century preacher was
-    stored for Henry Ward III, and a 1945 press photo of the actress Lauren
-    Bacall for Lauren B. Pena.  A pre-1980 year in the filename is archive
-    provenance, never a current campaign portrait.
-    """
-    basename = unquote(urlparse(url).path).rsplit("/", 1)[-1]
+    """True if the filename carries a pre-1980 year, which means a historical namesake."""
     # "-1920w" and "1920x1000" are responsive-image dimensions, not years.
-    years = re.findall(r"(?<![\dxX])(1[89]\d{2})(?![\dwhxWHX])", basename)
-    return any(1800 <= int(year) <= 1979 for year in years)
+    years = re.findall(r"(?<![\dxX])(1[89]\d{2})(?![\dwhxWHX])", _basename(url))
+    return any(int(year) <= 1979 for year in years)
 
 
 def _looks_like_social_profile_avatar(url: str) -> bool:
-    """Return True for small social-network profile avatars worth upgrading.
-
-    A Twitter/X profile image is frequently not a usable candidate portrait —
-    it may be a logo, a family snapshot, or a face obscured by sunglasses and a
-    mask — and it is served at avatar resolution.  It stays usable as a last
-    resort, but a photo published on the candidate's own site or in a local
-    newsroom's candidate questionnaire should outrank it.
-    """
-    try:
-        parsed = urlparse(url)
-    except Exception:
-        return False
-    return parsed.netloc.lower() == "pbs.twimg.com" and "/profile_images/" in unquote(parsed.path).lower()
+    return _image_host(url) == "pbs.twimg.com" and "/profile_images/" in _url_path(url).lower()
 
 
 def _looks_like_govtrack_reference_headshot(url: str) -> bool:
-    """Return True for GovTrack's small legislator headshots worth upgrading."""
-    try:
-        parsed = urlparse(url)
-    except Exception:
-        return False
-    netloc = parsed.netloc.lower()
-    path = unquote(parsed.path).lower()
-    return netloc == "www.govtrack.us" and "/static/legislator-photos/" in path
+    return _image_host(url) == "www.govtrack.us" and "/static/legislator-photos/" in _url_path(url).lower()
 
 
-# Character distances between an image and a mention of the candidate's name in
-# the page's extracted text.  A questionnaire entry (photo, name, answers) sits
-# well inside the "near" window; the "far" window still favours the right half
-# of a two-candidate page over a shared article hero.
+# Characters of page text between an image and the candidate's name. One questionnaire entry
+# fits in "near"; "far" still favours the right half of a two-candidate page.
 _NAME_PROXIMITY_NEAR = 1200
 _NAME_PROXIMITY_FAR = 4000
 
@@ -1133,11 +794,8 @@ def _name_text_offsets(text: str, candidate_name: str) -> List[int]:
     tokens = [token for token in re.findall(r"[A-Za-z0-9]+", candidate_name) if len(token) >= 3]
     if len(tokens) < 2:
         return []
-    pattern = r"\b" + r"\W+(?:\w+\W+){0,2}?".join(re.escape(token) for token in tokens) + r"\b"
-    try:
-        return [match.start() for match in re.finditer(pattern, text, re.IGNORECASE)]
-    except re.error:
-        return []
+    pattern = r"\b" + r"\W+(?:\w+\W+){0,2}?".join(tokens) + r"\b"
+    return [match.start() for match in re.finditer(pattern, text, re.IGNORECASE)]
 
 
 def _extract_page_image_urls(html: str, page_url: str, candidate_name: str) -> List[str]:
@@ -1165,45 +823,31 @@ def _extract_page_image_urls(html: str, page_url: str, candidate_name: str) -> L
         score = (
             50 if source == "og:image" else 45 if source.startswith("og:image") else 35 if source == "twitter:image" else 20
         )
-        score += 25 * len(name_tokens.intersection(re.findall(r"[a-z0-9]+", searchable)))
+        score += 25 * len(name_tokens & _tokens(searchable))
         if "photo" in searchable or "headshot" in searchable or "portrait" in searchable:
             score += 15
         if width >= 600 and height >= 600:
             score += 20
         elif width >= 300 and height >= 300:
             score += 10
-        if source == "img" and width and height and width / max(height, 1) > 3:
+        if source == "img" and width and height and width / height > 3:
             score -= 20
-        # A candidate questionnaire or voter guide covers several people on one
-        # page, and its og:image is a shared article hero that would otherwise
-        # win for every candidate.  Prefer the image printed beside this
-        # candidate's own name.
-        distance = 0
-        if name_offsets:
-            distance = min(abs(offset - text_offset) for offset in name_offsets)
-            if distance <= _NAME_PROXIMITY_NEAR:
-                score += 60
-            elif distance <= _NAME_PROXIMITY_FAR:
-                score += 25
-        # Within the same bucket the image printed closest to this candidate's
-        # name wins, so adjacent entries in one voter guide stay distinct.
+        # A voter guide's og:image is one hero shared by every candidate, so the image printed
+        # nearest this candidate's name has to outrank it.
+        distance = min((abs(offset - text_offset) for offset in name_offsets), default=0)
+        if name_offsets and distance <= _NAME_PROXIMITY_NEAR:
+            score += 60
+        elif name_offsets and distance <= _NAME_PROXIMITY_FAR:
+            score += 25
         ranked.append((score, -distance, -index, url))
 
-    ranked.sort(reverse=True)
-    return [url for _, _, _, url in ranked]
+    return [url for _, _, _, url in sorted(ranked, reverse=True)]
 
 
-# Data / reference / finance sites never host a personal headshot on their
-# pages — their Open-Graph image is a generic site card — so skip them when
-# crawling candidate pages for a photo (Ballotpedia is handled via its own API).
-# Local-newsroom pages that profile the field candidate-by-candidate.  These are
-# often the only published photo of a third-party or write-in candidate, and the
-# URL/title shape is a reliable signal that the page is a per-candidate profile
-# rather than general campaign coverage.
+# Newsroom pages that profile the field one by one, often the only published photo of a minor candidate.
 _CANDIDATE_PROFILE_MARKERS = (
     "meet-the-candidates",
     "meet the candidates",
-    "candidate-questionnaire",
     "questionnaire",
     "voter-guide",
     "voter guide",
@@ -1211,10 +855,9 @@ _CANDIDATE_PROFILE_MARKERS = (
     "who-is-running",
 )
 
+# Reference and finance sites whose page image is a generic card (Ballotpedia has its own lookup).
 _NON_HEADSHOT_HOSTS = (
-    # A financial-adviser profile CDN: co-house-04-2026 stored
-    # ".../advisor/wayne.r.verity/wayne-verity_400x490.jpg" for Wayne
-    # Thornton, an unrelated Ameriprise adviser sharing only a given name.
+    # Financial-adviser profiles: it served "wayne-verity" for Wayne Thornton.
     "ameriprisecontent.com",
     "fec.gov",
     "opensecrets.org",
@@ -1226,6 +869,14 @@ _NON_HEADSHOT_HOSTS = (
 )
 
 
+def _is_crawlable_page(url: Any) -> bool:
+    return (
+        isinstance(url, str)
+        and url.startswith(("http://", "https://"))
+        and not any(host in _image_host(url) for host in _NON_HEADSHOT_HOSTS)
+    )
+
+
 def _candidate_page_urls(candidate: Dict[str, Any]) -> List[str]:
     """Return known candidate pages, preferring candidate-specific profile URLs."""
     name_tokens = _name_tokens(str(candidate.get("name", "")))
@@ -1235,43 +886,27 @@ def _candidate_page_urls(candidate: Dict[str, Any]) -> List[str]:
         pages.append((20, website))
 
     for link in candidate.get("links", []):
-        if not isinstance(link, dict):
+        if not isinstance(link, dict) or not _is_crawlable_page(link.get("url")):
             continue
-        url = link.get("url")
-        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
-            continue
-        if any(host in urlparse(url).netloc.lower() for host in _NON_HEADSHOT_HOSTS):
-            continue
-        parsed_path = unquote(urlparse(url).path).lower()
+        path = _url_path(link["url"]).lower()
         score = 10
-        if link.get("type") == "official" and parsed_path.strip("/"):
+        if link.get("type") == "official" and path.strip("/"):
             score += 20
-        if "/candidate/" in parsed_path or name_tokens.intersection(re.findall(r"[a-z0-9]+", parsed_path)):
+        if "/candidate/" in path or name_tokens & _tokens(path):
             score += 30
-        pages.append((score, url))
+        pages.append((score, link["url"]))
 
     for source in candidate.get("summary_sources", []):
-        if not isinstance(source, dict):
+        if not isinstance(source, dict) or not _is_crawlable_page(source.get("url")):
             continue
-        url = source.get("url")
-        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
-            continue
-        if any(host in urlparse(url).netloc.lower() for host in _NON_HEADSHOT_HOSTS):
-            continue
-        haystack = f"{unquote(urlparse(url).path)} {source.get('title') or ''}".lower()
-        if not any(marker in haystack for marker in _CANDIDATE_PROFILE_MARKERS):
-            continue
-        pages.append((25, url))
+        haystack = f"{_url_path(source['url'])} {source.get('title') or ''}".lower()
+        if any(marker in haystack for marker in _CANDIDATE_PROFILE_MARKERS):
+            pages.append((25, source["url"]))
 
-    deduped: List[str] = []
-    seen: set[str] = set()
+    deduped: Dict[str, str] = {}
     for _, url in sorted(pages, key=lambda item: item[0], reverse=True):
-        normalized = url.rstrip("/")
-        if normalized in seen:
-            continue
-        seen.add(normalized)
-        deduped.append(url)
-    return deduped[:8]
+        deduped.setdefault(url.rstrip("/"), url)
+    return list(deduped.values())[:8]
 
 
 async def _lookup_known_page_image(candidate: Dict[str, Any]) -> Optional[str]:
@@ -1281,36 +916,27 @@ async def _lookup_known_page_image(candidate: Dict[str, Any]) -> Optional[str]:
         async with httpx.AsyncClient(timeout=12, follow_redirects=False, event_hooks=_SSRF_HOOKS) as client:
             for page_url in _candidate_page_urls(candidate):
                 try:
-                    # Streamed with a byte cap (truncated, not rejected: the image
-                    # tags live near the top) and every redirect hop SSRF-validated.
+                    # Truncated at the cap, not rejected: the image tags live near the top.
                     response = await _get_validated(client, page_url, headers=headers, max_bytes=MAX_PAGE_BYTES)
                     response.raise_for_status()
                 except Exception:
                     continue
-                content_type = response.headers.get("content-type", "")
-                if "html" not in content_type.lower():
+                if "html" not in response.headers.get("content-type", "").lower():
                     continue
                 for image_url in _extract_page_image_urls(response.text, str(response.url), candidate.get("name", "")):
-                    accessible, final_url = await _check_url_accessible(image_url)
-                    if accessible:
-                        store_url = final_url if _is_valid_image_url(final_url) else image_url
-                        if _looks_like_govtrack_reference_headshot(store_url):
-                            continue
-                        return store_url
+                    found = await _accessible_image_url(image_url)
+                    if found and not _looks_like_govtrack_reference_headshot(found):
+                        return found
     except Exception as exc:
         logger.debug("Candidate page image lookup failed: %s", exc)
     return None
 
 
-#: Facebook's crawler proxy and CDN redirect shims. ``lookaside.fbsbx.com``
-#: answers ``.../profile_pic.jpg`` with an HTML page, and its URLs expire.
+# Facebook's crawler proxy: answers ".../profile_pic.jpg" with an HTML page, and its URLs expire.
 _EPHEMERAL_IMAGE_HOSTS = ("fbsbx.com",)
 
-#: Partisan voter guides, fundraising platforms and party committees. Their
-#: photos are usually genuine, but a headshot served from iVoterGuide or a
-#: party committee tells the reader whose side the page is on before they
-#: read a word -- audit 4 found seven live. Used only when nothing neutral
-#: (official, campaign, Ballotpedia, Wikimedia, news) can be found.
+# Voter guides, fundraising platforms and party committees: the photo is usually genuine, but its
+# host tells the reader whose side the page is on, so it is used only when nothing neutral exists.
 _PARTISAN_IMAGE_HOSTS = (
     "ivoterguide.com",
     "bluevoterguide.org",
@@ -1335,61 +961,31 @@ _PARTISAN_IMAGE_HOSTS = (
     "rpof.org",
     "rpv.org",
 )
-#: State and county party committees are recognised by how their registrable
-#: domain label *ends*, the same way for both parties: "texasgop", "ncgop",
-#: "nhdems", "texasdemocrats", "georgiademocrat", "nmrepublicans",
-#: "oregonrepublicanparty", "floridademocraticparty". Matching the label's end,
-#: not an arbitrary substring, keeps "demographics" and "goprotect" out.
+# Matched at the end of the domain label ("texasgop", "nhdems"), which keeps "demographics" and "goprotect" out.
 _PARTY_COMMITTEE_LABEL = re.compile(r"(?:gop|dems|democrats|democraticparty|republicans|republicanparty)$")
-#: Singular endings are shared with ordinary words and newspapers ("tandem",
-#: pressdemocrat.com, lebanondemocrat.com), so they count only directly after
-#: a state name or postal code: "azdem", "kydemocrat", "georgiarepublican".
+# Newspapers share the singular endings (pressdemocrat.com), so these count only after a state name or code.
 _STATE_PARTY_SINGULAR_LABEL = re.compile(r"^([a-z]+?)(?:dem|democrat|republican)$")
 _PARTY_COMMITTEE_TLDS = frozenset({"org", "com", "net", "us"})
 
 
 def _is_party_committee_host(host: str) -> bool:
     labels = [label for label in host.split(".") if label]
-    if not labels:
-        return False
-    # The .gop TLD is reserved for Republican party organisations ("michigan.gop").
-    if labels[-1] == "gop":
+    # The .gop TLD is reserved for Republican party organisations.
+    if labels and labels[-1] == "gop":
         return True
     if len(labels) < 2 or labels[-1] not in _PARTY_COMMITTEE_TLDS:
         return False
-    label = labels[-2]
-    if _PARTY_COMMITTEE_LABEL.search(label):
+    if _PARTY_COMMITTEE_LABEL.search(labels[-2]):
         return True
-    singular = _STATE_PARTY_SINGULAR_LABEL.match(label)
-    if singular:
-        prefix = singular.group(1)
-        return prefix in _STATE_NAMES_BY_CODE or prefix in _STATE_NAMES_BY_CODE.values()
-    return False
+    singular = _STATE_PARTY_SINGULAR_LABEL.match(labels[-2])
+    return bool(singular) and singular.group(1) in {*FIFTY_STATES, *_SQUASHED_STATES.values()}
 
 
-def _image_host(url: str) -> str:
-    try:
-        return (urlparse(url).hostname or "").lower()
-    except Exception:
-        return ""
-
-
-def _host_matches(host: str, domains: Tuple[str, ...]) -> bool:
-    return any(host == domain or host.endswith("." + domain) for domain in domains)
-
-
-# Second-level labels under a two-letter country TLD that are a public suffix
-# ("bbc.co.uk", "abc.net.au"), so the registrable domain is one label longer.
 _COUNTRY_SECOND_LEVEL_LABELS = frozenset({"ac", "co", "com", "edu", "gov", "net", "org"})
 
 
 def _registrable_host(url: str) -> str:
-    """Approximate registrable domain of *url*'s host ("cdn.a.com" -> "a.com").
-
-    A deliberately small approximation of the public-suffix rule: the last two
-    labels, or three under a ``co.uk``-style country suffix. Subdomains are a
-    site's own CDN or region shards, so they identify the same site.
-    """
+    """Approximate registrable domain: the last two labels, or three under a "co.uk"-style suffix."""
     labels = [label for label in _image_host(url).split(".") if label]
     if len(labels) >= 3 and len(labels[-1]) == 2 and labels[-2] in _COUNTRY_SECOND_LEVEL_LABELS:
         return ".".join(labels[-3:])
@@ -1397,87 +993,37 @@ def _registrable_host(url: str) -> str:
 
 
 def is_partisan_image_host(url: Any) -> bool:
-    """True when *url* is served by a partisan guide, fundraising platform or party committee."""
     if not isinstance(url, str):
         return False
     host = _image_host(url)
-    return bool(host) and (_host_matches(host, _PARTISAN_IMAGE_HOSTS) or _is_party_committee_host(host))
+    return _host_matches(host, _PARTISAN_IMAGE_HOSTS) or _is_party_committee_host(host)
 
 
 def is_ephemeral_image_host(url: Any) -> bool:
-    """True for redirect-shim and expiring CDN hosts (``lookaside.fbsbx.com``)."""
     return isinstance(url, str) and _host_matches(_image_host(url), _EPHEMERAL_IMAGE_HOSTS)
 
 
 def _is_valid_image_url(url: Any) -> bool:
-    """Return True only if the URL looks like a direct image file, not a web page.
+    """True only if the URL looks like a direct image file, not a web page.
 
-    Deliberately strict: only accepts URLs with known image extensions or from
-    image-serving hosts. Rejects commons.wikimedia.org/wiki/File: page URLs even
-    though they contain 'wikimedia.org' — only upload.wikimedia.org serves files.
+    commons.wikimedia.org/wiki/File: URLs are pages; only the Wikimedia file hosts serve files.
     """
-    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+    if not isinstance(url, str) or not url.startswith(("http://", "https://")) or is_ephemeral_image_host(url):
         return False
     try:
-        parsed = urlparse(url)
-        path = parsed.path.lower()
-
-        if is_ephemeral_image_host(url):
-            return False
-
-        # A headshot is never vector art. SVGs are logos and site icons: one
-        # replaced a working candidate photo with a chatbot widget's turtle
-        # (civoren.com/assistant/turtle.svg). Checked before the host rules,
-        # since upload.wikimedia.org serves party logos as SVG too.
-        if path.rstrip("/").endswith(".svg"):
-            return False
-
-        # File extension check (most reliable signal)
-        if any(path.rstrip("/").endswith(ext) for ext in _IMAGE_EXTENSIONS):
-            return True
-
-        # Wikimedia file hosts always serve image files directly.
-        # Do NOT accept commons.wikimedia.org (file pages) or en.wikipedia.org (articles).
-        if is_wikimedia_file_host(url):
-            return True
-
-        # Ballotpedia stores images under /wiki/images/
-        host = _image_host(url)
-        if _host_matches(host, ("ballotpedia.org",)) and "/wiki/images/" in path:
-            return True
-
-        # Common image CDNs (match the host's domain, not a substring of it)
-        if _host_matches(host, ("cloudfront.net", "githubusercontent.com", "twimg.com", "fbcdn.net", "brightspotcdn.com")):
-            return True
-
-    except Exception:
+        path = urlparse(url).path.lower().rstrip("/")
+    except ValueError:
         return False
-    return False
-
-
-def _serves_a_web_page(response: Any) -> bool:
-    """True only when the response is positively identified as markup, not an image.
-
-    A 200 is not proof a URL is an image. ``lookaside.fbsbx.com`` — Facebook's
-    crawler proxy, which discovery reaches through ``.../profile_pic.jpg`` links
-    that pass every filename check we have — answers HEAD with
-    ``200 content-type: text/html`` and a zero-length body: an HTML redirect
-    shim, not a photo. One of those was stored as a candidate's official
-    headshot on 2026-08-30. Do not "simplify" this back to a status check.
-
-    Deliberately narrow, because the cost of a false reject is a candidate with
-    no photo at all:
-
-    * Only ``text/*`` is rejected. ``binary/octet-stream`` and
-      ``application/octet-stream`` are what several real image CDNs serve, and
-      are accepted.
-    * A missing or empty content-type is accepted. Plenty of hosts omit the
-      header on HEAD, and absence is not evidence.
-    """
-    content_type = (response.headers.get("content-type") or "").strip().lower()
-    if not content_type:
+    # Vector art is a logo or icon. Checked before the hosts: Wikimedia serves party logos as SVG.
+    if path.endswith(".svg"):
         return False
-    return content_type.split(";", 1)[0].strip().startswith("text/")
+    host = _image_host(url)
+    return (
+        path.endswith(_IMAGE_EXTENSIONS)
+        or is_wikimedia_file_host(url)
+        or (_host_matches(host, ("ballotpedia.org",)) and "/wiki/images/" in path)
+        or _host_matches(host, ("cloudfront.net", "githubusercontent.com", "twimg.com", "fbcdn.net", "brightspotcdn.com"))
+    )
 
 
 _IMAGE_MAGIC = (
@@ -1508,493 +1054,264 @@ def sniff_image_bytes(head: bytes) -> Optional[bool]:
 def _content_type_verdict(response: Any) -> Optional[bool]:
     """True for image/*, False for anything that is positively not an image, None when undecided.
 
-    ``binary/octet-stream``, ``application/octet-stream`` and a missing header are
-    undecided: several real image CDNs (CivicEngine among them) serve headshots
-    that way, so the bytes have to decide.
+    Octet-stream and a missing header are undecided: real image CDNs (CivicEngine) serve
+    headshots that way, so the bytes have to decide.
     """
     content_type = (response.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
     if not content_type or content_type in {"binary/octet-stream", "application/octet-stream", "application/binary"}:
         return None
-    if content_type.startswith("image/"):
-        # SVG is markup, and a headshot is never vector art.
-        return content_type != "image/svg+xml"
-    return False
+    return content_type.startswith("image/") and content_type != "image/svg+xml"
+
+
+def _body_verdict(response: Any) -> Optional[bool]:
+    """Judge a byte-range response by its first bytes; None when it carried none."""
+    head = bytes(getattr(response, "content", b"")[:64])
+    return False if head.lstrip()[:1] == b"<" else sniff_image_bytes(head)
 
 
 async def _sniff_url_is_image(client: Any, url: str, headers: Dict[str, str]) -> Optional[bool]:
     """Fetch the first bytes of *url* and sniff them. None when the probe itself fails."""
     try:
-        resp = await client.get(url, headers={**headers, "Range": "bytes=0-63"})
-        if resp is None or getattr(resp, "status_code", 500) >= 400:
+        response = await client.get(url, headers=headers)
+        if response.status_code >= 400:
             return None
-        if _serves_a_web_page(resp):
-            return False
-        content = getattr(resp, "content", b"")
-        if not isinstance(content, (bytes, bytearray)):
-            return None
-        head = bytes(content[:64])
-        if head.lstrip()[:1] == b"<":
-            return False
-        return sniff_image_bytes(head)
+        return False if _content_type_verdict(response) is False else _body_verdict(response)
     except Exception:
         return None
 
 
-def _is_wikimedia_host(url: str) -> bool:
-    """True for *.wikimedia.org / *.wikipedia.org URLs."""
-    try:
-        host = (urlparse(url).hostname or "").lower()
-    except Exception:
-        return False
-    return any(host == root or host.endswith("." + root) for root in ("wikimedia.org", "wikipedia.org"))
-
-
-_RATE_LIMITED_WIKIMEDIA_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg")
 _WIKIMEDIA_HASH_PATH_RE = re.compile(r"/([0-9a-f])/(\1[0-9a-f])/([^/]+)")
 
 
 def _is_rate_limited_wikimedia_file(url: str) -> bool:
     """True if a URL Wikimedia rate-limited (429) is still safe to keep unverified.
 
-    Only an upload.wikimedia.org file path with an image extension qualifies --
-    not an arbitrary *.wikipedia.org article page.  When the path carries
-    Commons' md5 hash folders (``/a/ab/File.jpg``), they must match the md5 of
-    the filename, so a fabricated path is not kept on the strength of a 429.
+    When the path carries Commons' md5 folders (``/a/ab/File.jpg``) they must match the
+    filename, so a fabricated path is not kept on the strength of a 429.
     """
-    try:
-        parsed = urlparse(url)
-    except ValueError:
-        return False
-    if (parsed.hostname or "").lower() != "upload.wikimedia.org":
-        return False
-    path = parsed.path
-    if not path.lower().endswith(_RATE_LIMITED_WIKIMEDIA_EXTENSIONS):
+    path = urlparse(url).path
+    if _image_host(url) != "upload.wikimedia.org" or not path.lower().endswith(_IMAGE_EXTENSIONS):
         return False
     match = _WIKIMEDIA_HASH_PATH_RE.search(path)
-    if match:
-        import hashlib
-
-        filename = unquote(match.group(3)).replace(" ", "_")
-        digest = hashlib.md5(filename.encode("utf-8")).hexdigest()
-        if not digest.startswith(match.group(2)):
-            return False
-    return True
-
-
-def _probe_headers(url: str) -> Dict[str, str]:
-    """User-Agent for probing *url*: Wikimedia's UA policy blocks spoofed browser agents."""
-    return {"User-Agent": _WIKIMEDIA_API_UA if _is_wikimedia_host(url) else _BROWSER_UA}
+    if not match:
+        return True
+    filename = unquote(match.group(3)).replace(" ", "_")
+    return hashlib.md5(filename.encode("utf-8")).hexdigest().startswith(match.group(2))
 
 
 async def _check_url_accessible(url: str) -> Tuple[bool, str]:
-    """Check whether a URL is accessible *and an image*, returning (accessible, final_url).
+    """Check that a URL loads *and is an image*, returning (accessible, final_url after redirects).
 
-    Follows redirects and returns the final URL, which may differ from the input
-    — useful for resolving Wikimedia Special:FilePath redirects to upload URLs.
-
-    Strategy:
-    1. HEAD with browser UA (the policy-compliant bot UA for Wikimedia hosts) —
-       fast, most servers support it.
-    2. If HEAD returns 405/501, fall back to byte-range GET.
-
-    Either way a response that advertises itself as ``text/*`` is rejected; see
-    ``_serves_a_web_page``. A 429 on an upload.wikimedia.org image file counts as
-    accessible but unverified (see ``_is_rate_limited_wikimedia_file``): its
-    files are content-addressed and stable, and 429 is rate limiting, not
-    absence.
+    Status alone is not enough: ``lookaside.fbsbx.com`` answers 200 with an HTML shim. A probe
+    that cannot tell keeps the URL, because a false reject leaves a candidate with no photo.
     """
-    headers = _probe_headers(url)
+    # Wikimedia blocks browser user agents sent by automated clients.
+    on_wikimedia = _host_matches(_image_host(url), ("wikimedia.org", "wikipedia.org"))
+    headers = {"User-Agent": _WIKIMEDIA_API_UA if on_wikimedia else _BROWSER_UA}
+    range_headers = {**headers, "Range": "bytes=0-63"}
     try:
         async with httpx.AsyncClient(timeout=10, follow_redirects=True, event_hooks=_SSRF_HOOKS) as client:
-            resp = await client.head(url, headers=headers)
-            final_url = str(resp.url)
-            if resp.status_code < 400:
-                verdict = _content_type_verdict(resp)
-                if verdict is None:
-                    # No usable content-type: let the bytes decide. A probe that
-                    # fails is no evidence either way, so the URL is kept.
-                    verdict = await _sniff_url_is_image(client, final_url, headers)
-                if verdict is False:
-                    logger.debug("Rejecting %s: served %s, not an image", url, resp.headers.get("content-type"))
-                    return False, url
-                return True, final_url
-            if resp.status_code == 429 and _is_rate_limited_wikimedia_file(final_url):
+            response = await client.head(url, headers=headers)
+            head_refused = response.status_code in (405, 501)
+            if head_refused:
+                response = await client.get(url, headers=range_headers)
+            final_url = str(response.url)
+            if response.status_code == 429 and _is_rate_limited_wikimedia_file(final_url):
                 logger.debug("Wikimedia rate-limited %s (429); keeping it unverified", url)
                 return True, final_url
-            if resp.status_code in (405, 501):
-                resp2 = await client.get(url, headers={**headers, "Range": "bytes=0-63"})
-                if resp2.status_code == 429 and _is_rate_limited_wikimedia_file(str(resp2.url)):
-                    return True, str(resp2.url)
-                if resp2.status_code not in (200, 206) or _serves_a_web_page(resp2):
-                    return False, url
-                verdict = _content_type_verdict(resp2)
-                if verdict is None:
-                    content = getattr(resp2, "content", b"")
-                    head = bytes(content[:64]) if isinstance(content, (bytes, bytearray)) else b""
-                    verdict = False if head.lstrip()[:1] == b"<" else sniff_image_bytes(head)
-                if verdict is False:
-                    return False, url
-                return True, str(resp2.url)
-            return False, url
+            if response.status_code not in (200, 206):
+                return False, url
+            verdict = _content_type_verdict(response)
+            if verdict is None:
+                verdict = (
+                    _body_verdict(response) if head_refused else await _sniff_url_is_image(client, final_url, range_headers)
+                )
+            if verdict is False:
+                logger.debug("Rejecting %s: served %s, not an image", url, response.headers.get("content-type"))
+                return False, url
+            return True, final_url
     except Exception:
         return False, url
 
 
 def _wikimedia_original_image_url(url: str) -> Optional[str]:
-    """Return the original Wikimedia upload URL for thumbnail URLs."""
-    try:
-        parsed = urlparse(url)
-    except Exception:
+    """Return the original Wikimedia upload URL for a thumbnail URL."""
+    if _image_host(url) != "upload.wikimedia.org":
         return None
-    if parsed.netloc.lower() != "upload.wikimedia.org":
-        return None
+    parsed = urlparse(url)
+    # /wikipedia/<project>/thumb/<a>/<ab>/<File>/<width>px-<File>
     parts = parsed.path.split("/")
-    try:
-        thumb_index = parts.index("thumb")
-    except ValueError:
+    if "thumb" not in parts:
         return None
-    if thumb_index < 2 or len(parts) <= thumb_index + 3:
+    index = parts.index("thumb")
+    if index < 2 or len(parts) <= index + 3 or not parts[-2]:
         return None
-    original_parts = parts[:thumb_index] + parts[thumb_index + 1 : -1]
-    if not original_parts or not original_parts[-1]:
-        return None
-    return parsed._replace(path="/".join(original_parts), query="", fragment="").geturl()
+    return parsed._replace(path="/".join(parts[:index] + parts[index + 1 : -1]), query="", fragment="").geturl()
 
 
-#: Width of the stored Wikimedia thumbnail. 250px is one of Wikimedia's standard
-#: thumbnail steps (cached at the edge) and covers the largest avatar the site
-#: draws at 2x. Originals run to 8 MB: audit 4 measured ~24 MB of headshots on
-#: /elections/ shown at 20-64 px.
+# A standard Wikimedia thumbnail step that covers the site's largest avatar at 2x; originals run to 8 MB.
 WIKIMEDIA_THUMB_WIDTH = 250
 _WIKIMEDIA_THUMBABLE = (".jpg", ".jpeg", ".png", ".gif")
 
 
 def wikimedia_thumbnail_url(url: Any, width: int = WIKIMEDIA_THUMB_WIDTH) -> Optional[str]:
-    """The ``/thumb/.../{width}px-File`` form of an upload.wikimedia.org original, or None.
-
-    ``https://upload.wikimedia.org/wikipedia/commons/a/ab/Jane_Doe.jpg`` becomes
-    ``https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Jane_Doe.jpg/250px-Jane_Doe.jpg``.
-    A URL that is already a thumbnail is re-sized to *width*; anything else
-    (another host, an SVG, a TIFF) returns None.
-    """
-    if not isinstance(url, str):
+    """The ``/thumb/.../{width}px-File`` form of an upload.wikimedia.org original or thumbnail, or None."""
+    if not isinstance(url, str) or _image_host(url) != "upload.wikimedia.org":
         return None
-    original = _wikimedia_original_image_url(url) or url
-    try:
-        parsed = urlparse(original)
-    except Exception:
-        return None
-    if parsed.netloc.lower() != "upload.wikimedia.org":
-        return None
-    parts = parsed.path.split("/")
+    parsed = urlparse(_wikimedia_original_image_url(url) or url)
     # /wikipedia/<project>/<a>/<ab>/<File>
-    if len(parts) < 6 or "thumb" in parts:
+    parts = parsed.path.split("/")
+    if len(parts) < 6 or "thumb" in parts or not parts[-1].lower().endswith(_WIKIMEDIA_THUMBABLE):
         return None
-    filename = parts[-1]
-    if not filename or not filename.lower().endswith(_WIKIMEDIA_THUMBABLE):
-        return None
-    thumb_path = "/".join(parts[:3] + ["thumb"] + parts[3:] + [f"{width}px-{filename}"])
+    thumb_path = "/".join(parts[:3] + ["thumb"] + parts[3:] + [f"{width}px-{parts[-1]}"])
     return parsed._replace(path=thumb_path, query="", fragment="").geturl()
 
 
-async def _prefer_wikimedia_thumbnail(candidate: Dict[str, Any], log: Callable[[str, str], None]) -> None:
-    """Store a verified 250px thumbnail in place of a full-size Wikimedia original.
+async def _accessible_image_url(url: str) -> Optional[str]:
+    """Return *url*, or the image file it redirects to, if it loads as an image."""
+    if not _is_valid_image_url(url):
+        return None
+    accessible, final_url = await _check_url_accessible(url)
+    if not accessible:
+        return None
+    return final_url if _is_valid_image_url(final_url) else url
 
-    The original stays when the thumbnail does not resolve -- Wikimedia refuses
-    to "thumbnail" a file narrower than the requested width.
+
+async def _prefer_wikimedia_thumbnail(candidate: Dict[str, Any], log: Callable[[str, str], None]) -> None:
+    """Store a verified thumbnail in place of a full-size Wikimedia original.
+
+    Wikimedia refuses to "thumbnail" a file narrower than the requested width; the original then stays.
     """
-    url = candidate.get("image_url")
-    thumb = wikimedia_thumbnail_url(url)
-    if not thumb or thumb == url:
+    thumb = wikimedia_thumbnail_url(candidate.get("image_url"))
+    if not thumb or thumb == candidate["image_url"]:
         return
-    accessible, final_url = await _check_url_accessible(thumb)
-    if accessible:
-        candidate["image_url"] = final_url if _is_valid_image_url(final_url) else thumb
+    found = await _accessible_image_url(thumb)
+    if found:
+        candidate["image_url"] = found
         log("info", f"  [{candidate.get('name', '')}] Stored Wikimedia {WIKIMEDIA_THUMB_WIDTH}px thumbnail")
 
 
 async def _best_accessible_image_url(url: str) -> Optional[str]:
-    """Return the best accessible direct URL for an image candidate.
+    """Return the best form of *url* that loads as an image, or None.
 
-    For a Wikimedia original, the sized thumbnail is tried first: Wikimedia asks
-    hotlinkers to use thumbnails, and serves them where it throttles originals.
+    A Wikimedia file is tried as a sized thumbnail first: Wikimedia asks hotlinkers to use
+    those, and serves them where it throttles originals.
     """
-    candidates: List[str] = []
-    thumb = wikimedia_thumbnail_url(url)
-    if thumb:
-        candidates.append(thumb)
-    original = _wikimedia_original_image_url(url)
-    if original:
-        candidates.append(original)
-    candidates.append(url)
-
-    seen: set[str] = set()
-    for candidate_url in candidates:
-        if candidate_url in seen or not _is_valid_image_url(candidate_url):
-            continue
-        seen.add(candidate_url)
-        accessible, final_url = await _check_url_accessible(candidate_url)
-        if accessible:
-            return final_url if _is_valid_image_url(final_url) else candidate_url
+    for form in dict.fromkeys((wikimedia_thumbnail_url(url), _wikimedia_original_image_url(url), url)):
+        found = await _accessible_image_url(form) if form else None
+        if found:
+            return found
     return None
 
 
 async def _lookup_wikipedia_image(candidate_name: str, context: str = "") -> Optional[str]:
-    """Query the Wikipedia API to get a candidate's headshot URL.
+    """Return the lead image of the Wikipedia page whose title carries the candidate's full name, or None.
 
-    Uses opensearch to find the best matching page, then pageimages to get the
-    image. Returns a direct upload.wikimedia.org URL, or None if not found.
-
-    If ``context`` is provided (e.g. "Senator Arkansas Republican") it is
-    appended to a second search pass so that a common name like "Mike Johnson"
-    can be disambiguated when the bare-name search returns no thumbnail.
+    The bare name is searched first, then the name with *context* ("Senator Arkansas").
     """
-    # opensearch is a fuzzy/autocomplete match, not an exact lookup — for a name
-    # with no Wikipedia page (common for down-ballot candidates) it can return a
-    # similarly-spelled but unrelated person (e.g. "Sam Mead" -> "Sam Mendes").
-    # Require the candidate's full normalized name to appear in the matched
-    # title before trusting its image. Surname-only matching accepted unrelated
-    # entities such as "Dave Matthews Band" for candidate David Matthews.
+    # opensearch is fuzzy ("Sam Mead" -> "Sam Mendes"), and a surname alone is not enough
+    # ("Dave Matthews Band" for David Matthews).
     candidate_tokens = _name_tokens(candidate_name)
+
+    async def _query(client: httpx.AsyncClient, **params: str) -> Any:
+        response = await client.get(
+            "https://en.wikipedia.org/w/api.php",
+            params={**params, "format": "json"},
+            headers={"User-Agent": _WIKIMEDIA_API_UA},
+        )
+        response.raise_for_status()
+        return response.json()
 
     try:
         async with httpx.AsyncClient(timeout=10, follow_redirects=True, event_hooks=_SSRF_HOOKS) as client:
-
-            async def _search_and_fetch(query: str) -> Optional[str]:
-                search_resp = await client.get(
-                    "https://en.wikipedia.org/w/api.php",
-                    params={
-                        "action": "opensearch",
-                        "search": query,
-                        "limit": "3",
-                        "format": "json",
-                    },
-                    headers={"User-Agent": _WIKIMEDIA_API_UA},
-                )
-                search_resp.raise_for_status()
-                search_data = search_resp.json()
-                titles = search_data[1] if len(search_data) > 1 else []
-                for title in titles:
-                    if candidate_tokens and not candidate_tokens.issubset(_name_tokens(title)):
-                        logger.debug(
-                            "Rejected Wikipedia match %r for candidate %r — full name not present", title, candidate_name
-                        )
+            for query in [candidate_name, f"{candidate_name} {context}"] if context else [candidate_name]:
+                found = await _query(client, action="opensearch", search=query, limit="3")
+                for title in found[1] if len(found) > 1 else []:
+                    if not candidate_tokens <= _name_tokens(title):
+                        logger.debug("Rejected Wikipedia match %r for %r: full name not present", title, candidate_name)
                         continue
-                    img_resp = await client.get(
-                        "https://en.wikipedia.org/w/api.php",
-                        params={
-                            "action": "query",
-                            "titles": title,
-                            "prop": "pageimages",
-                            "pithumbsize": "1000",
-                            "format": "json",
-                            "redirects": "1",
-                        },
-                        headers={"User-Agent": _WIKIMEDIA_API_UA},
+                    data = await _query(
+                        client, action="query", titles=title, prop="pageimages", pithumbsize="1000", redirects="1"
                     )
-                    img_resp.raise_for_status()
-                    data = img_resp.json()
                     for page in data.get("query", {}).get("pages", {}).values():
                         thumb = page.get("thumbnail", {}).get("source", "")
-                        resolved_title = str(page.get("title") or title)
+                        # A redirect can land on another page, so the resolved title is judged again.
+                        title_tokens = _name_tokens(str(page.get("title") or title))
                         if candidate_tokens and (
-                            not candidate_tokens.issubset(_name_tokens(resolved_title))
-                            or _name_tokens(resolved_title) & _WIKIMEDIA_NON_CANDIDATE_QUALIFIERS
+                            not candidate_tokens <= title_tokens or title_tokens & _WIKIMEDIA_NON_CANDIDATE_QUALIFIERS
                         ):
-                            logger.debug(
-                                "Rejected resolved Wikipedia title %r for candidate %r", resolved_title, candidate_name
-                            )
                             continue
-                        if (
-                            thumb
-                            and is_wikimedia_file_host(thumb)
-                            and not _is_untrusted_wikimedia_match(thumb, candidate_name)
-                        ):
+                        if is_wikimedia_file_host(thumb) and not _is_untrusted_wikimedia_match(thumb, candidate_name):
                             return thumb
-                return None
-
-            # First pass: bare name search
-            result = await _search_and_fetch(candidate_name)
-            if result:
-                return result
-
-            # Second pass: name + context to disambiguate (e.g. common names)
-            if context:
-                result = await _search_and_fetch(f"{candidate_name} {context}")
-                if result:
-                    return result
-
     except Exception as e:
         logger.debug("Candidate image lookup failed: %s", e)
     return None
 
 
 async def _lookup_ballotpedia_image(candidate_name: str, state: Optional[str] = None) -> Optional[str]:
-    """Return a Ballotpedia thumbnail URL for *candidate_name*, or None.
-
-    Delegates to the shared :mod:`.ballotpedia` module so all Ballotpedia API
-    logic lives in one place. *state* lets it tell the candidate from a namesake.
-    """
+    """Return a Ballotpedia thumbnail URL, or None. *state* tells the candidate from a namesake."""
     image_url = await _ballotpedia_lookup(candidate_name, state=state)
-    if image_url and _looks_like_non_photo(image_url):
-        return None
-    return image_url
+    return None if image_url and _looks_like_non_photo(image_url) else image_url
 
 
 async def _resolve_wikimedia_commons(url: str) -> Optional[str]:
-    """Convert a commons.wikimedia.org/wiki/File: URL to a direct upload URL.
-
-    Uses the Special:FilePath redirect endpoint which always resolves to the
-    canonical upload.wikimedia.org URL. Returns the upload URL, or None on failure.
-    """
-    if "commons.wikimedia.org/wiki/File:" not in url:
+    """Convert a commons.wikimedia.org/wiki/File: page URL to its direct upload URL, or None."""
+    if _COMMONS_FILE_PAGE not in url:
         return None
     filename = url.split("/wiki/File:", 1)[1]
-    special_url = f"https://commons.wikimedia.org/wiki/Special:FilePath/{filename}"
-    accessible, final_url = await _check_url_accessible(special_url)
-    if accessible and is_wikimedia_file_host(final_url):
-        return final_url
-    return None
+    accessible, final_url = await _check_url_accessible(f"https://commons.wikimedia.org/wiki/Special:FilePath/{filename}")
+    return final_url if accessible and is_wikimedia_file_host(final_url) else None
 
 
 async def _lookup_serper_image(
     candidate_name: str, context: Optional[str] = None, run_budget: RunBudget | None = None
 ) -> Optional[str]:
-    """Search for a candidate headshot via Searlo image search, ranked by relevance.
-
-    Runs a few query variants, scores each result by how strongly its title/source
-    references the candidate (to avoid generic party graphics or the wrong person),
-    prefers portrait-shaped images, then returns the best accessible one.
-    """
+    """Return the best-matching accessible photo from Searlo image search, or None."""
     name_tokens = _name_tokens(candidate_name)
-    surname = _surname_for_search_match(candidate_name)
-    queries: List[str] = []
+    surname = _candidate_surname(candidate_name)
+    queries = [f"{candidate_name} candidate portrait", candidate_name]
     if context:
-        queries.append(f"{candidate_name} {context} headshot")
-    queries.append(f"{candidate_name} candidate portrait")
-    queries.append(candidate_name)
+        queries.insert(0, f"{candidate_name} {context} headshot")
 
-    scored: List[Tuple[int, str]] = []
-    seen: set[str] = set()
+    scored: Dict[str, int] = {}
     try:
         for query in queries:
-            results = await _serper_image_search(query, num_results=10, run_budget=run_budget)
-            for r in results:
-                if not isinstance(r, dict):
+            for result in await _serper_image_search(query, num_results=10, run_budget=run_budget):
+                img_url = result.get("imageUrl")
+                if not _is_valid_image_url(img_url) or img_url in scored:
                     continue
-                img_url = r.get("imageUrl")
-                if not isinstance(img_url, str) or img_url in seen:
+                title, page_url = str(result.get("title") or ""), unquote(str(result.get("url") or ""))
+                if (
+                    _looks_like_non_photo(img_url, title)
+                    or any(marker in page_url.lower() for marker in _MEMORIAL_IMAGE_MARKERS)
+                    or _is_rejected_candidate_image(img_url, candidate_name)
+                ):
                     continue
-                seen.add(img_url)
-                meta = f"{r.get('title', '')} {r.get('source', '')} {r.get('link', '') or r.get('domain', '')}"
-                if not _is_valid_image_url(img_url) or _looks_like_non_photo(img_url, meta):
+                described = _tokens(title)
+                # A page address is full of places ("/bell-county-fair"), so it counts only with the full name.
+                if name_tokens and name_tokens <= _tokens(page_url):
+                    described |= _tokens(page_url)
+                if surname and surname not in described | _tokens(unquote(img_url)):
                     continue
-                if _is_rejected_candidate_image(img_url, candidate_name):
-                    # A namesake's file: va-house-04-2026 took the actress Kristen
-                    # Bell's Wikimedia portrait for Joan E. Bell on surname alone.
-                    continue
-                meta_tokens = set(re.findall(r"[a-z0-9]+", _fold_accents(meta).lower()))
-                url_tokens = set(re.findall(r"[a-z0-9]+", _fold_accents(unquote(img_url)).lower()))
-                if surname and surname not in meta_tokens | url_tokens:
-                    # Nothing ties the image to this candidate. OH-Gov's Ron Ula was
-                    # given a Washington Times "Immigration_Florida" news photo.
-                    continue
-                overlap = len(name_tokens & meta_tokens)
-                score = overlap * 10
-                if is_partisan_image_host(img_url):
-                    # Ranked below any neutral hit, so it is chosen only when nothing else resolves.
-                    score -= 100
-                try:
-                    width = int(r.get("imageWidth") or 0)
-                    height = int(r.get("imageHeight") or 0)
-                except (TypeError, ValueError):
-                    width = height = 0
-                if width and height:
-                    ratio = width / max(height, 1)
-                    if 0.6 <= ratio <= 1.4:  # portrait/square headshot shape
-                        score += 4
-                    elif ratio > 2.5 or ratio < 0.35:  # banner / sliver
-                        score -= 6
-                    if width < 200 or height < 200:
-                        score -= 4
-                scored.append((score, img_url))
-            # A result whose title/source names the candidate is a strong hit; stop early.
-            if any(s >= 10 for s, _ in scored):
+                # A partisan host ranks below any neutral hit.
+                scored[img_url] = 10 * len(name_tokens & described) - (100 if is_partisan_image_host(img_url) else 0)
+            if any(score >= 10 for score in scored.values()):
                 break
 
-        for _, img_url in sorted(scored, key=lambda item: item[0], reverse=True):
-            accessible, final_url = await _check_url_accessible(img_url)
-            if accessible:
-                return final_url if _is_valid_image_url(final_url) else img_url
+        for img_url in sorted(scored, key=scored.__getitem__, reverse=True):
+            found = await _accessible_image_url(img_url)
+            if found:
+                return found
     except Exception as e:
         logger.debug("Image search fast path failed: %s", e)
     return None
 
 
-# News outlets are named after the state they cover, so one covering a
-# *different* state is reporting on a different person.  tn-house-07-2026
-# stored media.newjerseyglobe.com's 2021 photo of a Mercer County, New Jersey
-# commissioner named Andrew Koontz for the Tennessee candidate of that name.
-# Only full state names are matched: two-letter abbreviations collide with
-# ordinary words ("la" inside "lailluminator.com").  Longest first, so
-# "westvirginia" is not read as "virginia".
-_STATE_NAMES_BY_CODE = {
-    "al": "alabama",
-    "ak": "alaska",
-    "az": "arizona",
-    "ar": "arkansas",
-    "ca": "california",
-    "co": "colorado",
-    "ct": "connecticut",
-    "de": "delaware",
-    "fl": "florida",
-    "ga": "georgia",
-    "hi": "hawaii",
-    "id": "idaho",
-    "il": "illinois",
-    "in": "indiana",
-    "ia": "iowa",
-    "ks": "kansas",
-    "ky": "kentucky",
-    "la": "louisiana",
-    "me": "maine",
-    "md": "maryland",
-    "ma": "massachusetts",
-    "mi": "michigan",
-    "mn": "minnesota",
-    "ms": "mississippi",
-    "mo": "missouri",
-    "mt": "montana",
-    "ne": "nebraska",
-    "nv": "nevada",
-    "nh": "newhampshire",
-    "nj": "newjersey",
-    "nm": "newmexico",
-    "ny": "newyork",
-    "nc": "northcarolina",
-    "nd": "northdakota",
-    "oh": "ohio",
-    "ok": "oklahoma",
-    "or": "oregon",
-    "pa": "pennsylvania",
-    "ri": "rhodeisland",
-    "sc": "southcarolina",
-    "sd": "southdakota",
-    "tn": "tennessee",
-    "tx": "texas",
-    "ut": "utah",
-    "vt": "vermont",
-    "va": "virginia",
-    "wa": "washington",
-    "wv": "westvirginia",
-    "wi": "wisconsin",
-    "wy": "wyoming",
-}
-_STATE_NAMES_LONGEST_FIRST = sorted(set(_STATE_NAMES_BY_CODE.values()), key=len, reverse=True)
+# As state outlets spell them ("newjerseyglobe.com"); two-letter codes collide with ordinary words.
+# DC is absent: its own papers are named "Washington...".
+_SQUASHED_STATES = {code: name.replace(" ", "").lower() for code, name in FIFTY_STATES.items()}
 
 
-# National outlets whose domain starts with a state or city word. They cover
-# every state, so the host says nothing about whose politicians they picture.
 _NATIONAL_OUTLETS_NAMED_FOR_A_PLACE = frozenset(
     {
         "kansascity",
@@ -2013,55 +1330,58 @@ _NATIONAL_OUTLETS_NAMED_FOR_A_PLACE = frozenset(
 
 
 def _host_names_another_state(url: str, race_id: Optional[str], candidate_name: str = "") -> bool:
-    """True if the image host is named for a state other than the race's.
+    """True if the image host is another state's outlet, which pictures that state's politicians.
 
-    A state outlet's name *starts* with the state ("newjerseyglobe",
-    "texastribune"); a state name inside a word does not make one. National
-    outlets that start with a state or city word are allowed, and so is a host
-    containing the candidate's surname, which is the candidate's own site
-    ("virginiafoxx.com" for Rep. Virginia Foxx of North Carolina).
+    A host containing the candidate's surname is their own site ("virginiafoxx.com" in North Carolina).
     """
-    if not race_id:
-        return False
-    own = _STATE_NAMES_BY_CODE.get(race_id.split("-", 1)[0].lower())
+    own = _SQUASHED_STATES.get((race_id or "").split("-", 1)[0].lower())
     if not own:
         return False
-    # Only the registrable domain: a CDN encodes its data-centre region in a
-    # subdomain, and "bloximages.newyork1.vip.townnews.com" is TownNews'
-    # infrastructure serving a Florida paper, not a New York outlet.
+    # Only the registrable domain: a CDN names its region in a subdomain ("bloximages.newyork1.vip.townnews.com").
     label = re.sub(r"[^a-z]", "", _registrable_host(url).split(".", 1)[0])
-    if not label or label in _NATIONAL_OUTLETS_NAMED_FOR_A_PLACE:
+    surname = _candidate_surname(candidate_name) or ""
+    if label in _NATIONAL_OUTLETS_NAMED_FOR_A_PLACE or (len(surname) >= 3 and surname in label):
         return False
-    surname = re.sub(r"[^a-z]", "", _candidate_surname(candidate_name) or "")
-    if len(surname) >= 3 and surname in label:
-        return False
-    for state in _STATE_NAMES_LONGEST_FIRST:
-        if label.startswith(state):
-            return state != own
-    return False
+    return any(label.startswith(state) and state != own for state in _SQUASHED_STATES.values())
+
+
+def _rejection_reason(url: str, candidate_name: str, race_id: Optional[str] = None) -> Optional[str]:
+    """Why *url* must never be shown for this candidate, or None. *race_id* adds the host's state check."""
+    if is_denied_image(url):
+        return "was rejected by a human audit"
+    if _looks_like_non_photo(url):
+        return "is not a portrait of a candidate"
+    if _is_mismatched_person_filename(url, candidate_name) or _is_untrusted_wikimedia_match(url, candidate_name):
+        return "is filed under another person's name"
+    if _host_names_another_state(url, race_id, candidate_name):
+        return "is hosted by another state's outlet"
+    return None
 
 
 def _is_rejected_candidate_image(url: str, candidate_name: str) -> bool:
-    """Apply both generic and candidate-aware guards to a resolved image URL."""
-    return (
-        is_denied_image(url)
-        or _looks_like_non_photo(url)
-        or _is_mismatched_person_filename(url, candidate_name)
-        or _is_untrusted_wikimedia_match(url, candidate_name)
-    )
+    return _rejection_reason(url, candidate_name) is not None
+
+
+def _last_resort_reason(url: str) -> Optional[str]:
+    """Why *url*, though the right person, is used only when nothing better exists, or None."""
+    if _looks_like_govtrack_reference_headshot(url):
+        return "is a low-resolution reference photo"
+    if _looks_like_social_profile_avatar(url):
+        return "is a social profile avatar"
+    if is_partisan_image_host(url):
+        return "is hosted by a partisan guide or party site"
+    return None
 
 
 def _is_congress_portrait(url: str) -> bool:
     """True for a Bioguide portrait (``bioguide.congress.gov`` or the unitedstates.github.io mirror)."""
     host = _image_host(url)
     if host == "unitedstates.github.io":
-        return unquote(urlparse(url).path).lower().startswith("/images/congress/")
+        return _url_path(url).lower().startswith("/images/congress/")
     return _host_matches(host, ("bioguide.congress.gov",))
 
 
-# The unitedstates/congress-legislators roster, which names every member of
-# Congress by Bioguide ID.  Current members are a small file; the historical
-# one (~1.5 MB) covers former members running again.
+# Every member of Congress by Bioguide ID; the historical file covers former members running again.
 _LEGISLATOR_ROSTER_URLS = (
     "https://unitedstates.github.io/congress-legislators/legislators-current.csv",
     "https://unitedstates.github.io/congress-legislators/legislators-historical.csv",
@@ -2072,9 +1392,6 @@ _bioguide_members: Optional[Dict[str, Dict[str, str]]] = None
 
 async def _fetch_bioguide_members() -> Dict[str, Dict[str, str]]:
     """Fetch {bioguide_id: name fields} for every current and former member; {} on failure."""
-    import csv
-    import io
-
     members: Dict[str, Dict[str, str]] = {}
     try:
         async with httpx.AsyncClient(timeout=15.0, follow_redirects=True, event_hooks=_SSRF_HOOKS) as client:
@@ -2088,55 +1405,42 @@ async def _fetch_bioguide_members() -> Dict[str, Dict[str, str]]:
                             key: str(row.get(key) or "").strip()
                             for key in ("first_name", "middle_name", "last_name", "nickname")
                         }
-    except Exception as exc:  # network failure is logged and tolerated
+    except Exception as exc:
         logger.info("Bioguide member roster unavailable (%s); congressional portraits stay incumbent-only", exc)
         return {}
     return members
 
 
 async def _bioguide_member_names() -> Dict[str, Dict[str, str]]:
-    """Return the Bioguide member roster, fetched once per process."""
+    """Return the Bioguide member roster, fetched once per process. A failed fetch is not cached."""
     global _bioguide_members
-    if _bioguide_members is None:
-        members = await _fetch_bioguide_members()
-        if not members:
-            return {}  # Do not cache a failed fetch; the incumbent-only rule still applies.
-        _bioguide_members = members
+    if not _bioguide_members:
+        _bioguide_members = await _fetch_bioguide_members()
     return _bioguide_members
 
 
 def _bioguide_id(url: str) -> Optional[str]:
     """The Bioguide ID a congressional portrait URL is keyed by, else None."""
-    if not _is_congress_portrait(url):
-        return None
-    stem = re.sub(r"\.[A-Za-z0-9]{2,5}$", "", unquote(urlparse(url).path).rsplit("/", 1)[-1]).strip().upper()
-    return stem if _BIOGUIDE_ID_RE.match(stem) else None
+    stem = _basename_stem(url).upper()
+    return stem if _is_congress_portrait(url) and _BIOGUIDE_ID_RE.match(stem) else None
 
 
 def _candidate_is_bioguide_member(candidate_name: str, member: Dict[str, str]) -> bool:
     """True if *candidate_name* names this Bioguide member (surname, given name/nickname, middle initial)."""
     surname = _candidate_surname(candidate_name)
-    member_surname = _candidate_surname(member.get("last_name", ""))
-    if not surname or surname != member_surname:
+    if not surname or surname != _candidate_surname(member.get("last_name", "")):
         return False
-    parts = [t.lower() for t in re.findall(r"[A-Za-z]+", _fold_accents(candidate_name))]
-    parts = [t for t in parts if t not in _NAME_SUFFIX_TOKENS]
-    if len(parts) < 2:
-        return False
-    given = parts[0]
-    member_given = [
-        t.lower()
-        for key in ("first_name", "nickname", "middle_name")
-        for t in re.findall(r"[A-Za-z]+", _fold_accents(member.get(key, "")))
-        if len(t) >= 2
-    ]
-    if not any(_given_names_match(given, other) for other in member_given):
+    parts = re.findall(r"[a-z]+", _fold_accents(candidate_name).lower())
+    parts = [part for part in parts if part not in _NAME_SUFFIX_TOKENS]
+    member_given = re.findall(
+        r"[a-z]{2,}",
+        _fold_accents(" ".join(member.get(key, "") for key in ("first_name", "nickname", "middle_name"))).lower(),
+    )
+    if len(parts) < 2 or not any(_given_names_match(parts[0], other) for other in member_given):
         return False
     mine = _middle_initial(candidate_name)
     member_middle = _fold_accents(member.get("middle_name", "")).strip().lower()
-    if mine and member_middle and member_middle[0] != mine:
-        return False
-    return True
+    return not mine or not member_middle or member_middle[0] == mine
 
 
 def _is_wrong_candidate_for_race(
@@ -2148,33 +1452,20 @@ def _is_wrong_candidate_for_race(
 ) -> Optional[str]:
     """Return why a newly found photo belongs to someone else in the race, else None.
 
-    ny-house-05-2026 gave the challenger George Marsh the Bioguide portrait
-    M001137 -- incumbent Gregory Meeks -- from a page covering both of them.
-    Only a member of Congress has a Bioguide portrait, and an opponent's
-    current photo is never this candidate's.
-
-    A non-incumbent may still be a member of Congress -- a House member
-    running statewide (Haley Stevens, Andy Barr) or a former member -- so a
-    Bioguide portrait is accepted when *bioguide_members* names this
-    candidate as the member behind that ID.
+    ny-house-05-2026 gave a challenger the incumbent's Bioguide portrait from a page covering
+    both, so a non-incumbent gets one only when *bioguide_members* names them as that member.
     """
     identity = _image_identity(url)
-    for other in other_images:
-        if other and (other == url or (identity and _image_identity(other) == identity)):
-            return "is another candidate's current image"
+    if any(other == url or (identity and _image_identity(other) == identity) for other in other_images if other):
+        return "is another candidate's current image"
     if _is_congress_portrait(url) and not candidate.get("incumbent"):
-        bioguide_id = _bioguide_id(url)
-        member = (bioguide_members or {}).get(bioguide_id or "")
+        member = (bioguide_members or {}).get(_bioguide_id(url) or "")
         if not member or not _candidate_is_bioguide_member(str(candidate.get("name") or ""), member):
             return "is a congressional portrait, but this candidate is not an incumbent"
-        # An opponent with the member's name keeps the portrait ambiguous.
         if any(other and _candidate_is_bioguide_member(other, member) for other in other_names):
             return "is a congressional portrait that also names another candidate in this race"
-    # Two candidates sharing given name and surname ("Daniel S. Sullivan",
-    # "Dan J. Sullivan") cannot be told apart by a Wikimedia filename that names
-    # no middle initial, so neither may take it as a new photo.  An existing
-    # photo is unaffected: it is never checked here.
-    if _image_host(url) in _WIKIMEDIA_FILE_HOSTS and any(
+    # "Senator_Dan_Sullivan.jpg" cannot tell Daniel S. Sullivan from Dan J. Sullivan.
+    if is_wikimedia_file_host(url) and any(
         _candidate_surname(other) and _filename_names_candidate(url, other) for other in other_names
     ):
         return "names another candidate in this race as well"
@@ -2202,220 +1493,70 @@ async def _resolve_single_image(
     """
     log = make_logger(on_log)
     name = candidate.get("name", "unknown")
-    current_url = candidate.get("image_url") or None  # Treat "" and None identically
-    low_resolution_fallback: Optional[str] = None
 
-    async def _new_image_rejected(url: Optional[str], source: str) -> bool:
-        """Apply the candidate-aware guards to a newly found photo, logging a refusal."""
-        if not url:
-            return False
-        if _is_rejected_candidate_image(url, name):
-            log("info", f"  [{name}] {source} image is filed under another person's name or is not a portrait - skipping it")
-            return True
-        bioguide_members = None
-        if _is_congress_portrait(url) and not candidate.get("incumbent"):
-            bioguide_members = await _bioguide_member_names()
-        reason = _is_wrong_candidate_for_race(url, candidate, other_images, other_names, bioguide_members)
+    async def _refused(url: str, source: str) -> bool:
+        """Apply every identity guard to a newly found photo, logging a refusal."""
+        reason = _rejection_reason(url, name)
+        if not reason:
+            needs_roster = _is_congress_portrait(url) and not candidate.get("incumbent")
+            members = await _bioguide_member_names() if needs_roster else None
+            reason = _is_wrong_candidate_for_race(url, candidate, other_images, other_names, members)
         if reason:
             log("info", f"  [{name}] {source} image {reason} - skipping it")
-            return True
-        return False
+        return reason is not None
 
-    # Normalise empty string to None
-    if not current_url:
-        candidate["image_url"] = None
-
-    if current_url and is_denied_image(current_url):
-        log("info", f"  [{name}] Existing image was rejected by a human audit - discarding and re-searching")
-        candidate["image_url"] = None
-        current_url = None
-
-    if current_url and _looks_like_govtrack_reference_headshot(current_url):
-        low_resolution_fallback = current_url
-        candidate["image_url"] = None
-        current_url = None
-        log("info", f"  [{name}] Existing image is a low-resolution reference photo - searching for better")
-
-    if current_url and _looks_like_social_profile_avatar(current_url):
-        low_resolution_fallback = current_url
-        candidate["image_url"] = None
-        current_url = None
-        log("info", f"  [{name}] Existing image is a social profile avatar - searching for a better portrait")
-
-    if current_url and is_partisan_image_host(current_url):
-        # Kept only as a last resort, like a low-resolution reference photo.
-        low_resolution_fallback = low_resolution_fallback or current_url
-        candidate["image_url"] = None
-        current_url = None
-        log("info", f"  [{name}] Existing image is hosted by a partisan guide or party site - searching for a neutral source")
-
-    if current_url and _host_names_another_state(current_url, race_id, name):
-        log(
-            "info",
-            f"  [{name}] Existing image is hosted by another state's outlet - discarding and re-searching",
-        )
-        candidate["image_url"] = None
-        current_url = None
-
-    if current_url and _is_mismatched_person_filename(current_url, name):
-        log(
-            "info",
-            f"  [{name}] Existing Ballotpedia image is filed under another person's name - discarding and re-searching",
-        )
-        candidate["image_url"] = None
-        current_url = None
-
-    if current_url and _is_untrusted_wikimedia_match(current_url, name):
-        log(
-            "info",
-            f"  [{name}] Existing Wikimedia image's filename doesn't match this candidate's surname - discarding and re-searching",
-        )
-        candidate["image_url"] = None
-        current_url = None
-
-    if current_url and _looks_like_non_photo(current_url):
-        log(
-            "info",
-            f"  [{name}] Existing image is not a portrait of a candidate - discarding and re-searching",
-        )
-        candidate["image_url"] = None
-        current_url = None
-
-    # Commons file-page URL: resolve via Special:FilePath redirect
-    if current_url and "commons.wikimedia.org/wiki/File:" in current_url:
-        log("info", f"  [{name}] Commons page URL detected — resolving via Special:FilePath")
-        direct = await _resolve_wikimedia_commons(current_url)
-        if direct and not _is_rejected_candidate_image(direct, name):
-            candidate["image_url"] = direct
-            log("info", f"  [{name}] Commons resolved → {direct[:80]}")
-            return
-        if direct:
-            log(
-                "info",
-                f"  [{name}] Commons resolved to a rejected or mismatched portrait ({direct[:60]}) — searching for replacement",
-            )
-        else:
-            log("info", f"  [{name}] Commons resolution failed — will search for replacement")
-        candidate["image_url"] = None
-        current_url = None
-
-    # Validate existing URL (extension / host check + live HEAD request)
+    current_url = candidate.get("image_url") or None
+    last_resort: Optional[str] = None
+    problem: Optional[str] = "is missing"
     if current_url:
-        if _is_valid_image_url(current_url) and not _looks_like_non_photo(current_url):
-            log("info", f"  [{name}] Checking URL accessibility: {current_url[:80]}")
+        problem = _rejection_reason(current_url, name, race_id)
+        if not problem and _COMMONS_FILE_PAGE in current_url:
+            current_url = await _resolve_wikimedia_commons(current_url)
+            problem = _rejection_reason(current_url, name, race_id) if current_url else "is an unresolvable Commons page"
+    if current_url and not problem:
+        problem = _last_resort_reason(current_url)
+        if problem:
+            last_resort = current_url
+        else:
             best_url = await _best_accessible_image_url(current_url)
             if best_url:
                 candidate["image_url"] = best_url
-                if best_url != current_url:
-                    log("info", f"  [{name}] URL upgraded to better form: {best_url[:80]}")
-                else:
-                    log("info", f"  [{name}] URL OK - keeping existing image")
+                log("info", f"  [{name}] Keeping existing image: {best_url[:80]}")
                 return
-            accessible, final_url = await _check_url_accessible(current_url)
-            if accessible:
-                if final_url != current_url and _is_valid_image_url(final_url):
-                    candidate["image_url"] = final_url
-                    log("info", f"  [{name}] URL redirected to better form → {final_url[:80]}")
-                else:
-                    log("info", f"  [{name}] URL OK — keeping existing image")
-                return
-            log("info", f"  [{name}] URL is dead (HTTP error or timeout) — searching for replacement")
+            problem = "is dead or not a direct image file"
+    candidate["image_url"] = None
+    log("info", f"  [{name}] Existing image {problem} - searching")
+
+    context = " ".join(part for part in (jurisdiction, office) if part)
+    # (source, lookup, whether the lookup already checked that the photo loads). Ballotpedia comes
+    # before Wikipedia, whose famous namesakes outrank a down-ballot candidate.
+    lookups: Tuple[Tuple[str, Callable, bool], ...] = (
+        ("Ballotpedia", lambda: _lookup_ballotpedia_image(name, state=state_name_in_text(jurisdiction)), False),
+        ("Wikipedia", lambda: _lookup_wikipedia_image(name, context=context), False),
+        ("Candidate page", lambda: _lookup_known_page_image(candidate), True),
+        ("Image search", lambda: _lookup_serper_image(name, context=context, run_budget=run_budget), True),
+    )
+    for source, lookup, loads in lookups:
+        url = await lookup()
+        if url and await _refused(url, source):
+            continue
+        if url and not loads:
+            url = await _best_accessible_image_url(url)
+        if not url:
+            log("info", f"  [{name}] {source} found no usable image")
+        elif is_partisan_image_host(url):
+            last_resort = last_resort or url
+            log("info", f"  [{name}] {source} image is partisan-hosted - keeping it only as a last resort")
         else:
-            log("info", f"  [{name}] URL failed validation (not a direct image file): {current_url[:80]}")
-        candidate["image_url"] = None
-
-    else:
-        log("info", f"  [{name}] No image URL — starting search")
-
-    # Build a context string from available race/candidate metadata to help
-    # disambiguate common names (e.g. "Mike Johnson" → "Mike Johnson Senator Louisiana")
-    context_parts = [p for p in (jurisdiction, office) if p]
-    search_context = " ".join(context_parts)
-
-    # Fast path 1: Ballotpedia. Politics-specific, but not collision-proof: a
-    # bare name can resolve to a namesake's page, so pass the race's state.
-    log("info", f"  [{name}] Trying Ballotpedia API lookup...")
-    bp_url = await _lookup_ballotpedia_image(name, state=state_name_in_text(jurisdiction))
-    if is_denied_image(bp_url):
-        log("info", f"  [{name}] Ballotpedia returned an audit-rejected image - skipping it")
-        bp_url = None
-    if await _new_image_rejected(bp_url, "Ballotpedia"):
-        bp_url = None
-    if bp_url:
-        log("info", f"  [{name}] Ballotpedia API returned: {bp_url[:80]}")
-        accessible, final_url = await _check_url_accessible(bp_url)
-        if accessible:
-            store_url = final_url if _is_valid_image_url(final_url) else bp_url
-            candidate["image_url"] = store_url
-            log("info", f"  [{name}] Ballotpedia image confirmed → {store_url[:80]}")
+            candidate["image_url"] = url
+            log("info", f"  [{name}] {source} image confirmed: {url[:80]}")
             return
-        log("info", f"  [{name}] Ballotpedia URL not accessible — trying Wikipedia")
-    else:
-        log("info", f"  [{name}] Ballotpedia API found no image — trying Wikipedia")
 
-    # Fast path 2: query Wikipedia API directly (no LLM call needed)
-    # Note: tried after Ballotpedia to avoid name-collision false positives
-    # (e.g. "Jeff Wadlin" matching "Jeff Wadlow" the film director).
-    log("info", f"  [{name}] Trying Wikipedia API lookup...")
-    wiki_url = await _lookup_wikipedia_image(name, context=search_context)
-    if is_denied_image(wiki_url):
-        log("info", f"  [{name}] Wikipedia returned an audit-rejected image - skipping it")
-        wiki_url = None
-    if await _new_image_rejected(wiki_url, "Wikipedia"):
-        wiki_url = None
-    if wiki_url:
-        log("info", f"  [{name}] Wikipedia API returned: {wiki_url[:80]}")
-        best_url = await _best_accessible_image_url(wiki_url)
-        if best_url:
-            candidate["image_url"] = best_url
-            log("info", f"  [{name}] Wikipedia image confirmed -> {best_url[:80]}")
-            return
-        accessible, final_url = await _check_url_accessible(wiki_url)
-        if accessible:
-            store_url = final_url if _is_valid_image_url(final_url) else wiki_url
-            candidate["image_url"] = store_url
-            log("info", f"  [{name}] Wikipedia image confirmed → {store_url[:80]}")
-            return
-        log("info", f"  [{name}] Wikipedia URL not accessible — falling back to agent search")
-    else:
-        log("info", f"  [{name}] Wikipedia API found no image — falling back to agent search")
-
-    # Fast path 3: inspect candidate website/profile pages for image metadata.
-    log("info", f"  [{name}] Inspecting known candidate pages for image metadata...")
-    page_url = await _lookup_known_page_image(candidate)
-    if is_denied_image(page_url) or await _new_image_rejected(page_url, "Candidate page"):
-        page_url = None
-    if page_url and is_partisan_image_host(page_url):
-        low_resolution_fallback = low_resolution_fallback or page_url
-        log("info", f"  [{name}] Page image is partisan-hosted - keeping it only as a fallback")
-        page_url = None
-    if page_url:
-        candidate["image_url"] = page_url
-        log("info", f"  [{name}] Candidate page image confirmed -> {page_url[:80]}")
-        return
-    log("info", f"  [{name}] Known pages yielded no usable image - trying Serper Image Search")
-
-    # Fast path 4: query Serper Images API directly
-    log("info", f"  [{name}] Trying Serper Images API lookup...")
-    serper_img = await _lookup_serper_image(name, context=search_context, run_budget=run_budget)
-    if is_denied_image(serper_img) or await _new_image_rejected(serper_img, "Serper"):
-        serper_img = None
-    if serper_img and is_partisan_image_host(serper_img):
-        low_resolution_fallback = low_resolution_fallback or serper_img
-        log("info", f"  [{name}] Serper image is partisan-hosted - keeping it only as a fallback")
-        serper_img = None
-    if serper_img:
-        candidate["image_url"] = serper_img
-        log("info", f"  [{name}] Searlo image confirmed -> {serper_img[:80]}")
-        return
-    log("info", f"  [{name}] Serper Images found no accessible photo - falling back to agent search")
-
-    if low_resolution_fallback:
-        candidate["image_url"] = low_resolution_fallback
-        log("info", f"  [{name}] Keeping low-resolution fallback -> {low_resolution_fallback[:80]}")
+    if last_resort:
+        candidate["image_url"] = last_resort
+        log("info", f"  [{name}] Nothing better found - using last resort {last_resort[:80]}")
         return
 
-    # Ask the agent to find a working image URL
     from .prompts import IMAGE_SEARCH_SYSTEM, IMAGE_SEARCH_USER
 
     log("info", f"  [{name}] Running agent image search...")
@@ -2431,47 +1572,17 @@ async def _resolve_single_image(
             max_tokens=2048,
             run_budget=run_budget,
         )
-        found_url = result.get("image_url")
-        if is_denied_image(found_url):
-            log("info", f"  [{name}] Agent returned an audit-rejected image - no image stored")
+        url = result.get("image_url")
+        if url and _COMMONS_FILE_PAGE in url:
+            url = await _resolve_wikimedia_commons(url)
+        if url and await _refused(url, "Agent"):
             return
-        if not found_url:
-            log("info", f"  [{name}] Agent returned null — no image found")
-            return
-        if "commons.wikimedia.org/wiki/File:" not in found_url and await _new_image_rejected(found_url, "Agent"):
-            return
-
-        log("info", f"  [{name}] Agent returned: {found_url[:80]}")
-
-        # Agent returned a Commons page URL — resolve it
-        if "commons.wikimedia.org/wiki/File:" in found_url:
-            log("info", f"  [{name}] Agent URL is Commons page — resolving via Special:FilePath")
-            direct = await _resolve_wikimedia_commons(found_url)
-            if direct and not await _new_image_rejected(direct, "Agent Commons"):
-                candidate["image_url"] = direct
-                log("info", f"  [{name}] Commons resolved → {direct[:80]}")
-                return
-            if direct:
-                log("info", f"  [{name}] Agent Commons URL resolved to a rejected or mismatched portrait")
-                return
-            log("info", f"  [{name}] Agent Commons URL resolution failed — no image stored")
-            return
-
-        # Validate and check accessibility
-        if _is_valid_image_url(found_url):
-            accessible, final_url = await _check_url_accessible(found_url)
-            if accessible:
-                store_url = final_url if _is_valid_image_url(final_url) else found_url
-                candidate["image_url"] = store_url
-                log("info", f"  [{name}] Agent image confirmed → {store_url[:80]}")
-                return
-            log("info", f"  [{name}] Agent URL is not accessible — no image stored")
-        else:
-            log("info", f"  [{name}] Agent URL failed validation (not a direct image file) — no image stored")
-
-    except RunBudgetExceeded:
-        raise
+        url = await _best_accessible_image_url(url) if url else None
+        candidate["image_url"] = url
+        log("info", f"  [{name}] Agent image confirmed: {url[:80]}" if url else f"  [{name}] Agent found no usable image")
     except Exception as exc:
+        if is_control_flow_exception(exc):
+            raise
         log("warning", f"  [{name}] Image resolution error: {exc}")
 
 
@@ -2483,30 +1594,19 @@ async def _discard_if_not_a_headshot(
 ) -> None:
     """Look at the chosen photo and clear it if it is not a usable headshot.
 
-    Runs after URL-based resolution because it answers what no filename can:
-    ``Andrew_Rice.jpg`` was a man in front of the Oklahoma state flag,
-    ``11198004.jpeg`` a child in a baseball uniform, ``jumbotron.png`` a bridge.
-
-    A missing key or an unreachable provider yields no opinion, and no opinion
-    leaves the image alone — an outage is not evidence against a photograph.
+    No key, an outage or an unreadable reply is no opinion, and leaves the photo alone.
     """
     url = candidate.get("image_url")
-    if not url:
-        return
-
     api_key = os.getenv("OPENROUTER_API_KEY", "")
-    if not api_key:
+    if not url or not api_key:
         return
 
     log = make_logger(on_log)
     name = candidate.get("name", "unknown")
     verdict = await inspect_candidate_photo(url, model=model or DEFAULT_IMAGE_VISION_MODEL, api_key=api_key)
     if verdict is None:
-        # Fail open: a provider error or unreadable reply must not strip a
-        # photo, but say so, since the photo was kept without being looked at.
         log("info", f"  [{name}] Image was not inspected (no usable verdict from the vision check) - keeping it")
-        return
-    if not verdict.usable:
+    elif not verdict.usable:
         log("info", f"  [{name}] Image rejected on inspection ({verdict.reason}) - clearing")
         candidate["image_url"] = None
     elif verdict.has_branding:
@@ -2514,25 +1614,12 @@ async def _discard_if_not_a_headshot(
 
 
 def _image_identity(url: str) -> str:
-    """Normalized filename used to tell two candidates apart by their photo.
+    """Key under which two candidates' photos count as the same picture.
 
-    Thumbnailers vary the directory but keep the filename, so mi-house-12-2026
-    stored ".../thumbs/100/100/Rashida-Tlaib.PNG" for her Republican challenger
-    James Hooper -- the incumbent's own portrait at a different size. Comparing
-    basenames catches that; comparing full URLs does not.
-
-    A bare basename is only an identity when it names someone, though: two
-    campaign sites that each serve their own "headshot.jpg" are two different
-    photos. So:
-
-    - Bioguide portraits are keyed by Bioguide ID, which is the same on
-      bioguide.congress.gov and the unitedstates.github.io mirror.
-    - A filename naming a person (a first/last name pair) is that person's
-      photo wherever it is hosted, so it stays host-independent.
-    - Any other filename is scoped to its registrable host.
+    Thumbnailers vary the directory but keep the filename. A filename naming a person is that
+    person's photo on any host; "headshot.jpg" is a different photo on every site.
     """
-    basename = unquote(urlparse(url).path).rsplit("/", 1)[-1].lower()
-    stem = re.sub(r"\.[a-z0-9]{2,5}$", "", basename).strip()
+    stem = _basename_stem(url).lower()
     if not stem:
         return ""
     if _is_congress_portrait(url):
@@ -2543,20 +1630,14 @@ def _image_identity(url: str) -> str:
 
 
 def _drop_shared_candidate_images(candidates: List[Dict[str, Any]], log: Callable[[str, str], None]) -> int:
-    """Clear photos that two candidates in the same race are both using.
+    """Clear a photo that several candidates in the race are using, except from the one its filename names.
 
-    Two people in one race cannot share a portrait, so at most one of them is
-    right. Where the filename names one of them, that candidate keeps it and the
-    others are cleared; where it names none, every claim is equally unproven and
-    all are cleared. A vision check cannot catch this -- the file is a genuine
-    headshot of a genuine candidate in the race, just attached to the wrong one.
+    A vision check cannot catch this: it is a genuine headshot of a genuine candidate in the race.
     """
     by_identity: Dict[str, List[Dict[str, Any]]] = {}
     for candidate in candidates:
         url = candidate.get("image_url")
-        if not isinstance(url, str) or not url.strip():
-            continue
-        identity = _image_identity(url)
+        identity = _image_identity(url) if isinstance(url, str) else ""
         if identity:
             by_identity.setdefault(identity, []).append(candidate)
 
@@ -2564,14 +1645,10 @@ def _drop_shared_candidate_images(candidates: List[Dict[str, Any]], log: Callabl
     for identity, sharers in by_identity.items():
         if len(sharers) < 2:
             continue
-        # The filename usually names whoever the photo really belongs to. Its
-        # surname is the discriminator: a shared "Rashida-Tlaib.PNG" names Tlaib
-        # and nobody else on the roster.
-        filename_tokens = set(_filename_person_tokens(str(sharers[0].get("image_url") or "")))
-        owners = [c for c in sharers if (_candidate_surname_token(str(c.get("name", ""))) or "") in filename_tokens]
-        keeper = owners[0] if len(owners) == 1 else None
+        named = {t for t in _filename_tokens(sharers[0]["image_url"]) if len(t) >= 3} - _FILENAME_NON_NAME_TOKENS
+        owners = [c for c in sharers if _candidate_surname(str(c.get("name", ""))) in named]
         for candidate in sharers:
-            if candidate is keeper:
+            if owners == [candidate]:
                 continue
             log(
                 "info",
@@ -2590,33 +1667,20 @@ def _restore_previous_image_if_cleared(
     replaced_by: Optional[str],
     race_id: Optional[str],
     log: Callable[[str, str], None],
-    replacement_rejected_on_inspection: bool = False,
+    allow_last_resort: bool = False,
 ) -> None:
-    """Put back a stored photo that a replacement search discarded and failed to replace.
+    """Put back a stored photo that a search discarded and failed to replace.
 
-    A failed reachability probe is weak evidence: on 2026-10-10 Cloud Run reported
-    the official Wikimedia portraits of Husted, Sullivan and Ramaswamy "dead",
-    the searches that followed found a signature graphic or nothing, and three
-    published races lost a good headshot. When the run ends with no photo, a
-    stored URL that passes every content guard is better than none. A photo the
-    inspection rejected itself (resolution kept it unchanged) stays cleared.
-
-    A last-resort photo (partisan-hosted, low-resolution reference, social
-    avatar) is normally left cleared, but when the replacement that displaced it
-    was then rejected on inspection it is restored: resolution had already
-    chosen it as the fallback, and va-house-04-2026 otherwise swapped Joan E.
-    Bell's iVoterGuide portrait for a mugshot and then for nothing.
+    A failed probe is weak evidence (Cloud Run has reported live Wikimedia portraits dead), but a
+    photo that inspection itself rejected (*replaced_by* is the same file) stays cleared. A
+    last-resort photo returns only if the search never finished, or its replacement was rejected.
     """
-    if candidate.get("image_url") or not previous_url or replaced_by == previous_url:
+    if candidate.get("image_url") or not previous_url:
+        return
+    if replaced_by and image_key(replaced_by) == image_key(previous_url):
         return
     name = str(candidate.get("name") or "")
-    if _is_rejected_candidate_image(previous_url, name) or _host_names_another_state(previous_url, race_id, name):
-        return
-    if not replacement_rejected_on_inspection and (
-        _looks_like_govtrack_reference_headshot(previous_url)
-        or _looks_like_social_profile_avatar(previous_url)
-        or is_partisan_image_host(previous_url)
-    ):
+    if _rejection_reason(previous_url, name, race_id) or (_last_resort_reason(previous_url) and not allow_last_resort):
         return
     candidate["image_url"] = previous_url
     log("info", f"  [{name or 'unknown'}] No replacement found - keeping the previous image {previous_url[:80]}")
@@ -2636,73 +1700,84 @@ async def resolve_candidate_images(
 ) -> None:
     """Validate and resolve image URLs for all candidates, running in parallel.
 
-    *on_progress* is an optional ``(pct: int, candidate_name: str) -> None`` callback
-    invoked after each candidate's image is resolved, with cumulative completion
-    percentage (0-100) and the candidate name.
+    *on_progress* receives the cumulative percentage and the name of the candidate just finished.
     """
     log = make_logger(on_log)
     candidates = [c for c in race_json.get("candidates", []) if isinstance(c, dict)]
-    if not candidates:
-        return
-    office = race_json.get("office", "")
-    jurisdiction = race_json.get("jurisdiction", "")
-    total = len(candidates)
     done = 0
-    # Snapshot before resolution runs in parallel and starts rewriting them.
+    # Snapshot before the parallel searches start rewriting them.
     starting_images = [c.get("image_url") or "" for c in candidates]
 
-    async def _resolve_with_progress(c: Dict[str, Any]) -> None:
-        nonlocal done
-        previous_url = c.get("image_url") or None
-        others = [i for i, other in enumerate(candidates) if other is not c]
-        resolve_call = _resolve_single_image(
-            c,
-            agent_loop_fn=agent_loop_fn,
-            model=model,
-            on_log=on_log,
-            race_id=race_id,
-            max_iterations=max_iterations,
-            office=office,
-            jurisdiction=jurisdiction,
-            run_budget=run_budget,
-            other_images=[starting_images[i] for i in others if starting_images[i]],
-            other_names=[str(candidates[i].get("name") or "") for i in others],
-        )
-        if run_budget:
-            timeout = run_budget.bounded_timeout(60.0, minimum_seconds=5.0, operation="candidate image resolution")
-            await asyncio.wait_for(resolve_call, timeout=timeout)
-        else:
-            await resolve_call
-        await _prefer_wikimedia_thumbnail(c, log)
-        resolved_url = c.get("image_url") or None
-        if is_denied_image(c.get("image_url")):
-            log("info", f"  [{c.get('name', 'unknown')}] Resolved image was rejected by a human audit - clearing")
-            c["image_url"] = None
-        inspected_url = c.get("image_url") or None
-        if run_budget:
-            timeout = run_budget.bounded_timeout(125.0, minimum_seconds=5.0, operation="candidate image inspection")
+    def _timeout(seconds: float, operation: str) -> Optional[float]:
+        return run_budget.bounded_timeout(seconds, minimum_seconds=5.0, operation=operation) if run_budget else None
+
+    async def _resolve(c: Dict[str, Any], previous_url: Optional[str], others: List[int]) -> None:
+        resolved_url: Optional[str] = None
+        allow_last_resort = True
+        try:
+            timeout = _timeout(60.0, "candidate image resolution")
             try:
-                await asyncio.wait_for(_discard_if_not_a_headshot(c, model=image_vision_model, on_log=on_log), timeout=timeout)
+                await asyncio.wait_for(
+                    _resolve_single_image(
+                        c,
+                        agent_loop_fn=agent_loop_fn,
+                        model=model,
+                        on_log=on_log,
+                        race_id=race_id,
+                        max_iterations=max_iterations,
+                        office=race_json.get("office", ""),
+                        jurisdiction=race_json.get("jurisdiction", ""),
+                        run_budget=run_budget,
+                        other_images=[starting_images[i] for i in others if starting_images[i]],
+                        other_names=[str(candidates[i].get("name") or "") for i in others],
+                    ),
+                    timeout,
+                )
+                allow_last_resort = False
             except asyncio.TimeoutError:
-                logger.info("Candidate image inspection timed out; keeping the resolved image")
-        else:
-            await _discard_if_not_a_headshot(c, model=image_vision_model, on_log=on_log)
-        _restore_previous_image_if_cleared(
-            c,
-            previous_url,
-            replaced_by=resolved_url,
-            race_id=race_id,
-            log=log,
-            replacement_rejected_on_inspection=bool(inspected_url) and not c.get("image_url"),
-        )
+                log("warning", f"  [{c.get('name', 'unknown')}] Image search timed out")
+            await _prefer_wikimedia_thumbnail(c, log)
+            resolved_url = c.get("image_url") or None
+            if is_denied_image(resolved_url):
+                log("info", f"  [{c.get('name', 'unknown')}] Resolved image was rejected by a human audit - clearing")
+                c["image_url"] = None
+            elif resolved_url:
+                timeout = _timeout(125.0, "candidate image inspection")
+                try:
+                    await asyncio.wait_for(_discard_if_not_a_headshot(c, model=image_vision_model, on_log=on_log), timeout)
+                except asyncio.TimeoutError:
+                    logger.info("Candidate image inspection timed out; keeping the resolved image")
+                allow_last_resort = allow_last_resort or not c.get("image_url")
+        finally:
+            _restore_previous_image_if_cleared(
+                c,
+                previous_url,
+                replaced_by=resolved_url,
+                race_id=race_id,
+                log=log,
+                allow_last_resort=allow_last_resort,
+            )
+
+    async def _resolve_with_progress(index: int, c: Dict[str, Any]) -> None:
+        nonlocal done
+        await _resolve(c, c.get("image_url") or None, [i for i in range(len(candidates)) if i != index])
         done += 1
         if on_progress:
             try:
-                on_progress(int(done / total * 100), c.get("name", ""))
+                on_progress(int(done / len(candidates) * 100), c.get("name", ""))
             except Exception as e:
+                if is_control_flow_exception(e):
+                    raise
                 logger.debug("Image progress callback failed: %s", e)
 
-    await asyncio.gather(*[_resolve_with_progress(c) for c in candidates])
+    tasks = [asyncio.ensure_future(_resolve_with_progress(i, c)) for i, c in enumerate(candidates)]
+    try:
+        await asyncio.gather(*tasks)
+    finally:
+        # After a failure, no sibling may keep editing the race behind the caller's back.
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
-    # Roster-level check: only visible once every candidate has been resolved.
+    # Only visible once every candidate has been resolved.
     _drop_shared_candidate_images(candidates, log)

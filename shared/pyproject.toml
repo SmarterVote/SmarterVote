@@ -4,9 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "smartervote-schema"
-# Keep in step with ``shared/__init__.py``'s ``__version__``. This is the value
-# `pip install -e shared/` records as distribution metadata; there is no
-# setup.py any more, so this and ``__init__`` are the only two places.
+# Keep in step with ``__version__`` in ``shared/__init__.py``.
 version = "0.4.0"
 description = "Shared Pydantic models for SmarterVote project"
 authors = [{name = "SmarterVote Team"}]
@@ -29,12 +27,8 @@ packages = ["shared", "shared.data"]
 shared = "."
 "shared.data" = "data"
 
-# Black takes the nearest pyproject.toml as the project root, so any run given
-# only files under shared/ (a single-file run, or a commit hook passing staged
-# files) stops here, not at the repo root, and without this silently rewraps to
-# its 88-column default. Keep in step with the root. Do not add [tool.isort]
-# here: isort applies the config nearest its *first* path to the whole run, so
-# CI's `isort shared ...` would lint the entire repo with it.
+# Black uses the nearest pyproject.toml, so runs on shared/ alone need this; keep in step with the root.
+# Do not add [tool.isort]: isort applies the config nearest its first path to the whole run.
 [tool.black]
 line-length = 127
 target-version = ['py311']

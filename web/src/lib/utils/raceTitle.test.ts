@@ -378,3 +378,35 @@ describe("raceDisplayTitle", () => {
     }
   });
 });
+
+describe("state and local offices", () => {
+  const base = { state: "Arkansas", election_date: "2026-11-03" };
+
+  it("never titles a state legislature race as a federal one", () => {
+    const senate = {
+      ...base,
+      id: "ar-state-senate-5-2026",
+      office: "Arkansas State Senate",
+      title: "Arkansas State Senate District 5",
+    };
+    expect(raceDisplayTitle(senate)).toBe(senate.title);
+    const house = {
+      ...base,
+      id: "ar-state-house-12-2026",
+      office: "Arkansas State House",
+      title: "Arkansas State House District 12",
+    };
+    expect(raceDisplayTitle(house)).toBe(house.title);
+    expect(racePageTitle(house)).toBe(`${house.title} | Smarter.Vote`);
+  });
+
+  it("titles a stand-alone lieutenant governor race as its own office", () => {
+    expect(
+      raceDisplayTitle({
+        ...base,
+        id: "ar-lieutenant-governor-2026",
+        office: "Lieutenant Governor of Arkansas",
+      }),
+    ).toBe("2026 Arkansas Lieutenant Governor Election");
+  });
+});

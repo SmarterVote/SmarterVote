@@ -1,15 +1,4 @@
-"""One place to build a Google Cloud Storage client.
-
-Six modules used to construct their own, and one of them lived in
-``backend/main.py`` — the local debug API that CLAUDE.md documents as "not
-production". ``race_manager``, the central production race-state service,
-imported ``_get_gcs_client`` from it. Because that import is lazy (inside the
-function, per this project's circular-dependency convention) it does not fail at
-startup: it fails the first time a run actually needs GCS, part-way through, in
-whichever deployment did not expect to be importing a FastAPI debug app.
-
-Importing this module has no side effects and pulls in no web framework.
-"""
+"""One place to build the Google Cloud Storage client."""
 
 from __future__ import annotations
 

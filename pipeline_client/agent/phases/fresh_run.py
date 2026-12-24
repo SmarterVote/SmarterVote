@@ -11,7 +11,7 @@ from ..prompts import DISCOVERY_SYSTEM, DISCOVERY_USER, cycle_kwargs
 from ..run_budget import RunBudget
 from ..selection import _scale_iterations, _select_target_candidates
 from ..utils import make_logger
-from ._common import _await_advisory_with_run_budget, _candidate_name
+from ._common import _candidate_name
 from .context import PhaseContext
 from .discovery import _sanitize_roster
 from .shared_runner import _run_shared_phases
@@ -23,7 +23,6 @@ async def _run_fresh(
     model: str,
     small_model: str,
     image_vision_model: str = "",
-    roster_model: str | None = None,
     on_log: Any | None = None,
     max_iterations: int = 15,
     step_enabled: Any = None,
@@ -37,7 +36,7 @@ async def _run_fresh(
     run_budget: RunBudget | None = None,
 ) -> Dict[str, Any]:
     """Phase 1 → 2 → 3: Discovery → Issue research → Refinement."""
-    from . import _agent_loop, _sync_ballotpedia_roster
+    from . import _agent_loop
 
     log = make_logger(on_log)
     if step_enabled is None:
@@ -71,16 +70,6 @@ async def _run_fresh(
     )
     _sanitize_roster(race_json, log)
     apply_canonical_race_title(race_json, race_id)
-    await _await_advisory_with_run_budget(
-        _sync_ballotpedia_roster(race_json, race_id, log),
-        run_budget=run_budget,
-        requested_timeout=20.0,
-        operation="Ballotpedia advisory roster lookup",
-        log=log,
-        continuation="continuing with discovered roster",
-    )
-    _sanitize_roster(race_json, log)
-
     candidate_names = [_candidate_name(c) for c in race_json.get("candidates", []) if _candidate_name(c)]
     candidate_names = _select_target_candidates(candidate_names, target_candidate_names, log)
     selected_name_set = set(candidate_names)

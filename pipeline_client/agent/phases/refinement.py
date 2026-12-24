@@ -6,6 +6,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from shared.neutrality import find_loaded_language, iter_site_voice_text
 
+from ..errors import is_control_flow_exception
 from ..handlers import _make_editing_handlers
 from ..prompts import (
     CANONICAL_ISSUES,
@@ -19,7 +20,6 @@ from ..tools import BACKGROUND_TOOLS, CANDIDATE_TOOLS, DESCRIPTION_TOOLS, ISSUE_
 from ._common import (
     _await_advisory_with_run_budget,
     _classify_exception,
-    _is_control_flow_exception,
     _mark_pipeline_unit_complete,
     _pipeline_completed_units,
     _record_step_failure,
@@ -113,7 +113,7 @@ async def _retry_loaded_wording(
             allow_search_tools=False,
         )
     except Exception as exc:
-        if _is_control_flow_exception(exc):
+        if is_control_flow_exception(exc):
             raise
         ctx.log("warning", f"  Neutrality retry failed: {exc} — keeping current text")
 
@@ -227,7 +227,7 @@ async def run_refinement_phase(ctx: PhaseContext) -> None:
                 run_budget=run_budget,
             )
         except Exception as exc:
-            if _is_control_flow_exception(exc):
+            if is_control_flow_exception(exc):
                 raise
             log("warning", f"  Refine failed for {cname}: {exc} — keeping existing")
             _record_step_failure(race_json, "refinement", _classify_exception(exc), f"{cname}: {exc}")
@@ -277,7 +277,7 @@ async def run_refinement_phase(ctx: PhaseContext) -> None:
                 run_budget=run_budget,
             )
         except Exception as exc:
-            if _is_control_flow_exception(exc):
+            if is_control_flow_exception(exc):
                 raise
             log("warning", f"  Refine meta failed: {exc} — keeping existing meta")
             _record_step_failure(race_json, "refinement", _classify_exception(exc), f"meta: {exc}")

@@ -74,7 +74,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: "npm"
@@ -82,14 +82,14 @@ jobs:
 
       - name: Authenticate to Google Cloud with OIDC
         if: vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && vars.GCP_DEPLOY_SERVICE_ACCOUNT != ''
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
 
       - name: Authenticate to Google Cloud with legacy key
         if: vars.GCP_WORKLOAD_IDENTITY_PROVIDER == '' || vars.GCP_DEPLOY_SERVICE_ACCOUNT == ''
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         with:
           credentials_json: ${{ secrets.GCP_SA_KEY }}
 
@@ -105,6 +105,18 @@ jobs:
           BUCKET_NAME="${{ vars.GCP_PROJECT_ID }}-sv-data-${ENVIRONMENT}"
           echo "Syncing published static files from gs://${BUCKET_NAME}/races/..."
           gcloud storage cp "gs://${BUCKET_NAME}/races/*.json" web/static/
+          # Research on sitting officials. A folder with no files is normal, so
+          # list first: cp fails when its pattern matches nothing. Any other
+          # listing error still stops the deploy.
+          mkdir -p web/static/official_research
+          if officials="$(gcloud storage ls "gs://${BUCKET_NAME}/officials/*.json" 2>&1)"; then
+            gcloud storage cp "gs://${BUCKET_NAME}/officials/*.json" web/static/official_research/
+          elif grep -q "matched no objects" <<< "$officials"; then
+            echo "No published research on officials yet."
+          else
+            echo "$officials" >&2
+            exit 1
+          fi
           # Published race files keep pipeline_state (the pipeline builds on it
           # with baseline_source="published"), but the public site never reads
           # it, agent_metrics or run_audit. The script first derives what needs

@@ -13,8 +13,8 @@ from unittest.mock import patch
 
 import pytest
 
-from pipeline_client.agent.agent import _sanitize_polling
 from pipeline_client.agent.handlers import _make_editing_handlers
+from pipeline_client.agent.normalize import _sanitize_polling
 from pipeline_client.agent.phases.context import PhaseContext
 from pipeline_client.agent.phases.polling import run_polling_phase
 from pipeline_client.agent.polling_quality import is_same_poll, restore_dropped_baseline_polls

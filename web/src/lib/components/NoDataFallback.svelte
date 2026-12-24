@@ -1,9 +1,4 @@
 <script lang="ts">
-  /**
-   * NoDataFallback component displays a friendly message when data is unavailable
-   * and provides a link to create a GitHub issue to contribute missing data.
-   */
-
   export let dataType: "issues" | "donors" | "voting" | "general" = "general";
   export let raceId: string = "";
   export let candidateName: string = "";
@@ -48,6 +43,7 @@
   <div class="icon-container">
     <svg
       class="icon"
+      aria-hidden="true"
       fill="none"
       viewBox="0 0 24 24"
       stroke="currentColor"
@@ -67,10 +63,11 @@
     href={issueUrl}
     target="_blank"
     rel="noopener noreferrer"
-    class="help-button"
+    class="btn-primary"
   >
     <svg
       class="button-icon"
+      aria-hidden="true"
       fill="none"
       viewBox="0 0 24 24"
       stroke="currentColor"
@@ -109,13 +106,6 @@
 
   .message {
     @apply text-content-muted text-sm sm:text-base mb-4 max-w-md;
-  }
-
-  .help-button {
-    @apply inline-flex items-center gap-2 px-4 py-2;
-    @apply bg-blue-600 text-white font-medium rounded-lg;
-    @apply hover:bg-blue-700 transition-colors duration-200;
-    @apply text-sm sm:text-base;
   }
 
   .button-icon {

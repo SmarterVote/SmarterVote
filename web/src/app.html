@@ -44,6 +44,13 @@
             );
           }
         } catch (e) {}
+        // Likewise a state's officials page opened from an address lookup: the
+        // visitor's own officials replace the top of it on hydration.
+        if (
+          /^\/officials\/state\//.test(window.location.pathname) &&
+          /[?&]district=/.test(window.location.search)
+        )
+          document.documentElement.setAttribute("data-officials-pending", "");
       })();
     </script>
 

@@ -34,6 +34,8 @@
   export let selectedState: string | null = null;
   export let raceCounts: Record<string, number> = {};
   export let matchingCandidatesByState: Record<string, string[]> = {};
+  /** Say "N races" for each clickable state; off for maps of other things. */
+  export let countsRaces = true;
   /** Shade active states by how many races they hold (elections directory). */
   export let shadeByCount = false;
   export let stateColors: Record<string, string> = {};
@@ -166,7 +168,8 @@
   function stateLabel(name: string, count: number, canClick: boolean): string {
     const tip = stateTooltips[name];
     const parts = [name];
-    if (canClick) parts.push(`${count} race${count !== 1 ? "s" : ""}`);
+    if (canClick && countsRaces)
+      parts.push(`${count} race${count !== 1 ? "s" : ""}`);
     if (tip?.subtitle) parts.push(tip.subtitle);
     if (tip?.badge) parts.push(tip.badge);
     if (tip?.details?.length) {

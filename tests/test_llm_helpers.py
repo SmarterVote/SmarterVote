@@ -455,15 +455,6 @@ def test_normalize_source_preserves_a_valid_timestamp():
     assert source["last_accessed"] == "2026-08-29T16:12:06.048587Z"
 
 
-def test_both_last_accessed_write_paths_share_one_validator():
-    """The two paths drifted once already; keep them on the same implementation."""
-    from pipeline_client.agent.handlers import _iso_timestamp_or_now
-    from pipeline_client.agent.utils import iso_timestamp_or_now
-
-    assert _iso_timestamp_or_now("2026-08-29T16:12:06Z") == iso_timestamp_or_now("2026-08-29T16:12:06Z")
-    assert _iso_timestamp_or_now("content") != "content"
-
-
 def test_temperature_support_strips_provider_prefix():
     from pipeline_client.agent.llm import _model_supports_temperature
 

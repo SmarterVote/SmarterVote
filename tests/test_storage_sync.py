@@ -1,11 +1,7 @@
 import json
 import pathlib
 import sys
-from datetime import datetime, timezone
 from unittest.mock import MagicMock
-
-from pipeline_client.backend.models import RunInfo, RunStatus
-from pipeline_client.backend.race_manager import RaceManager
 
 # Add races-api to path so we can test gcs_helpers directly.
 _RACES_API_DIR = pathlib.Path(__file__).parent.parent / "services" / "races-api"
@@ -81,63 +77,3 @@ def test_gcs_get_race_json_rejects_malformed_provider_payload(monkeypatch):
     monkeypatch.setattr(gcs_helpers, "_get_gcs_admin", lambda: mock_client)
 
     assert gcs_helpers._gcs_get_race_json("ga-senate-2026", "drafts") is None
-
-
-def test_race_manager_get_run_prefers_firestore_over_local_cache():
-    manager = RaceManager()
-
-    stale_local = RunInfo(
-        run_id="run-1",
-        status=RunStatus.RUNNING,
-        payload={"race_id": "ga-senate-2026"},
-        options={},
-        started_at=datetime(2026, 4, 26, 0, 0, tzinfo=timezone.utc),
-        steps=[],
-    )
-    fresh_remote = RunInfo(
-        run_id="run-1",
-        status=RunStatus.CANCELLED,
-        payload={"race_id": "ga-senate-2026"},
-        options={},
-        started_at=datetime(2026, 4, 26, 0, 0, tzinfo=timezone.utc),
-        completed_at=datetime(2026, 4, 26, 0, 5, tzinfo=timezone.utc),
-        steps=[],
-    )
-    manager._local_runs = {"ga-senate-2026": {"run-1": stale_local}}
-
-    class FakeDoc:
-        exists = True
-
-        def to_dict(self):
-            return fresh_remote.model_dump(mode="json")
-
-    class FakeRunDoc:
-        def get(self):
-            return FakeDoc()
-
-    class FakeRunsCollection:
-        def document(self, run_id: str):
-            assert run_id == "run-1"
-            return FakeRunDoc()
-
-    class FakeRaceDoc:
-        def collection(self, name: str):
-            assert name == "runs"
-            return FakeRunsCollection()
-
-    class FakeCollection:
-        def document(self, race_id: str):
-            assert race_id == "ga-senate-2026"
-            return FakeRaceDoc()
-
-    class FakeDb:
-        def collection(self, name: str):
-            assert name == "races"
-            return FakeCollection()
-
-    manager._db = FakeDb()
-
-    result = manager.get_run("ga-senate-2026", "run-1")
-
-    assert result is not None
-    assert result.status == RunStatus.CANCELLED

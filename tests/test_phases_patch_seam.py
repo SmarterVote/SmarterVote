@@ -47,7 +47,7 @@ def test_every_lazily_imported_name_is_bound_in_the_package():
 
 def test_the_seam_is_not_empty():
     """Guards against this file passing because the detector found nothing."""
-    assert len(_lazily_imported_names()) >= 4
+    assert len(_lazily_imported_names()) >= 3
 
 
 @pytest.mark.parametrize("name", sorted(_lazily_imported_names()))

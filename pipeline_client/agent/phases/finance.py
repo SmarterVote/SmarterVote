@@ -2,6 +2,7 @@
 
 import time
 
+from ..errors import is_control_flow_exception
 from ..patches import _apply_finance_patch  # noqa: F401 — re-exported for backward compat
 from ..prompts import FINANCE_VOTING_SYSTEM, FINANCE_VOTING_USER, cycle_kwargs
 from ..selection import _scale_iterations
@@ -10,7 +11,6 @@ from ._common import (
     _classify_exception,
     _detect_empty_finance_output,
     _find_finance_gaps,
-    _is_control_flow_exception,
     _race_identity_context,
     _record_step_failure,
 )
@@ -68,14 +68,12 @@ async def run_finance_phase(ctx: PhaseContext) -> None:
                 race_json, "finance", RunFailureReason.STEP_NO_DATA, "finance phase returned a non-dict response"
             )
     except Exception as exc:
-        if _is_control_flow_exception(exc):
+        if is_control_flow_exception(exc):
             raise
         log("warning", f"  Finance/voting phase failed: {exc} — continuing without")
         _record_step_failure(race_json, "finance", _classify_exception(exc), str(exc))
     if _detect_empty_finance_output(race_json, candidate_names):
-        # The step ran (or was attempted) without a hard error, but every
-        # target candidate still has no donor_summary/voting_summary — the
-        # silent-failure pattern this exists to catch (CLAUDE.md rule 7).
+        # No error, yet every target candidate still has no summary.
         log("warning", "  Finance/voting phase produced no donor/voting data for any candidate")
         _record_step_failure(
             race_json,
@@ -84,9 +82,7 @@ async def run_finance_phase(ctx: PhaseContext) -> None:
             "no candidate has donor_summary or voting_summary after the finance step",
         )
     else:
-        # Partial silent failure: some targeted candidates got nothing, or a
-        # target name matched no roster candidate (so nothing could be written).
-        # Baseline-carried data counts as present, so reruns are not flagged.
+        # Some targets got nothing, or their name is not on the roster. Baseline-carried data counts as present.
         gaps = _find_finance_gaps(race_json, candidate_names)
         problems = []
         if gaps["missing"]:

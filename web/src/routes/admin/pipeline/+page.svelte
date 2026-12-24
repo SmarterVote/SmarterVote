@@ -8,6 +8,7 @@
   import DashboardTab from "$lib/components/admin/DashboardTab.svelte";
   import RacesTab from "$lib/components/admin/RacesTab.svelte";
   import RunsTab from "$lib/components/admin/RunsTab.svelte";
+  import { errorMessage } from "$lib/components/admin/format";
   import type { RunHistoryItem } from "$lib/types";
   import {
     initializeAuth,
@@ -215,7 +216,7 @@
       // let the operator choose "Force remove" explicitly.
       queueActionError = `Could not cancel ${
         item.race_id || item.run_id || item.id
-      }: ${err instanceof Error ? err.message : String(err)}`;
+      }: ${errorMessage(err)}`;
       forceRemoveCandidate = item;
     } finally {
       cancellingItemId = null;
@@ -240,7 +241,7 @@
     } catch (err) {
       queueActionError = `Force remove failed for ${
         item.race_id || item.run_id || item.id
-      }: ${err instanceof Error ? err.message : String(err)}`;
+      }: ${errorMessage(err)}`;
     } finally {
       cancellingItemId = null;
       await refreshQueue();
@@ -313,9 +314,7 @@
     try {
       await apiService.clearPendingQueue();
     } catch (err) {
-      queueActionError = `Failed to clear queue: ${
-        err instanceof Error ? err.message : String(err)
-      }`;
+      queueActionError = `Failed to clear queue: ${errorMessage(err)}`;
     } finally {
       isClearingQueue = false;
       await refreshQueue();

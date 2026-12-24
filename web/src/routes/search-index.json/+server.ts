@@ -1,6 +1,7 @@
 import { json } from "@sveltejs/kit";
 import type { RequestHandler } from "./$types";
 import { loadPrerenderSummaries } from "$lib/prerenderData";
+import { allStateData, loadOfficials } from "$lib/officials/data.server";
 import { buildSearchIndex } from "$lib/utils/searchIndex";
 
 // Written to build/search-index.json at build time, so every build script
@@ -14,5 +15,11 @@ export const GET: RequestHandler = async ({ fetch }) => {
     console.warn("Could not load race summaries for the search index:", error);
     return [];
   });
-  return json(buildSearchIndex(races));
+  return json(
+    buildSearchIndex(
+      races,
+      loadOfficials().officials,
+      allStateData().length > 0,
+    ),
+  );
 };

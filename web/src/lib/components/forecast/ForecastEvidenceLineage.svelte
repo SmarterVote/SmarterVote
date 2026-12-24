@@ -1,7 +1,6 @@
 <script lang="ts">
   import type { ForecastEvidence } from "$lib/types";
-  import { isExternalUrl } from "$lib/utils/url";
-  import { getHostname } from "$lib/utils/forecastPresentation";
+  import { hostname, isExternalUrl } from "$lib/utils/url";
   import UiIcon from "$lib/components/UiIcon.svelte";
 
   export let entries: ForecastEvidence[] | null | undefined = undefined;
@@ -32,7 +31,7 @@
               rel="noopener noreferrer"
               class="mt-1 inline-flex items-center gap-1 text-xs text-primary-700 dark:text-primary-300 hover:underline bg-surface border border-stroke px-2 py-0.5 rounded-md truncate max-w-[180px]"
             >
-              {getHostname(item.source_url)}
+              {hostname(item.source_url, "Source Link")}
               <UiIcon name="external" size="sm" />
             </a>
           {:else if item.source_url}

@@ -107,18 +107,6 @@ def test_mark_completed(mock_db):
     assert data["log_stats"]["coalesced_progress_updates"] == 7
 
 
-def test_mark_failed(mock_db):
-    """mark_failed() sets status=failed with error message."""
-    logger = FirestoreLogger("run-005")
-    logger.mark_failed("Something went wrong")
-
-    run_ref = mock_db.collection.return_value.document.return_value
-    run_ref.set.assert_called_once()
-    data = run_ref.set.call_args[0][0]
-    assert data["status"] == "failed"
-    assert "Something went wrong" in data["error"]
-
-
 def test_mark_completed_omits_run_health_when_not_provided(mock_db):
     """Backward compat: existing callers that don't pass run_health get no such key."""
     logger = FirestoreLogger("run-006")
@@ -145,25 +133,15 @@ def test_mark_completed_persists_run_health_when_provided(mock_db):
     assert data["run_health"] == run_health
 
 
-def test_mark_failed_persists_run_health_when_provided(mock_db):
-    logger = FirestoreLogger("run-008")
-    run_health = {"status": "failed", "reasons": ["cancelled"], "step_failures": [], "summary": None}
-    logger.mark_failed("cancelled by admin", run_health=run_health)
-
-    data = mock_db.collection.return_value.document.return_value.set.call_args[0][0]
-    assert data["run_health"] == run_health
-
-
 def test_mark_handoff_keeps_logical_run_active(mock_db):
     """mark_handoff() records an invocation transition without ending the run."""
     logger = FirestoreLogger("run-006")
-    logger.mark_handoff("queue-007", duration_ms=2500)
+    logger.mark_handoff(duration_ms=2500)
 
     run_ref = mock_db.collection.return_value.document.return_value
     run_ref.set.assert_called_once()
     data = run_ref.set.call_args[0][0]
     assert data["status"] == "running"
-    assert data["continuation_item_id"] == "queue-007"
     assert data["continuation_count"] is not None
     assert data["logical_duration_ms"] is not None
 

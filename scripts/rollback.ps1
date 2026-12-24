@@ -81,20 +81,21 @@ if ($final -ne "y" -and $final -ne "Y") {
     exit 0
 }
 
-try {
-    $resolvedCommit = git rev-parse "$ToCommit^{commit}"
-    Write-Host "Triggering verified rollback release $resolvedCommit..." -ForegroundColor Cyan
-    gh workflow run terraform-deploy.yaml `
-        --field environment=$Environment `
-        --field action=rollback `
-        --field deploy_sha=$resolvedCommit
-
-    Write-Host ""
-    Write-Host "Emergency rollback initiated!" -ForegroundColor Green
-    Write-Host "Monitor progress: https://github.com/SmarterVote/SmarterVote/actions" -ForegroundColor Blue
-
-} catch {
-    Write-Host "Rollback failed: $_" -ForegroundColor Red
-
+$resolvedCommit = git rev-parse "$ToCommit^{commit}"
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Rollback failed: could not resolve commit $ToCommit" -ForegroundColor Red
     exit 1
 }
+Write-Host "Triggering verified rollback release $resolvedCommit..." -ForegroundColor Cyan
+gh workflow run terraform-deploy.yaml `
+    --field environment=$Environment `
+    --field action=rollback `
+    --field deploy_sha=$resolvedCommit
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Rollback failed (gh exit code $LASTEXITCODE)" -ForegroundColor Red
+    exit 1
+}
+
+Write-Host ""
+Write-Host "Emergency rollback initiated!" -ForegroundColor Green
+Write-Host "Monitor progress: https://github.com/SmarterVote/SmarterVote/actions" -ForegroundColor Blue

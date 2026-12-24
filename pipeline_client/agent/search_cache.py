@@ -1,23 +1,4 @@
-"""
-Persistent Search Cache for SmarterVote Pipeline
-
-SQLite-based caching layer for search API results (Serper, Google CSE).
-Significantly reduces API costs by caching search results for extended periods.
-
-Search queries are relatively stable for election research - the same query
-will return similar results for days or weeks, making caching highly effective.
-
-Usage:
-    cache = SearchCache()
-
-    # Check cache
-    cached = cache.get(query_text, race_id)
-    if cached:
-        return cached['results']
-
-    # Store in cache after API call
-    cache.set(query_text, race_id, results, provider="serper")
-"""
+"""Cache for web-search results and fetched pages: Firestore when deployed, SQLite otherwise."""
 
 import hashlib
 import json
@@ -43,13 +24,6 @@ class SearchCache:
         cache_dir: Optional[str] = None,
         default_ttl_hours: Optional[int] = None,
     ):
-        """
-        Initialize the search cache.
-
-        Args:
-            cache_dir: Directory for cache database. Defaults to ./data/cache
-            default_ttl_hours: Default time-to-live for cache entries in hours (default 7 days)
-        """
         retention = RetentionConfig.from_env()
         self.default_ttl_hours = default_ttl_hours or retention.search_cache_ttl_hours
         self.page_ttl_hours = retention.page_cache_ttl_hours
@@ -122,16 +96,7 @@ class SearchCache:
         return hashlib.sha256(key.encode()).hexdigest()
 
     def get(self, query_text: str, race_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        """
-        Retrieve cached search results.
-
-        Args:
-            query_text: The search query text
-            race_id: Optional race identifier for context
-
-        Returns:
-            Cached results dict or None if not found/expired
-        """
+        """Return the unexpired entry for a query, or None."""
         query_hash = self._query_hash(query_text, race_id)
 
         with closing(sqlite3.connect(self.db_path)) as conn:
@@ -175,19 +140,7 @@ class SearchCache:
         provider: str = "unknown",
         ttl_hours: Optional[int] = None,
     ) -> bool:
-        """
-        Store search results in cache.
-
-        Args:
-            query_text: The search query text
-            results: List of search result dicts (serializable)
-            race_id: Optional race identifier
-            provider: Search provider name (serper, google_cse, etc.)
-            ttl_hours: Custom TTL, defaults to instance default
-
-        Returns:
-            True if cached successfully
-        """
+        """Store search results; False when they cannot be serialized or written."""
         query_hash = self._query_hash(query_text, race_id)
         ttl = ttl_hours or self.default_ttl_hours
         now = datetime.now(timezone.utc)
@@ -270,128 +223,9 @@ class SearchCache:
             logger.error(f"Failed to cache page {url[:60]}: {e}")
             return False
 
-    def get_stats(self) -> Dict[str, Any]:
-        """Get cache statistics."""
-        with closing(sqlite3.connect(self.db_path)) as conn:
-            # Total entries
-            total = conn.execute("SELECT COUNT(*) FROM search_cache").fetchone()[0]
-
-            # Active (non-expired) entries
-            active = conn.execute(
-                "SELECT COUNT(*) FROM search_cache WHERE expires_at > ?",
-                (datetime.now(timezone.utc).isoformat(),),
-            ).fetchone()[0]
-
-            # Total hits
-            total_hits = conn.execute("SELECT SUM(hit_count) FROM search_cache").fetchone()[0] or 0
-
-            # By provider
-            provider_stats = {}
-            for row in conn.execute("SELECT provider, COUNT(*), SUM(hit_count) FROM search_cache GROUP BY provider"):
-                provider_stats[row[0] or "unknown"] = {"count": row[1], "hits": row[2] or 0}
-
-            # Cache size
-            db_size = self.db_path.stat().st_size if self.db_path.exists() else 0
-
-        return {
-            "total_entries": total,
-            "active_entries": active,
-            "expired_entries": total - active,
-            "total_hits": total_hits,
-            "by_provider": provider_stats,
-            "db_size_bytes": db_size,
-            "db_size_mb": round(db_size / (1024 * 1024), 2),
-        }
-
-    def cleanup_expired(self) -> int:
-        """Remove expired cache entries from both search and page caches."""
-        now = datetime.now(timezone.utc).isoformat()
-        with closing(sqlite3.connect(self.db_path)) as conn:
-            search_cursor = conn.execute(
-                "DELETE FROM search_cache WHERE expires_at <= ?",
-                (now,),
-            )
-            page_cursor = conn.execute(
-                "DELETE FROM page_cache WHERE expires_at <= ?",
-                (now,),
-            )
-            conn.commit()
-            removed_search = search_cursor.rowcount
-            removed_pages = page_cursor.rowcount
-
-        removed = removed_search + removed_pages
-        if removed > 0:
-            logger.info(
-                "Cleaned up %s expired cache entries (%s search, %s page)",
-                removed,
-                removed_search,
-                removed_pages,
-            )
-
-        return removed
-
-    def clear_for_race(self, race_id: str) -> int:
-        """Clear all cached searches for a specific race."""
-        with closing(sqlite3.connect(self.db_path)) as conn:
-            cursor = conn.execute("DELETE FROM search_cache WHERE race_id = ?", (race_id,))
-            conn.commit()
-            removed = cursor.rowcount
-
-        logger.info(f"Cleared {removed} search cache entries for race {race_id}")
-        return removed
-
-    def list_cached_for_race(self, race_id: str) -> Dict[str, Any]:
-        """Return cached search queries and their result URLs for a race.
-
-        Returns ``{"searches": [{"query": ..., "urls": [...]}], "page_urls": [...]}``
-        containing only non-expired entries.
-        """
-        now = datetime.now(timezone.utc).isoformat()
-        searches: List[Dict[str, Any]] = []
-        # sqlite3.Connection's context manager commits or rolls back but does
-        # not close the connection. Explicit closure matters on Windows, where
-        # an open SQLite handle prevents temporary cache directories from being
-        # removed after this read.
-        with closing(sqlite3.connect(self.db_path)) as conn:
-            rows = conn.execute(
-                "SELECT query_text, results FROM search_cache " "WHERE race_id = ? AND expires_at > ?",
-                (race_id, now),
-            )
-            all_urls: set = set()
-            for query_text, results_json in rows:
-                try:
-                    results = json.loads(results_json)
-                except (json.JSONDecodeError, TypeError):
-                    results = []
-                urls = [r.get("url", "") for r in results if r.get("url")]
-                searches.append({"query": query_text, "urls": urls})
-                all_urls.update(urls)
-
-            # Also list page-cache URLs that are still valid
-            page_rows = conn.execute("SELECT url FROM page_cache WHERE expires_at > ?", (now,))
-            page_urls = [r[0] for r in page_rows if r[0] in all_urls]
-
-        return {"searches": searches, "page_urls": page_urls}
-
-    def clear_all(self) -> int:
-        """Clear all cache entries across search and page caches."""
-        with closing(sqlite3.connect(self.db_path)) as conn:
-            search_cursor = conn.execute("DELETE FROM search_cache")
-            page_cursor = conn.execute("DELETE FROM page_cache")
-            conn.commit()
-            removed = search_cursor.rowcount + page_cursor.rowcount
-
-        logger.info(f"Cleared all {removed} cache entries")
-        return removed
-
 
 class FirestoreSearchCache:
-    """Firestore-backed cache for deployed pipeline workers.
-
-    Cloud Run and Cloud Functions have ephemeral local disks, so SQLite only
-    helps within one warm instance. This backend keeps Serper and page fetch
-    results shared across all deployed workers.
-    """
+    """Cache shared by all deployed workers, whose local disks are ephemeral."""
 
     def __init__(self, project: Optional[str] = None, default_ttl_hours: Optional[int] = None):
         retention = RetentionConfig.from_env()
@@ -530,97 +364,6 @@ class FirestoreSearchCache:
         except Exception as exc:
             logger.warning("Firestore page cache write failed: %s", exc)
             return False
-
-    def list_cached_for_race(self, race_id: str) -> Dict[str, Any]:
-        now = datetime.now(timezone.utc).isoformat()
-        searches: List[Dict[str, Any]] = []
-        all_urls: set[str] = set()
-        try:
-            rows = self._db.collection(self._search_collection).where("race_id", "==", race_id).stream()
-            for doc in rows:
-                data = doc.to_dict() or {}
-                if not self._active(data, now):
-                    continue
-                results = self._decode_results(data.get("results"))
-                urls = [str(r.get("url")) for r in results if r.get("url")]
-                searches.append({"query": data.get("query_text") or "", "urls": urls})
-                all_urls.update(urls)
-
-            page_urls: List[str] = []
-            if all_urls:
-                for doc in self._db.collection(self._page_collection).stream():
-                    data = doc.to_dict() or {}
-                    url = data.get("url")
-                    if isinstance(url, str) and url in all_urls and self._active(data, now):
-                        page_urls.append(url)
-            return {"searches": searches, "page_urls": page_urls}
-        except Exception as exc:
-            logger.warning("Firestore search cache list failed: %s", exc)
-            return {"searches": searches, "page_urls": []}
-
-    def get_stats(self) -> Dict[str, Any]:
-        now = datetime.now(timezone.utc).isoformat()
-        total = 0
-        active = 0
-        total_hits = 0
-        provider_stats: Dict[str, Dict[str, int]] = {}
-        try:
-            for doc in self._db.collection(self._search_collection).stream():
-                total += 1
-                data = doc.to_dict() or {}
-                hits = int(data.get("hit_count") or 0)
-                total_hits += hits
-                provider = str(data.get("provider") or "unknown")
-                provider_stats.setdefault(provider, {"count": 0, "hits": 0})
-                provider_stats[provider]["count"] += 1
-                provider_stats[provider]["hits"] += hits
-                if self._active(data, now):
-                    active += 1
-        except Exception as exc:
-            logger.warning("Firestore search cache stats failed: %s", exc)
-        return {
-            "total_entries": total,
-            "active_entries": active,
-            "expired_entries": total - active,
-            "total_hits": total_hits,
-            "by_provider": provider_stats,
-            "backend": "firestore",
-        }
-
-    def cleanup_expired(self) -> int:
-        now = datetime.now(timezone.utc).isoformat()
-        removed = 0
-        try:
-            for collection in (self._search_collection, self._page_collection):
-                for doc in self._db.collection(collection).stream():
-                    data = doc.to_dict() or {}
-                    if not self._active(data, now):
-                        doc.reference.delete()
-                        removed += 1
-        except Exception as exc:
-            logger.warning("Firestore search cache cleanup failed: %s", exc)
-        return removed
-
-    def clear_for_race(self, race_id: str) -> int:
-        removed = 0
-        try:
-            for doc in self._db.collection(self._search_collection).where("race_id", "==", race_id).stream():
-                doc.reference.delete()
-                removed += 1
-        except Exception as exc:
-            logger.warning("Firestore search cache clear_for_race failed: %s", exc)
-        return removed
-
-    def clear_all(self) -> int:
-        removed = 0
-        try:
-            for collection in (self._search_collection, self._page_collection):
-                for doc in self._db.collection(collection).stream():
-                    doc.reference.delete()
-                    removed += 1
-        except Exception as exc:
-            logger.warning("Firestore search cache clear_all failed: %s", exc)
-        return removed
 
 
 # Singleton instance for easy access

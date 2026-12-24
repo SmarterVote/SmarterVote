@@ -1,7 +1,11 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { ChamberForecasts } from "$lib/types";
-  import type { PipelineApiService } from "$lib/services/pipelineApiService";
+  import {
+    ApiError,
+    type PipelineApiService,
+  } from "$lib/services/pipelineApiService";
+  import { errorMessage } from "./format";
   import {
     DEFAULT_CHAMBER_FORECAST_MODEL,
     MODEL_CATALOG,
@@ -32,11 +36,7 @@
     DEFAULT_CHAMBER_FORECAST_MODEL;
 
   function isNotFound(e: unknown): boolean {
-    return /HTTP 404\b/.test(errorMessage(e));
-  }
-
-  function errorMessage(e: unknown): string {
-    return e instanceof Error ? e.message : String(e);
+    return e instanceof ApiError && e.status === 404;
   }
 
   function setNotice(type: "success" | "error", message: string) {

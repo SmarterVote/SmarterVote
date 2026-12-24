@@ -1,13 +1,12 @@
 # SmarterVote - All Python Dependencies
 # Install with: pip install -r requirements.txt
 
-# Pipeline Client (FastAPI backend)
+# Races API and pipeline worker
 fastapi==0.165.0
 starlette>=1.10.0,<1.11.0
 uvicorn[standard]==0.54.0
 pydantic==2.14.4
 pydantic-settings==2.16.3
-python-multipart==0.0.34
 httpx>=0.29.0,<1.0.0
 PyJWT[crypto]==2.15.1
 python-dotenv==1.2.4
@@ -15,12 +14,8 @@ python-dotenv==1.2.4
 # AI client SDKs
 openai>=3.60.0
 google-auth>=2.63.1
-requests>=2.34.2
-tenacity>=9.2.1
 google-cloud-storage==3.17.2
 
-# Races API
-# (uses fastapi/uvicorn/pydantic already above)
 slowapi==0.1.10
 
 # Shared models

@@ -35,12 +35,12 @@ Artifact Registry                → container images for Cloud Run
 | ---- | ---- | ----- |
 | Production API | `services/races-api/main.py` | All admin + public endpoints |
 | Pipeline worker | `pipeline_client/worker.py` | One-shot Cloud Run Job and continuous Docker entry point |
-| Agent orchestration | `pipeline_client/backend/handlers/agent.py` | `AgentHandler` used by CFs |
+| Agent orchestration | `pipeline_client/backend/handlers/agent.py` | `AgentHandler`; progress, cancellation and hand-off in `progress.py` |
 | AI research agent | `pipeline_client/agent/` | Multi-phase research engine |
 | Shared schema | `shared/models.py` | RaceJSON v0.3 — Pydantic v2 |
 | Frontend | `web/src/` | SvelteKit; types mirror `shared/models.py` |
 | Infrastructure | `infra/` | Terraform for all GCP services |
-| Local-only dev API | `pipeline_client/backend/main.py` | Not production; debug only |
+| Direct local run | `python -m pipeline_client.agent <race_id>` | Runs the agent without the queue; for debugging |
 
 ## Validation
 
@@ -64,8 +64,8 @@ cd services/races-api && PYTHONPATH=../.. python -m pytest . -v
 cd services/races-api && PYTHONPATH=../.. python -m pytest ../../tests/test_races_api_admin.py -v
 
 # Python formatting check
-python -m black --check shared smartervote_mcp services/races-api tests pipeline_client scripts
-python -m isort --check-only shared smartervote_mcp services/races-api tests pipeline_client scripts
+python -m black --check shared smartervote_mcp services/races-api tests pipeline_client officials_discovery scripts
+python -m isort --check-only shared smartervote_mcp services/races-api tests pipeline_client officials_discovery scripts
 
 # Frontend (always npm ci first; CI creates minimal static JSON fixtures before build)
 cd web && npm ci && npm run check && npm run lint && npm run build && npm run test:e2e && npm run test:unit -- --run
@@ -85,8 +85,8 @@ python scripts/check_model_catalog.py
 ```
 
 Every model choice lives in `shared/model_catalog.py` and nowhere else. The
-guard verifies prices, cache prices, context windows, and maximum completion
-lengths against OpenRouter's live list; that every profile role and escalation target is still served; that
+guard verifies prices, cache prices, context windows, maximum completion
+lengths, and intelligence scores against OpenRouter's live list; that every profile role and escalation target is still served; that
 each escalation climbs the **intelligence index** (not the price — an escalation
 to a cheaper-but-weaker model once read as healthy for months); that `premium`
 is never worse than `default`; that the roster adjudicator differs from every
@@ -127,7 +127,7 @@ silently aborting an escalation.
 
 1. **Drafts before publish** — agent always saves to GCS `drafts/`; publish is an explicit admin action
 2. **Canonical issues are frozen** — 12 issues defined in `shared/models.py` `CanonicalIssue`; never add/remove/rename without explicit instruction
-3. **Production API is `services/races-api`** — new admin behavior goes there first; `pipeline_client/backend/main.py` is local debug only
+3. **Production API is `services/races-api`** — it is the only API; there is no separate local one
 4. **Storage mode** — `local` uses filesystem, `gcp` uses GCS + Firestore (see `PIPELINE_MODES.md`)
 5. **Static GCS hosting** — if `VITE_PUBLIC_DATA_URL` is set, public reads go directly to GCS; publish keeps `races/summaries.json` index up to date
 6. **Pipeline mode** — prefer the cheap `default` profile for queued race work; only use `premium` when explicitly asked
@@ -135,10 +135,10 @@ silently aborting an escalation.
    - **"Refresh" means the lightweight core refresh — use the `refresh_race_core` MCP tool, don't hand-roll it.** It is the canonical definition: `enabled_steps=["discovery","images","polling","forecast","voter_resources"]` (drop `images` / `voter_resources` via `include_images=False` / `include_voter_resources=False`). Re-verifies the exact-contest roster, refreshes candidate summaries and headshots, re-pulls polls, regenerates the evidence-backed forecast. Order matters and the tool encodes it — `discovery` must settle the roster before the rest. Roughly **$0.09/race** for the discovery/polling/forecast core. It does **not** include `issues`, `finance`, `refinement`, `review`, or `iteration`. Never read "refresh" as authorization to spend on issue research; a full run costs ~5-10x a refresh and needs its own explicit ask.
    - **Standalone/targeted single-step runs are fine** for `steps=["discovery"]` (fix candidate lists), `steps=["forecast"]`, `steps=["polling"]`, or image-only refreshes — each is a self-contained, useful unit of work on its own.
    - **MCP guardrails:** `queue_races` / `run_race` require an explicit `enabled_steps` (no implicit default), `queue_races` caps a call at 10 races unless `confirm_large_batch=True`, and the destructive tools (`unpublish_race`, `delete_race`, `delete_draft`, `restore_race_version`) require `confirm=True`.
-   - **Never queue `steps=["issues"]` alone.** `shared/pipeline_options.py` now rejects `issues` without `review` (API, local backend, and MCP alike). Raw issue stances without the `review`/`iteration` steps that follow aren't validated, so an issues-only run produces unreviewed data and nothing gets published. If a race needs real issue research, queue one combined run: `enabled_steps=["issues","finance","refinement","polling","forecast","voter_resources","review","iteration"]` with `baseline_source="latest"` if building on an existing draft (`"published"` to ignore it and start over). Don't split "issues" and "the rest" into two separate `queue_races` calls — it's fragile (easy to lose the first run's work if you forget `baseline_source="latest"` on the second, or if the run hangs before either checkpoints) for no benefit.
+   - **Never queue `steps=["issues"]` alone.** `shared/pipeline_options.py` now rejects `issues` without `review` (API, worker, and MCP alike). Raw issue stances without the `review`/`iteration` steps that follow aren't validated, so an issues-only run produces unreviewed data and nothing gets published. If a race needs real issue research, queue one combined run: `enabled_steps=["issues","finance","refinement","polling","forecast","voter_resources","review","iteration"]` with `baseline_source="latest"` if building on an existing draft (`"published"` to ignore it and start over). Don't split "issues" and "the rest" into two separate `queue_races` calls — it's fragile (easy to lose the first run's work if you forget `baseline_source="latest"` on the second, or if the run hangs before either checkpoints) for no benefit.
    - **Verify the candidate roster before spending on issue research.** Check for empty `summary`/no `summary_sources`/no `roster_sources`/suspicious images (e.g., a name-collision headshot) before queuing full research — that pattern means the roster itself needs a `steps=["discovery"]` re-verification first (`baseline_source="published"`, **not** `force_fresh=true` — that wipes all existing evidence and can trip the "lacks qualifying current-cycle exact-contest evidence" safety check even for candidates that were already well-sourced), not 12-issue-deep research on unverified candidates.
    - Always verify results with `get_race_data(draft=true)` and check `validation_grade.passed` (not just that a grade exists) before trusting or publishing a "completed" run — a race can finish with `pipeline_state.complete: true` and still fail review. Spot-check for literal placeholder text (e.g. a stance that's just the word `"DRAFT"`) in addition to the recognized `"No public position found"` marker, and confirm `finance` actually populated `donor_summary`/`voting_summary` — that step can fail silently and leave everyone's data blank with no error surfaced.
-8. **MCP over scratch** — for reusable operations prefer enhancing `smartervote_mcp/server.py` over one-off scripts in `scratch/`
+8. **MCP over scratch** — for reusable operations prefer extending `smartervote_mcp/tools/` over one-off scripts in `scratch/`
 9. **Tests mock network** — `tests/conftest.py` has `autouse=True` fixtures mocking external calls; add similar mocks for any new network-dependent code
 
 ## Prompt Shortcuts

@@ -16,19 +16,6 @@
       "stopOnEntry": false
     },
     {
-      "name": "Debug Pipeline Dev API",
-      "type": "debugpy",
-      "request": "launch",
-      "module": "pipeline_client.run",
-      "console": "integratedTerminal",
-      "cwd": "${workspaceFolder}",
-      "env": {
-        "PYTHONPATH": "${workspaceFolder}"
-      },
-      "justMyCode": false,
-      "stopOnEntry": false
-    },
-    {
       "name": "Debug Tests",
       "type": "debugpy",
       "request": "launch",

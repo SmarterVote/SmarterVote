@@ -17,9 +17,10 @@ stripe==12.5.1
 mcp==2.3.0
 requests==2.34.2
 # Transitive (httpx, requests). Floor for GHSA-6q48-6c7w-9gw2 (emSign roots with compromised intermediate keys).
-certifi>=2026.10.19
+certifi>=2026.11.20
 tenacity==9.2.1
 python-dotenv==1.2.4
 pytest==9.2.0
 pytest-asyncio==1.5.0
 pytest-cov==7.1.0
+pytest-xdist==3.9.0

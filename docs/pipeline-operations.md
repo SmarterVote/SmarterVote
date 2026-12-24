@@ -62,15 +62,13 @@ execute the job with overrides. The job and API must use matching, tested source
 revisions. A successful dispatch is not a successful run; monitor the run record
 to terminal status.
 
-### Direct local development API
+### Direct local run
 
-Use only for in-process debugging:
+Runs the agent in-process, without the queue. It makes paid calls. Use only for debugging:
 
 ```powershell
-python -m uvicorn pipeline_client.backend.main:app --host 0.0.0.0 --port 8001 --reload
+python -m pipeline_client.agent <race_id>
 ```
-
-Production admin behavior belongs in `services/races-api`, not this local API.
 
 ## Choosing a Run
 
@@ -79,6 +77,7 @@ The ordered steps are:
 ```text
 discovery -> images -> issues -> finance -> refinement -> polling
   -> forecast -> voter_resources -> review -> iteration
+  -> results (only when named in enabled_steps)
 ```
 
 Fetch the current step list from `/steps` or the `list_pipeline_steps` MCP tool
@@ -550,7 +549,107 @@ After publish:
 3. Confirm the race is absent from unpublished-draft listings.
 4. Verify the public/static-data path after the web deployment when applicable.
 
+### Stable results and publish gates
+
+- Treat a roster as settled only when an official exact-contest source shows every
+  advancing candidate, no open count or runoff can change the field, and two checks
+  at least six hours apart match. Record the checkpoint; a changed fingerprint or
+  degraded run goes to manual review, never an automatic retry.
+- Reject name-collision, shared-file, product, group, historical, or otherwise
+  unverified candidate images. A null image is better than a wrong face.
+- Publish only through the readiness gate and with explicit authorization. Reviewed
+  issue runs also need `validation_grade.passed`, no literal placeholder text, and
+  populated finance/voting fields where applicable.
+
+### Chamber forecasts
+
+Generate chamber forecasts after the race forecasts are published, or the chamber call
+is built from stale probabilities. Generate, review the draft, publish, then run
+`verify_live_forecast_page_data`. Rerun a race forecast only when it is missing, stale,
+or inconsistent.
+
+## Research on Sitting Officials
+
+Research on one official (`shared/official_research.py`) is separate from race
+research. It costs money only with `--execute` and a cap. Without them the
+command prints who, which steps, which models and an estimate:
+
+```bash
+python -m pipeline_client.officials research --state AR --city Fayetteville --us-house-district 3
+python -m pipeline_client.officials research --slug tom-cotton --execute --max-usd 0.75
+python -m pipeline_client.officials review --draft tom-cotton --execute --max-usd 0.50
+python -m pipeline_client.officials ledger                      # spent, held and left
+```
+
+**Who.** `--city` and `--county` select everyone who represents the place:
+local and school officials, legislators and judges whose district covers it,
+statewide officers, both senators and the governor. The data knows which
+counties a district reaches, not whether it covers a given city. People it
+cannot settle are listed as "May represent this place"; confirm them with
+`--district ID`, or take them all with `--include-possible`. The U.S. House
+district is always given by hand. Gaps in the data, such as a
+school board with no members listed, are printed too. Officials are researched in priority order,
+so a cap cuts the least useful ones.
+
+**Steps.** `identity` (free) → `summary` → `actions` → `issues` → `review` →
+`iteration`; `issues` needs `review`. Each office is asked only about issues it
+has power over (`ISSUE_SCOPE`). Judges are never asked about issues. A page
+counts as a source only if it names the person, the office and the place.
+`review` alone scores an existing document, also one written by hand, and does
+not change its research.
+
+**Comparing models.** `--model-profile`, or `--model ID`, changes the
+research model. Reviewers and their prompt stay the same, so scores compare. Keep runs apart with `--run-label NAME`
+(`runs/NAME/drafts/`). `agent_metrics.steps` in each draft holds cost, tokens
+and models per step.
+
+**Caps.** Every model and search request first reserves the most it can cost
+in a ledger, against three caps: the official, the batch (`--max-usd`) and the
+total, which starts at $10. The price is the higher of OpenRouter's live list
+and the catalog, plus 25%, and is sent as `provider.max_price`, so routing
+cannot exceed it. The reservation is then replaced by the billed cost. After a
+timeout or a crash it stays counted as spent. A cap needs room for the worst
+case of the next call, about $0.30 for the dearest reviewer, so a run can stop
+with that much unspent. `--execute` refuses to start
+without the live list. Raise the total with `ledger --set-total-cap`.
+
+The ledger is `data/officials/spend_ledger.json`, or Firestore
+`official_spend/ledger` when `FIRESTORE_PROJECT` is set (`--ledger` picks one).
+Each has its own total, so use one of them. It does not see race runs or other
+use of the same key: also set a credit limit on the key in OpenRouter.
+
+**When a cap stops a run,** a checkpoint is kept. Repeat the command to
+continue; a new batch gets a new cap, `--batch ID` keeps the old one. Without
+`--fresh`, finished work is reused and only gaps are researched. Checkpoints in
+GCS are deleted after 7 days.
+
+**Reusing race research.** `--races DIR` takes a folder of published race JSON
+and adopts stances on the same person whose sources pass the identity check.
+`--skip-reusable` leaves those people out.
+
+**In production,** `queue_officials` (MCP) or `POST /api/officials/queue`
+estimates by default and queues at most 10 officials per call. Only the local
+Docker worker runs these items; rebuild it first. Drafts go to
+`official_drafts/`. `publish_official` copies a finished draft that passed
+review, without internal fields, to `officials/`, and the site shows it after
+its next deploy.
+
+**Places without a structured source.** There is no LLM discovery. If it is
+needed, add it as an adapter in `officials_discovery/` that returns the same
+records, runs its model calls inside `SpendGuard.active()`, and keeps a person
+only when `identity.check_page` accepts a cited page.
+
 ## Cost Accounting
+
+Per-race spend thresholds:
+
+| Work | Plan | Inspect above | Stop above |
+| --- | ---: | ---: | ---: |
+| Core refresh | $0.10 | $0.15 | $0.25, unless the escalation is understood |
+| Reviewed issues | $0.72 | $0.75 | $1.25, unless explicitly overridden |
+
+Count failed and cancelled spend, and classify the workflow from `enabled_steps`, not
+`cheap_mode`.
 
 The authoritative per-run model/search fields are under `agent_metrics`:
 
@@ -660,6 +759,70 @@ After deployment:
 - `/health` and `/health/ready` pass
 - metrics endpoints return current runs and costs
 - one bounded run succeeds through the intended runner
+
+### Council minutes
+
+Web search does not find votes recorded in council minutes, so download them once
+before researching a council. It costs nothing, and every member's research reads
+the same file:
+
+```bash
+python -m officials_discovery.minutes ar/fayetteville --since 2021   # writes data/officials/minutes/
+```
+
+Members' split votes, amendments and sponsorships then go into the prompts with
+the page to cite. Two members with one surname are told apart by the titles in
+the attendance list; without titles, neither gets excerpts. To add a city that
+uses Laserfiche WebLink, add it to `ARCHIVES` in `officials_discovery/minutes.py`
+and check a few extracted votes by eye: the reader in
+`pipeline_client/agent/officials/minutes.py` expects the wording Fayetteville's
+clerk uses. Without a file, research runs as before.
+
+## State and Local Officials (discovery)
+
+`officials_discovery/` lists the people in state, county, city and school offices.
+It reads public pages over plain HTTP: no LLM, no paid search, no keys, no cost.
+Federal officials and governors stay in `scripts/generate_officials.py`.
+
+```bash
+python -m officials_discovery ar            # read every source, write web/src/lib/officials/states/ar.json
+python -m officials_discovery ar --check    # validate the committed file, offline
+python -m officials_discovery ar --report   # seats expected, found and vacant per office
+```
+
+Needs `npm ci` in `web/` (the file is formatted with prettier). A run takes about
+30 minutes because one site asks for 20 seconds between requests. While
+developing, pass `--cache DIR` with a directory outside the repository.
+
+Before committing, read what the run prints:
+
+- **Disagreements**: the first source listed in the state module wins. When it is
+  the outdated one, add an entry with its source to `states/ar/resolutions.py`.
+- **Problems** make the command exit 1. A source that cannot be read keeps its
+  people from the committed file, with a note in their coverage rows. A page
+  read by hand that no longer names someone drops that person.
+- **Not written**: an office lost more than 10% of its people. Check why, then
+  pass `--allow-drop`.
+
+Refresh Arkansas soon after each January 1 and after the legislature convenes.
+Most county terms end on that day, and the file lists only people in office on
+its `as_of` date. At that point:
+
+1. Move `TERM_END` in `states/ar/__init__.py` and `SESSION` in
+   `states/ar/legislature.py` to the new term.
+2. Add the latest certified election to `ELECTIONS` in `states/ar/elections.py`.
+3. Read the pages in `states/ar/washington.py` again. Several of those sites
+   refuse programs, so nothing else will notice a change there.
+
+Contacts pass through `privacy.py`: only office mailboxes, telephones and public
+buildings are kept. Do not bypass it, and do not add a source whose robots.txt or
+terms forbid automated reading.
+
+To add a state, create `officials_discovery/states/<code>/` with a `STATE` that
+declares its offices, its sources in order of authority, and its known gaps. Each
+source is one module whose `load(context)` returns a `Roster`. `adapters/` has
+ones that work for any state (Open States, Tally election results, hand-read
+pages). The framework itself should not need a change.
 
 ## Failure Recovery
 
