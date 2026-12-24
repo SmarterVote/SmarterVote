@@ -36,9 +36,9 @@
     <!-- Pills Filter block -->
     <div class="space-y-2.5">
       <div class="flex flex-wrap items-center gap-2">
-        <span class="w-16 text-xs font-semibold text-content-subtle"
-          >Rating</span
-        >
+        <span class="w-16 text-xs font-semibold text-content-subtle">
+          Rating
+        </span>
         {#each ratingPills as pill}
           <button
             type="button"
@@ -55,9 +55,9 @@
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
-        <span class="w-16 text-xs font-semibold text-content-subtle"
-          >Favored</span
-        >
+        <span class="w-16 text-xs font-semibold text-content-subtle">
+          Favored
+        </span>
         {#each partyPills as pill}
           <button
             type="button"
@@ -86,22 +86,23 @@
         <label
           for="sort-by"
           class="w-16 shrink-0 whitespace-nowrap text-xs font-semibold text-content-subtle sm:w-auto"
-          >Sort by</label
         >
+          Sort by
+        </label>
         <select
           id="sort-by"
           value={sortBy}
           on:change={handleSortChange}
           class="min-w-0 flex-1 text-xs bg-surface border border-stroke rounded-xl px-3 py-1.5 text-content font-bold focus:outline-hidden focus:ring-2 focus:ring-primary-500 sm:flex-none"
         >
-          <option value="control_relevance"
-            >Most likely to decide control</option
-          >
+          <option value="control_relevance">
+            Most likely to decide control
+          </option>
           <option value="competitiveness">Most competitive</option>
           <option value="dem_pickup">Highest Democratic pickup chance</option>
-          <option value="gop_pickup"
-            >Highest Republican hold/pickup chance</option
-          >
+          <option value="gop_pickup">
+            Highest Republican hold/pickup chance
+          </option>
           <option value="probability">Win Probability</option>
           <option value="margin">Margin Estimate</option>
           <option value="state">State</option>

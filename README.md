@@ -31,7 +31,6 @@ Local services:
 
 - Web app: `http://localhost:5173`
 - Races API: `http://localhost:8080`
-- Local-only pipeline dev API: `http://localhost:8001`
 
 The admin dashboard is available at `http://localhost:5173/admin/pipeline`.
 
@@ -42,9 +41,7 @@ The admin dashboard is available at `http://localhost:5173/admin/pipeline`.
 - **Shared agent library**: `pipeline_client/agent`
 - **Shared schema**: `shared/models.py`
 - **Frontend**: `web`; production bundles the published GCS race snapshot into the Cloudflare Pages build, while admin operations target `races-api`
-- **Local-only development API**: `pipeline_client/backend/main.py`, retained for local agent iteration and debugging
-
-The previous pipeline client API is no longer the production API surface. New admin API behavior should be added to `services/races-api` first, then mirrored locally only when useful for development.
+- **Direct local runs**: `python -m pipeline_client.agent <race_id>`, for agent iteration and debugging without the queue
 
 ## Data Flow
 
@@ -61,7 +58,7 @@ Local development:
 
 ```text
 Admin dashboard -> local races-api
-Direct runner debugging -> local pipeline dev API -> in-process agent run
+Direct runner debugging -> python -m pipeline_client.agent <race_id>
 ```
 
 ## Checks

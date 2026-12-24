@@ -34,7 +34,8 @@
   {#if status && isUnofficial(status)}
     <span
       class="rounded-full border border-stroke bg-surface px-2.5 py-1 text-xs font-semibold leading-none text-content-subtle"
-      >Unofficial</span
     >
+      Unofficial
+    </span>
   {/if}
 </span>

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
+from .stance import is_missing_stance_text, is_no_position_stance
+
 
 def completed_units(race_json: Dict[str, Any]) -> set[str]:
     state = race_json.get("pipeline_state")
@@ -25,16 +27,11 @@ def mark_unit_complete(race_json: Dict[str, Any], unit: str) -> None:
 
 
 def issue_stance_is_complete(value: Any) -> bool:
-    from pipeline_client.agent.agent import _is_missing_stance_text
-
     if not isinstance(value, dict):
         return False
     stance = str(value.get("stance") or "").strip()
-    # A no-position result is terminal only when it carries the same evidence
-    # that publication review requires. Otherwise a continuation must retry it;
-    # treating the text alone as complete makes targeted provenance repairs skip
-    # the exact issue they were queued to fix.
-    if "no public position found" in stance.lower():
+    # A no-position result is final only with the evidence publication review requires; else retry it.
+    if is_no_position_stance(stance):
         if value.get("sources"):
             return True
         audit = value.get("research_audit")
@@ -42,7 +39,7 @@ def issue_stance_is_complete(value: Any) -> bool:
             return False
         research_actions = int(audit.get("search_calls", 0) or 0) + int(audit.get("page_fetches", 0) or 0)
         return research_actions >= 2
-    return bool(stance) and not _is_missing_stance_text(stance)
+    return bool(stance) and not is_missing_stance_text(stance)
 
 
 def issue_attempts(race_json: Dict[str, Any]) -> Dict[str, int]:
@@ -56,17 +53,9 @@ def issue_attempts(race_json: Dict[str, Any]) -> Dict[str, int]:
 
 
 def race_identity_context(race_json: Dict[str, Any]) -> str:
-    """Render the locked race-identity brief for injection into downstream prompts.
+    """Render ``pipeline_state.race_identity`` for prompts, so no phase drifts onto another contest.
 
-    Discovery and roster-sync record ``pipeline_state.race_identity`` (office,
-    state, district, contest stage, election date, primary status, official
-    roster source, known incumbent, known ineligible/not-running people) before
-    candidate work begins. Every later phase — issue research, finance, polling,
-    forecast, review, and iteration — should see this same locked identity so it
-    cannot drift onto a different office, state, district, or election cycle
-    partway through a run. Falls back to the race's own top-level fields when no
-    identity brief has been recorded yet (e.g. a draft created before this field
-    existed), and to an explicit "not recorded" notice when even those are empty.
+    Falls back to the race's top-level fields, then to an explicit "not yet locked" notice.
     """
     state = race_json.get("pipeline_state")
     identity = state.get("race_identity") if isinstance(state, dict) else None
@@ -124,9 +113,7 @@ def race_identity_context(race_json: Dict[str, Any]) -> str:
         "exact office/state/district — not a different race in the same state or a "
         "different election cycle."
     )
-    # Contest stage advances with the calendar, so it is deliberately NOT part of the
-    # locked block above: presenting it as locked identity caused a stale "pre_primary"
-    # to be re-asserted run after run long after the primary had been decided.
+    # Contest stage moves with the calendar, so it stays out of the locked block.
     if contest_stage or primary_status:
         lines.append("")
         lines.append("Time-sensitive status as last observed (re-verify against today's date; update it if it moved on):")
@@ -141,23 +128,9 @@ def race_identity_context(race_json: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def build_handoff_context(
-    handoffs: List[Dict[str, Any]],
-    cached_info: Dict[str, Any] | None,
-) -> str:
-    parts: List[str] = []
-    if handoffs:
-        parts.append("Previous stances already written for this candidate:")
-        for handoff in handoffs:
-            parts.append(f"  - {handoff['issue']}: {handoff['stance'][:120]} [{handoff['confidence']}]")
-        parts.append("")
-
-    if cached_info:
-        searches = cached_info.get("searches", [])
-        if searches:
-            parts.append(f"Cached search queries available (results served instantly, {len(searches)} total):")
-            for search in searches[:5]:
-                parts.append(f"  - \"{search['query']}\"")
-            parts.append("")
-
-    return "\n".join(parts) if parts else "No prior context available."
+def build_handoff_context(handoffs: List[Dict[str, Any]]) -> str:
+    """List the stances already written for this candidate, for the issue sub-agent."""
+    if not handoffs:
+        return "No prior context available."
+    lines = [f"  - {handoff['issue']}: {handoff['stance'][:120]} [{handoff['confidence']}]" for handoff in handoffs]
+    return "\n".join(["Previous stances already written for this candidate:", *lines, ""])

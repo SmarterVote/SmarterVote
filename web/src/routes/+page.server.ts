@@ -3,6 +3,8 @@ import {
   isHomepagePreviewRace,
   mergeHomepagePreviewRaces,
 } from "$lib/homepagePreview";
+import { allStateData, loadOfficials } from "$lib/officials/data.server";
+import { homeOfficials } from "$lib/officials/pages";
 import { loadPrerenderRace } from "$lib/prerenderData";
 import type { Race } from "$lib/types";
 import {
@@ -24,6 +26,7 @@ export const load: PageServerLoad = async ({ fetch }) => {
     featuredHomepageRaceIds.map((id) => loadPrerenderRace(id, fetch)),
   );
   return {
+    officials: homeOfficials(loadOfficials(), allStateData()),
     gradeARaces: mergeHomepagePreviewRaces(
       published
         .filter(

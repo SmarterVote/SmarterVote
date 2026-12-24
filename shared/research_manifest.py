@@ -50,8 +50,3 @@ def list_research_manifest_entries() -> list[Dict[str, Any]]:
 def excluded_race_reason(race_id: str) -> str | None:
     reason = load_research_manifest().get("excluded_races", {}).get(str(race_id))
     return str(reason) if reason else None
-
-
-def clear_research_manifest_cache() -> None:
-    """Test helper for validating failure modes against a patched manifest path."""
-    load_research_manifest.cache_clear()

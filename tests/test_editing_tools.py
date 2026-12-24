@@ -1,11 +1,12 @@
 """Tests for editing tool handlers, roster sync, candidate targeting, and search cache."""
 
+import copy
 import json
-import tempfile
 
 import pytest
 
-from pipeline_client.agent.agent import _select_target_candidates
+from pipeline_client.agent.handlers import _make_editing_handlers
+from pipeline_client.agent.selection import _select_target_candidates
 
 # ---------------------------------------------------------------------------
 # Candidate targeting
@@ -29,7 +30,7 @@ def test_select_target_candidates_case_insensitive():
 
 def test_editing_tool_schemas_exist():
     """All editing tool schemas are importable from agent module."""
-    from pipeline_client.agent.agent import (
+    from pipeline_client.agent.tools import (
         ADD_CANDIDATE_TOOL,
         ADD_LINK_TOOL,
         ADD_POLL_TOOL,
@@ -115,8 +116,6 @@ def test_tool_schemas_require_only_defined_properties():
 
 def test_make_editing_handlers():
     """_make_editing_handlers returns all expected handler functions."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"candidates": [], "polling": []}
     log = lambda level, msg: None
     handlers = _make_editing_handlers(race_json, log)
@@ -154,8 +153,6 @@ def test_make_editing_handlers():
 
 
 def test_set_forecast_handler_updates_race_forecast():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"candidates": [{"name": "Alice", "party": "Democratic"}], "polling": []}
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
 
@@ -190,8 +187,6 @@ def test_set_forecast_handler_updates_race_forecast():
 
 
 def test_set_forecast_derives_missing_win_probability_from_party_probability():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"candidates": [{"name": "Alice", "party": "Democratic"}], "polling": []}
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
 
@@ -213,8 +208,6 @@ def test_set_forecast_derives_missing_win_probability_from_party_probability():
 
 
 def test_set_forecast_derives_probability_when_predicted_party_has_party_suffix():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"candidates": [{"name": "Alice", "party": "Democratic"}], "polling": []}
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
 
@@ -234,8 +227,6 @@ def test_set_forecast_derives_probability_when_predicted_party_has_party_suffix(
 
 
 def test_set_forecast_rejects_winner_outside_active_roster():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"candidates": [{"name": "Alice", "party": "Democratic"}], "polling": []}
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
 
@@ -255,8 +246,6 @@ def test_set_forecast_rejects_winner_outside_active_roster():
 
 
 def test_set_forecast_labels_tossup_when_no_winner_party_is_supplied():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"candidates": [], "polling": []}
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
 
@@ -276,8 +265,6 @@ def test_set_forecast_labels_tossup_when_no_winner_party_is_supplied():
 
 
 def test_set_forecast_derives_unique_leading_party_when_party_is_missing():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"candidates": [], "polling": []}
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
 
@@ -297,8 +284,6 @@ def test_set_forecast_derives_unique_leading_party_when_party_is_missing():
 
 def test_add_candidate_link_ignores_legacy_string_links_for_dedup():
     """Legacy raw URL entries should not crash the editing handler."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"candidates": [{"name": "Alice", "links": ["https://example.com/legacy"]}]}
     handlers = _make_editing_handlers(race_json, lambda l, m: None)
 
@@ -321,8 +306,6 @@ def test_add_candidate_link_ignores_legacy_string_links_for_dedup():
 
 def test_set_donor_summary_accepts_structured_sources():
     """Finance citations should be stored separately from donor prose."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"candidates": [{"name": "Alice"}]}
     handlers = _make_editing_handlers(race_json, lambda l, m: None)
 
@@ -358,8 +341,6 @@ def test_set_donor_summary_accepts_structured_sources():
 
 
 def test_editing_handlers_reject_webpage_image_and_normalize_sources():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"candidates": [{"name": "Alice", "image_url": None, "issues": {}}]}
     handlers = _make_editing_handlers(race_json, lambda l, m: None)
 
@@ -397,8 +378,6 @@ def test_editing_handlers_reject_webpage_image_and_normalize_sources():
 
 def test_set_issue_stance_preserves_existing_research_audit():
     """Review iteration must not erase a completed no-position search trace."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     audit = {
         "status": "completed",
         "attempts": 1,
@@ -443,8 +422,6 @@ def test_set_issue_stance_preserves_existing_research_audit():
 
 def test_add_candidate_handler():
     """add_candidate handler adds a candidate to race_json."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"id": "ga-house-01-2026", "candidates": []}
     handlers = _make_editing_handlers(race_json, lambda l, m: None)
 
@@ -474,8 +451,6 @@ def test_add_candidate_handler():
 
 def test_add_candidate_accepts_two_years_prior_evidence():
     """add_candidate accepts roster evidence published 2 years prior to the election year."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"id": "ga-house-01-2026", "candidates": []}
     handlers = _make_editing_handlers(race_json, lambda l, m: None)
 
@@ -505,13 +480,11 @@ def test_add_candidate_blocks_cross_race_contamination():
     """add_candidate blocks candidate already registered in another race in the same state."""
     from unittest.mock import patch
 
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"id": "ga-governor-2026", "state": "Georgia", "candidates": []}
     handlers = _make_editing_handlers(race_json, lambda l, m: None)
 
     # Mock _get_other_state_candidates to simulate "Jon Ossoff" is running for Senate
-    with patch("pipeline_client.agent.handlers._get_other_state_candidates", return_value={"Jon Ossoff"}):
+    with patch("pipeline_client.agent.handlers.roster._get_other_state_candidates", return_value={"Jon Ossoff"}):
         result = handlers["add_candidate"](
             {
                 "name": "Jon Ossoff",
@@ -540,7 +513,7 @@ def test_get_other_state_candidates_reads_gcp_races_collection(monkeypatch):
     """The GCP lookup uses the configured races collection instead of failing silently."""
     from unittest.mock import Mock, patch
 
-    from pipeline_client.agent.handlers import _get_other_state_candidates
+    from pipeline_client.agent.handlers.other_races import _get_other_state_candidates
     from pipeline_client.backend.settings import settings
 
     document = Mock()
@@ -560,8 +533,6 @@ def test_get_other_state_candidates_reads_gcp_races_collection(monkeypatch):
 
 
 def test_add_candidate_rejects_undated_or_generic_evidence():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"id": "ga-house-01-2026", "candidates": [{"name": "Existing", "summary": "researched"}]}
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
     result = handlers["add_candidate"](
@@ -587,8 +558,6 @@ def test_add_candidate_rejects_undated_or_generic_evidence():
 
 
 def test_add_candidate_tier3_requires_independent_sources_unless_authoritative():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     base_source = {
         "url": "https://localnews.example/blocked-page",
         "type": "news",
@@ -618,8 +587,6 @@ def test_add_candidate_tier3_requires_independent_sources_unless_authoritative()
 
 
 def test_roster_sources_and_race_identity_handlers():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"id": "ga-governor-2026", "candidates": [{"name": "Alice", "party": "Democratic"}]}
     handlers = _make_editing_handlers(race_json, lambda l, m: None)
 
@@ -660,8 +627,6 @@ def test_roster_sources_and_race_identity_handlers():
 
 
 def test_federal_house_roster_rejects_same_number_state_house_evidence():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"id": "al-house-02-2026", "state": "Alabama", "candidates": []}
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
     source = {
@@ -702,8 +667,6 @@ def test_federal_house_roster_rejects_same_number_state_house_evidence():
 
 
 def test_federal_house_roster_accepts_official_search_result_shape_for_zero_padded_district():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"id": "al-house-02-2026", "state": "Alabama", "candidates": []}
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
     source = {
@@ -725,8 +688,6 @@ def test_federal_house_roster_accepts_official_search_result_shape_for_zero_padd
 
 
 def test_wrong_contest_removal_requires_proof_and_physically_removes_contamination():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {
         "id": "al-house-02-2026",
         "state": "Alabama",
@@ -760,8 +721,6 @@ def test_wrong_contest_removal_requires_proof_and_physically_removes_contaminati
 
 
 def test_wrong_contest_removal_accepts_native_official_search_evidence():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {
         "id": "al-house-02-2026",
         "state": "Alabama",
@@ -792,8 +751,6 @@ def test_wrong_contest_removal_accepts_native_official_search_evidence():
 
 
 def test_wrong_contest_removal_understands_negated_target_office():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {
         "id": "al-house-02-2026",
         "candidates": [{"name": "Rick Pressnell"}, {"name": "Ben Harrison"}],
@@ -825,8 +782,6 @@ def test_wrong_contest_removal_understands_negated_target_office():
 
 
 def test_add_candidate_accepts_context_and_date_search_aliases():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"id": "al-house-02-2026", "state": "Alabama", "candidates": []}
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
     result = handlers["add_candidate"](
@@ -852,8 +807,6 @@ def test_add_candidate_accepts_context_and_date_search_aliases():
 
 
 def test_add_candidate_accepts_native_search_snippet_alias():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"id": "al-house-02-2026", "state": "Alabama", "candidates": []}
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
     result = handlers["add_candidate"](
@@ -876,8 +829,6 @@ def test_add_candidate_accepts_native_search_snippet_alias():
 
 
 def test_add_candidate_accepts_evidence_text_but_requires_observed_url_in_agent_loop():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"id": "al-house-02-2026", "state": "Alabama", "candidates": []}
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
     source = {
@@ -916,8 +867,6 @@ def test_add_candidate_accepts_evidence_text_but_requires_observed_url_in_agent_
 
 
 def test_finalize_roster_requires_evidence_for_every_active_candidate():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {
         "id": "al-house-02-2026",
         "pipeline_state": {"race_identity": {"office": "U.S. House", "contest_stage": "pre_primary"}},
@@ -968,8 +917,6 @@ def test_finalize_roster_says_sources_were_unfetched_rather_than_absent():
     supplied". On co-governor-2026 that sent the model hunting for more URLs for
     eight iterations when it simply needed to fetch the one it had already cited.
     """
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {
         "id": "co-governor-2026",
         "pipeline_state": {"race_identity": {"office": "Governor", "contest_stage": "post_primary_general"}},
@@ -999,8 +946,6 @@ def test_finalize_roster_says_sources_were_unfetched_rather_than_absent():
 
 
 def test_finalize_roster_requires_exact_special_election_completeness_source():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     candidate_source = {
         "url": "https://algop.org/qualified-2026-republican-candidates/",
         "type": "official",
@@ -1062,8 +1007,6 @@ def test_finalize_roster_requires_exact_special_election_completeness_source():
 
 
 def test_special_primary_uses_primary_status_date_not_general_election_date():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     source = {
         "url": "https://elections.example.gov/special-primary-certified.pdf",
         "type": "official",
@@ -1097,8 +1040,6 @@ def test_special_primary_uses_primary_status_date_not_general_election_date():
 
 
 def test_post_primary_special_general_uses_general_election_date():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     source = {
         "url": "https://ballotpedia.org/Alabama's_2nd_Congressional_District",
         "type": "ballotpedia",
@@ -1145,8 +1086,6 @@ def test_post_primary_special_general_uses_general_election_date():
 
 
 def test_finalize_roster_atomically_applies_complete_proposed_roster():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     source_url = "https://elections.example.gov/2026-special-primary-certified-candidates"
     completeness_source = {
         "url": source_url,
@@ -1202,8 +1141,6 @@ def test_finalize_roster_atomically_applies_complete_proposed_roster():
 
 def test_finalize_roster_infers_news_for_fetched_unlabeled_completeness_source():
     """Regression for the live AL-02 final synthesis payload."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     source_url = (
         "https://alabamareflector.com/2026/05/22/"
         "as-litigation-continues-21-candidates-qualify-for-august-alabama-congressional-primaries/"
@@ -1261,7 +1198,7 @@ def test_finalize_roster_infers_news_for_fetched_unlabeled_completeness_source()
 
 
 def test_fetched_unlabeled_candidate_source_does_not_gain_news_classification():
-    from pipeline_client.agent.handlers import _normalize_observed_roster_sources
+    from pipeline_client.agent.roster_evidence import _normalize_observed_roster_sources
 
     source_url = "https://example.com/candidate-claim"
     sources = _normalize_observed_roster_sources(
@@ -1275,7 +1212,7 @@ def test_fetched_unlabeled_candidate_source_does_not_gain_news_classification():
 
 
 def test_exact_contest_accepts_statewide_certification_table_row_wording():
-    from pipeline_client.agent.handlers import _source_supports_exact_contest
+    from pipeline_client.agent.roster_evidence import _source_supports_exact_contest
 
     source = {
         "title": "State Certification of Republican Candidates Congressional Districts",
@@ -1290,8 +1227,6 @@ def test_exact_contest_accepts_statewide_certification_table_row_wording():
 
 
 def test_finalize_roster_atomic_submission_requires_extracted_name_match():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     source_url = "https://elections.example.gov/certified-candidates"
     source = {
         "url": source_url,
@@ -1323,8 +1258,6 @@ def test_finalize_roster_atomic_submission_requires_extracted_name_match():
 
 def test_finalize_roster_cannot_silently_drop_existing_third_party_candidate():
     """Regression: a major-party-only sentence must not erase Ted Brown again."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     source_url = "https://example.org/2026-texas-senate"
     source = {
         "url": source_url,
@@ -1373,8 +1306,6 @@ def test_finalize_roster_cannot_silently_drop_existing_third_party_candidate():
 
 def test_finalize_roster_accepts_exact_contest_field_size_with_separate_membership_sources():
     """Texas can prove a bounded roster when the field page gives only a count."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     count_url = "https://www.localcandidates.org/elections/2026-us-senate-tx/general"
     count_source = {
         "url": count_url,
@@ -1430,8 +1361,6 @@ def test_finalize_roster_accepts_exact_contest_field_size_with_separate_membersh
 
 
 def test_finalize_roster_allows_middle_initial_in_extracted_source_name():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     source_url = "https://aldemocrats.org/2026-primary-election-qualified-candidates"
     source = {
         "url": source_url,
@@ -1469,7 +1398,7 @@ def test_finalize_roster_allows_middle_initial_in_extracted_source_name():
 
 
 def test_canonical_roster_name_ignores_nicknames_but_keeps_apostrophes():
-    from pipeline_client.agent.handlers import _canonical_roster_name
+    from pipeline_client.agent.roster_evidence import _canonical_roster_name
 
     # Official lists publish a quoted nickname the roster name omits.
     assert _canonical_roster_name('Michael "Dr. Mike" Katz') == _canonical_roster_name("Michael Katz")
@@ -1486,7 +1415,7 @@ def test_roster_name_checks_accept_a_given_name_variant():
     Every roster-evidence check required each word verbatim, rejected the source
     three times, and escalated roster sync to a frontier model ($0.79 vs ~$0.10).
     """
-    from pipeline_client.agent.handlers import _canonical_roster_name, _text_names_candidate
+    from pipeline_client.agent.roster_evidence import _canonical_roster_name, _text_names_candidate
 
     assert _canonical_roster_name("Tim Long") == _canonical_roster_name("Timothy Long")
     assert _canonical_roster_name("Bob Smith Jr.") == _canonical_roster_name("Robert Smith")
@@ -1495,7 +1424,7 @@ def test_roster_name_checks_accept_a_given_name_variant():
 
 
 def test_roster_name_checks_still_require_the_surname_and_a_real_given_name():
-    from pipeline_client.agent.handlers import _canonical_roster_name, _text_names_candidate
+    from pipeline_client.agent.roster_evidence import _canonical_roster_name, _text_names_candidate
 
     assert _canonical_roster_name("Tim Long") != _canonical_roster_name("Tim Short")
     assert _canonical_roster_name("Timothy Long") != _canonical_roster_name("Thomas Long")
@@ -1512,8 +1441,6 @@ def test_finalize_roster_allows_quoted_nickname_in_extracted_source_name():
     never equalled the proposed roster and finalize_roster was blocked on every
     retry — de-senate-2026 escalated to an expensive model and aborted twice.
     """
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     source_url = "https://elections.delaware.gov/candidates/candidatelist/genl_fcddt_2026.html"
     source = {
         "url": source_url,
@@ -1559,8 +1486,6 @@ def _identity_args(**overrides):
 
 
 def test_set_race_identity_records_primary_date():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"id": "nh-governor-2026", "candidates": []}
     handlers = _make_editing_handlers(race_json, lambda *_: None)
 
@@ -1572,8 +1497,6 @@ def test_set_race_identity_records_primary_date():
 
 def test_set_race_identity_drops_null_placeholder_strings():
     """A model sending district="null" must not put the word "null" on the race page."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"id": "ma-governor-2026", "candidates": []}
     handlers = _make_editing_handlers(race_json, lambda *_: None)
 
@@ -1587,8 +1510,6 @@ def test_set_race_identity_drops_null_placeholder_strings():
 
 def test_set_race_identity_ignores_unparseable_primary_date():
     """A bad date must not block identity locking — it is optional metadata."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"id": "nh-governor-2026", "candidates": []}
     handlers = _make_editing_handlers(race_json, lambda *_: None)
 
@@ -1600,8 +1521,6 @@ def test_set_race_identity_ignores_unparseable_primary_date():
 
 def test_set_race_identity_without_primary_date_is_valid():
     """Louisiana has no party primary, so the field must stay genuinely optional."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"id": "la-house-01-2026", "candidates": []}
     handlers = _make_editing_handlers(race_json, lambda *_: None)
 
@@ -1658,8 +1577,6 @@ def test_finalize_roster_declared_stage_overwrites_stale_identity():
     description to say the September 8 primary was over, yet stayed flagged
     pre_primary because the run never re-locked the inherited identity.
     """
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     source_url = "https://www.sos.nh.gov/2026-general-election-candidates"
     race_json = _stale_pre_primary_race_json()
     handlers = _make_editing_handlers(race_json, lambda *_: None)
@@ -1673,8 +1590,6 @@ def test_finalize_roster_declared_stage_overwrites_stale_identity():
 
 
 def test_finalize_roster_rejects_unknown_contest_stage():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     source_url = "https://www.sos.nh.gov/2026-general-election-candidates"
     race_json = _stale_pre_primary_race_json()
     handlers = _make_editing_handlers(race_json, lambda *_: None)
@@ -1693,8 +1608,6 @@ def test_finalize_roster_without_contest_stage_inherits_locked_identity():
     A new blocking condition would give roster-sync's escalate-on-repeated-block
     path another trigger, which costs ~$1 per affected race.
     """
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     source_url = "https://www.sos.nh.gov/2026-general-election-candidates"
     race_json = _stale_pre_primary_race_json()
     args = _nh_governor_style_finalize_args(source_url)
@@ -1708,8 +1621,6 @@ def test_finalize_roster_without_contest_stage_inherits_locked_identity():
 
 
 def test_finalize_roster_reuses_persisted_content_evidence_by_url():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     source_url = "https://www.sos.alabama.gov/2026/district-2-certified.pdf"
     trusted_source = {
         "url": source_url,
@@ -1759,9 +1670,7 @@ def test_finalize_roster_reuses_persisted_content_evidence_by_url():
     assert stored["evidence"] == trusted_source["evidence"]
 
 
-def test_finalize_roster_automatically_considers_persisted_completeness_evidence():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
+def test_finalize_roster_needs_stored_completeness_evidence_to_be_cited():
     source_url = "https://www.sos.alabama.gov/2026/district-2-certified.pdf"
     trusted_source = {
         "url": source_url,
@@ -1806,12 +1715,10 @@ def test_finalize_roster_automatically_considers_persisted_completeness_evidence
         }
     )
 
-    assert result == "Roster finalized with 2 evidence-backed active candidate(s)."
+    assert "no sources were supplied" in result
 
 
 def test_add_candidate_blocks_primary_loser_after_nominee_is_known():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {
         "candidates": [
             {
@@ -1831,8 +1738,6 @@ def test_add_candidate_blocks_primary_loser_after_nominee_is_known():
 
 def test_remove_candidate_handler():
     """remove_candidate handler soft-deletes a candidate (marks withdrawn, keeps in list)."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"candidates": [{"name": "Alice", "party": "D"}, {"name": "Bob", "party": "R"}]}
     handlers = _make_editing_handlers(race_json, lambda l, m: None)
 
@@ -1847,8 +1752,6 @@ def test_remove_candidate_handler():
 
 def test_remove_candidate_blocks_not_listed_without_exit_signal():
     """remove_candidate requires an explicit exit signal, not just absence from a source."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"candidates": [{"name": "Alice", "party": "D"}]}
     handlers = _make_editing_handlers(race_json, lambda l, m: None)
 
@@ -1869,8 +1772,6 @@ def test_remove_candidate_allows_former_officeholder_not_running():
     Regression: nc-house-01 kept G.K. Butterfield (U.S. Rep who left office in 2023)
     because the guard only accepted withdrawal/primary-loss reasons.
     """
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"candidates": [{"name": "Don Davis", "party": "D"}, {"name": "G.K. Butterfield", "party": "D"}]}
     handlers = _make_editing_handlers(race_json, lambda l, m: None)
 
@@ -1887,8 +1788,6 @@ def test_remove_candidate_allows_former_officeholder_not_running():
 
 
 def test_remove_candidate_blocks_generic_primary_loss_without_official_result():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"candidates": [{"name": "Alice", "party": "D"}, {"name": "Bob", "party": "R"}]}
     handlers = _make_editing_handlers(race_json, lambda l, m: None)
 
@@ -1920,8 +1819,6 @@ def test_remove_candidate_accepts_dated_primary_loss_without_official_keyword():
     requiring the literal word 'official' in addition to a real date blocked
     reasonable model output like 'Lost the Democratic primary on June 30, 2026.'
     in a post_primary_general race, leaving primary losers stuck on the roster."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"candidates": [{"name": "Chris Baum", "party": "Unknown"}, {"name": "Manny Rutinel", "party": "D"}]}
     handlers = _make_editing_handlers(race_json, lambda l, m: None)
 
@@ -1932,8 +1829,6 @@ def test_remove_candidate_accepts_dated_primary_loss_without_official_keyword():
 
 
 def test_remove_candidate_blocks_when_it_would_empty_roster():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"candidates": [{"name": "Alice", "party": "D"}]}
     handlers = _make_editing_handlers(race_json, lambda l, m: None)
 
@@ -1945,8 +1840,6 @@ def test_remove_candidate_blocks_when_it_would_empty_roster():
 
 def test_set_issue_stance_handler():
     """set_issue_stance handler writes a stance to candidate issues."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"candidates": [{"name": "Alice", "issues": {}}]}
     handlers = _make_editing_handlers(race_json, lambda l, m: None)
 
@@ -1967,8 +1860,6 @@ def test_set_issue_stance_rejects_placeholder_variants():
     """A placeholder stance like 'To be determined after review' must be rejected
     outright — not just the bare exact marker 'to be determined'. This is the
     literal defect that let a placeholder ship in a published race."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"candidates": [{"name": "Alice", "issues": {}}]}
     handlers = _make_editing_handlers(race_json, lambda l, m: None)
 
@@ -1999,8 +1890,6 @@ def test_set_issue_stance_rejects_placeholder_variants():
 
 def test_set_issue_stance_normalizes_review_elaboration_to_exact_absence_marker():
     """Later review passes cannot turn the canonical marker back into prose."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"candidates": [{"name": "Alice", "issues": {}}]}
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
 
@@ -2023,20 +1912,20 @@ def test_set_issue_stance_normalizes_review_elaboration_to_exact_absence_marker(
 def test_is_missing_stance_text_catches_placeholder_variants_not_just_exact_markers():
     """Exact-match-only detection missed variants like 'To be determined after
     review' — this covers the broadened prefix+length-bounded check."""
-    from pipeline_client.agent.agent import _is_missing_stance_text
+    from pipeline_client.agent.stance import is_missing_stance_text
 
-    assert _is_missing_stance_text("")
-    assert _is_missing_stance_text("   ")
-    assert _is_missing_stance_text("to be determined")
-    assert _is_missing_stance_text("To be determined after review")
-    assert _is_missing_stance_text("TBD")
-    assert _is_missing_stance_text("Pending further research")
-    assert _is_missing_stance_text("No public position found after repeated research attempts.")
+    assert is_missing_stance_text("")
+    assert is_missing_stance_text("   ")
+    assert is_missing_stance_text("to be determined")
+    assert is_missing_stance_text("To be determined after review")
+    assert is_missing_stance_text("TBD")
+    assert is_missing_stance_text("Pending further research")
+    assert is_missing_stance_text("No public position found after repeated research attempts.")
 
     # Real stances must not be caught, including ones that start with a marker word
     # as part of a genuine, longer sentence.
-    assert not _is_missing_stance_text("Supports universal healthcare coverage for all residents.")
-    assert not _is_missing_stance_text(
+    assert not is_missing_stance_text("Supports universal healthcare coverage for all residents.")
+    assert not is_missing_stance_text(
         "Missing and murdered Indigenous women (MMIW) has been a signature policy "
         "priority throughout the campaign, with several proposed task forces."
     )
@@ -2046,8 +1935,6 @@ def test_restrict_to_candidate_blocks_edits_to_other_candidates():
     """restrict_to_candidate must reject candidate-targeting tool calls naming a
     different candidate — this is the guard against the review-iteration pass
     silently corrupting one candidate's data while processing another's turn."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {
         "candidates": [
             {"name": "Alice", "issues": {}},
@@ -2080,10 +1967,46 @@ def test_restrict_to_candidate_blocks_edits_to_other_candidates():
     assert race_json["candidates"][0]["issues"]["Healthcare"]["stance"] == "Supports universal coverage."
 
 
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("rename_candidate", {"old_name": "Bob", "new_name": "Robert"}),
+        ("remove_candidate", {"name": "Bob", "reason": "Withdrew from the race."}),
+    ],
+)
+def test_restrict_to_candidate_blocks_rename_and_removal_of_other_candidates(tool, args):
+    """These two tools name their target differently from the rest."""
+    race_json = {"id": "ga-senate-2026", "candidates": [{"name": "Alice", "issues": {}}, {"name": "Bob", "issues": {}}]}
+    before = copy.deepcopy(race_json)
+    handlers = _make_editing_handlers(race_json, lambda l, m: None, restrict_to_candidate="Alice")
+
+    result = handlers[tool](args)
+
+    assert "may only edit 'Alice'" in result
+    assert race_json == before
+
+
+def test_restrict_to_candidate_follows_a_rename():
+    race_json = {"candidates": [{"name": "Alise", "issues": {}}, {"name": "Bob", "issues": {}}]}
+    handlers = _make_editing_handlers(race_json, lambda l, m: None, restrict_to_candidate="Alise")
+
+    assert "Renamed" in handlers["rename_candidate"]({"old_name": "Alise", "new_name": "Alice"})
+    assert "ERROR" not in handlers["set_candidate_summary"]({"candidate_name": "Alice", "summary": "New."})
+    assert race_json["candidates"][0]["summary"] == "New."
+    assert "may only edit 'Alice'" in handlers["set_candidate_summary"]({"candidate_name": "Bob", "summary": "Wrong."})
+
+
+def test_scoped_rename_cannot_take_over_another_candidate():
+    race_json = {"candidates": [{"name": "Bob", "summary": "Kept."}, {"name": "Alice"}]}
+    handlers = _make_editing_handlers(race_json, lambda l, m: None, restrict_to_candidate="Alice")
+
+    assert "ERROR" in handlers["rename_candidate"]({"old_name": "Alice", "new_name": "Bob"})
+    assert "ERROR" in handlers["set_candidate_summary"]({"candidate_name": "Bob", "summary": "Wrong."})
+    assert race_json["candidates"] == [{"name": "Bob", "summary": "Kept."}, {"name": "Alice"}]
+
+
 def test_restrict_to_candidate_does_not_affect_unscoped_handlers():
     """Tools with no candidate_name (or that are read-only / race-wide) are unaffected."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"candidates": [{"name": "Alice", "issues": {}}], "polling": []}
     handlers = _make_editing_handlers(race_json, lambda l, m: None, restrict_to_candidate="Alice")
 
@@ -2093,8 +2016,6 @@ def test_restrict_to_candidate_does_not_affect_unscoped_handlers():
 
 def test_remove_candidate_source_url_removes_all_candidate_occurrences():
     """remove_candidate_source_url removes a URL from every candidate source slot."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     bad_url = "https://example.com/dead"
     race_json = {
         "candidates": [
@@ -2133,8 +2054,6 @@ def test_remove_candidate_source_url_removes_all_candidate_occurrences():
 
 def test_remove_candidate_source_url_refuses_last_substantive_issue_source_atomically():
     """A cleanup edit cannot recreate a sourced-audit/empty-sources mismatch."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     bad_url = "https://example.com/dead"
     race_json = {
         "candidates": [
@@ -2166,8 +2085,6 @@ def test_remove_candidate_source_url_refuses_last_substantive_issue_source_atomi
 
 def test_read_profile_handler():
     """read_profile handler returns JSON for different sections."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {
         "id": "test",
         "description": "A test race",
@@ -2191,8 +2108,6 @@ def test_read_profile_handler():
 
 
 def test_update_race_field_rejects_title_like_description():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {
         "title": "2026 United States Senate election in Arkansas",
         "description": (
@@ -2211,8 +2126,6 @@ def test_update_race_field_rejects_title_like_description():
 
 
 def test_update_race_field_accepts_substantive_description():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"title": "2026 United States Senate election in Arkansas", "description": "", "candidates": []}
     handlers = _make_editing_handlers(race_json, lambda *_: None)
     description = (
@@ -2229,8 +2142,6 @@ def test_update_race_field_accepts_substantive_description():
 
 
 def test_update_race_field_normalizes_house_ballotpedia_to_district_page():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"id": "ar-house-03-2026", "candidates": []}
     handlers = _make_editing_handlers(race_json, lambda *_: None)
 
@@ -2247,8 +2158,6 @@ def test_update_race_field_normalizes_house_ballotpedia_to_district_page():
 
 def test_remove_poll_handler():
     """remove_poll handler deletes polls by pollster+date or by a pollster with one stored survey."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {
         "candidates": [],
         "polling": [
@@ -2272,8 +2181,6 @@ def test_remove_poll_handler():
 
 
 def test_finalize_metadata_atomically_requires_complete_sourced_roster():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {
         "id": "al-house-02-2026",
         "description": "Old description",
@@ -2333,8 +2240,6 @@ def test_finalize_metadata_atomically_requires_complete_sourced_roster():
 
 
 def test_remove_poll_blocks_full_roster_alignment_for_primary_matchup():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     poll = {
         "pollster": "Peak Insights",
         "date": "2026-06-09",
@@ -2370,8 +2275,6 @@ def test_remove_poll_blocks_full_roster_alignment_for_primary_matchup():
 
 
 def test_add_poll_requires_exact_roster_names():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {
         "candidates": [{"name": "Alice Smith"}, {"name": "Bob Jones"}],
         "polling": [],
@@ -2401,8 +2304,6 @@ def test_add_poll_requires_exact_roster_names():
 
 
 def test_add_poll_allows_source_only_poll_but_rejects_incomplete_matchups():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {
         "candidates": [{"name": "Alice Smith"}, {"name": "Bob Jones"}],
         "polling": [],
@@ -2441,8 +2342,6 @@ def test_add_poll_allows_source_only_poll_but_rejects_incomplete_matchups():
 
 
 def test_add_poll_dedupes_sponsor_report_and_clears_stale_no_poll_note():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     matchup = [{"candidates": ["Shomari Figures", "Rhett Marques"], "percentages": [44, 45]}]
     race_json = {
         "candidates": [{"name": "Shomari Figures"}, {"name": "Rhett Marques"}],
@@ -2477,8 +2376,6 @@ def test_add_poll_dedupes_sponsor_report_and_clears_stale_no_poll_note():
 
 def test_remove_candidate_deletes_malformed_entries():
     """remove_candidate physically deletes entries whose name looks like a metadata key."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {
         "candidates": [
             {"name": "Alice Smith", "issues": {}},
@@ -2497,8 +2394,6 @@ def test_remove_candidate_deletes_malformed_entries():
 
 def test_remove_candidate_does_not_delete_real_names():
     """remove_candidate marks real candidate names as withdrawn, not deleted."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {
         "candidates": [{"name": "Bob Jones", "issues": {}}, {"name": "Alice Smith", "issues": {}}],
         "polling": [],
@@ -2511,8 +2406,6 @@ def test_remove_candidate_does_not_delete_real_names():
 
 
 def test_remove_candidate_accepts_completed_primary_loss_with_last_updated_context():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"candidates": [{"name": "Brad Raffensperger"}, {"name": "Burt Jones"}]}
     handlers = _make_editing_handlers(race_json, lambda *_: None)
 
@@ -2531,29 +2424,8 @@ def test_remove_candidate_accepts_completed_primary_loss_with_last_updated_conte
     assert race_json["candidates"][0]["withdrawn"] is True
 
 
-# ---------------------------------------------------------------------------
-# Search cache
-# ---------------------------------------------------------------------------
-
-
-def test_search_cache_list_cached_for_race():
-    """SearchCache.list_cached_for_race returns cached queries."""
-    from pipeline_client.agent.search_cache import SearchCache
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        cache = SearchCache(cache_dir=tmpdir, default_ttl_hours=168)
-        cache.set("test query", [{"title": "R", "snippet": "...", "url": "https://r.com"}], race_id="test-race")
-
-        result = cache.list_cached_for_race("test-race")
-        assert len(result["searches"]) == 1
-        assert result["searches"][0]["query"] == "test query"
-        assert "https://r.com" in result["searches"][0]["urls"]
-
-
 def test_education_year_normalizes_blank_to_none_and_numeric_text_to_int():
     """Education edits must remain valid for RaceJSON's optional integer year."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"candidates": [{"name": "Ted Brown", "education": []}]}
     handlers = _make_editing_handlers(race_json, lambda *_: None)
 
@@ -2617,7 +2489,7 @@ def _nj_ballotpedia_source(source_type):
 @pytest.mark.parametrize("source_type", ["web", "election_authority", "encyclopedia", None])
 def test_roster_source_type_inferred_from_host_for_unrecognized_labels(source_type):
     """An unrecognized-but-plausible type label must not strand evidence in 'other'."""
-    from pipeline_client.agent.handlers import _normalize_roster_source
+    from pipeline_client.agent.roster_evidence import _normalize_roster_source
 
     normalized = _normalize_roster_source(_nj_ballotpedia_source(source_type), race_id="nj-senate-2026")
 
@@ -2626,8 +2498,6 @@ def test_roster_source_type_inferred_from_host_for_unrecognized_labels(source_ty
 
 def test_set_candidate_roster_sources_accepts_single_source_for_existing_candidate():
     """Attaching evidence to a candidate already on the roster needs no corroboration."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = _nj_race_json()
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
 
@@ -2641,8 +2511,6 @@ def test_set_candidate_roster_sources_accepts_single_source_for_existing_candida
 
 def test_add_candidate_still_requires_corroboration_for_tier3_snippets():
     """The anti-fabrication gate on *new* candidates is unchanged."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = _nj_race_json()
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
 
@@ -2660,9 +2528,10 @@ def test_add_candidate_still_requires_corroboration_for_tier3_snippets():
 
 def test_self_declared_official_type_cannot_waive_corroboration():
     """A model must not grant itself official authority by relabelling an arbitrary host."""
-    from pipeline_client.agent.handlers import _classify_roster_source_type, _qualifying_candidate_addition_sources
+    from pipeline_client.agent.roster_contract import classify_source_class
+    from pipeline_client.agent.roster_evidence import _qualifying_candidate_addition_sources
 
-    assert _classify_roster_source_type("official", title="T", url="https://randomblog.com/p", host="randomblog.com") == "news"
+    assert classify_source_class("official", title="T", url="https://randomblog.com/p", host="randomblog.com") == "news"
 
     sources = [
         {
@@ -2677,8 +2546,6 @@ def test_self_declared_official_type_cannot_waive_corroboration():
 
 def test_blocked_roster_edit_names_the_failing_check():
     """A generic 'need better evidence' message sends the model hunting for the wrong thing."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = _nj_race_json()
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
 
@@ -2739,8 +2606,6 @@ def _nj_roster_listing():
 
 
 def test_not_on_roster_removes_phantom_candidate_with_roster_listing():
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = _nj_roster_race()
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
 
@@ -2759,8 +2624,6 @@ def test_not_on_roster_removes_phantom_candidate_with_roster_listing():
 
 def test_not_on_roster_rejects_a_listing_that_does_not_enumerate_the_field():
     """A blocked or truncated page must not read as proof of absence."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = _nj_roster_race()
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
     empty_page = _nj_roster_listing() | {
@@ -2782,8 +2645,6 @@ def test_not_on_roster_allows_evidence_that_narrates_the_omission():
     rejected every correctly-reasoned removal, because models write things like
     "enumerates the field without Justin Maldonado".
     """
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = _nj_roster_race()
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
     listing = _nj_roster_listing()
@@ -2802,8 +2663,6 @@ def test_not_on_roster_allows_evidence_that_narrates_the_omission():
 
 def test_not_on_roster_rejects_listing_that_affirmatively_names_target():
     """A model's contradictory reason cannot turn roster proof into absence proof."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = _nj_roster_race()
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
     listing = _nj_roster_listing()
@@ -2827,8 +2686,6 @@ def test_not_on_roster_rejects_listing_that_affirmatively_names_target():
 
 def test_not_on_roster_still_requires_two_corroborating_roster_names():
     """The structural guarantee: the listing must independently name current roster members."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = _nj_roster_race()
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
     thin = _nj_roster_listing()
@@ -2844,8 +2701,6 @@ def test_not_on_roster_still_requires_two_corroborating_roster_names():
 
 def test_not_on_roster_refuses_to_remove_the_incumbent():
     """An incumbent missing from one snippet is a bad snippet, not a phantom."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = _nj_roster_race()
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
     listing = _nj_roster_listing()
@@ -2861,8 +2716,6 @@ def test_not_on_roster_refuses_to_remove_the_incumbent():
 
 def test_wrong_contest_removal_works_for_non_house_races():
     """Wrong-contest proof was previously impossible for anything but a U.S. House race."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = _nj_roster_race()
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
 
@@ -2888,8 +2741,6 @@ def test_wrong_contest_removal_works_for_non_house_races():
 
 def test_cited_evidence_waives_the_withdrawal_keyword_scan():
     """A real current-cycle source naming the candidate beats prose phrasing."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = _nj_roster_race()
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
 
@@ -2915,7 +2766,7 @@ def test_cited_evidence_waives_the_withdrawal_keyword_scan():
 
 def test_completeness_gate_accepts_real_secretary_of_state_list_phrasing():
     """New Jersey publishes "Official List Candidates ..." — the certified field itself."""
-    from pipeline_client.agent.handlers import _normalize_roster_source, _roster_completeness_source_rejection_reason
+    from pipeline_client.agent.roster_evidence import _normalize_roster_source, _roster_completeness_source_rejection_reason
 
     source = _normalize_roster_source(
         {
@@ -2944,42 +2795,37 @@ def test_completeness_gate_accepts_real_secretary_of_state_list_phrasing():
     )
 
 
-def test_completeness_gate_still_rejects_single_candidate_evidence():
-    """A page about one candidate proves membership, never completeness."""
-    from pipeline_client.agent.handlers import _normalize_roster_source, _roster_completeness_source_rejection_reason
+def test_finalize_roster_blocks_with_the_adjudicators_reason():
+    from pipeline_client.agent.handlers import _make_editing_handlers
 
-    source = _normalize_roster_source(
-        {
-            "url": "https://www.nj.gov/state/elections/some-profile",
-            "title": "Cory Booker profile",
-            "evidence": "Cory Booker is the incumbent senator seeking re-election in 2026.",
-            "race_id": "nj-senate-2026",
-            "published_at": "2026-07-27T00:00:00Z",
-            "evidence_tier": 1,
-            "retrieval_status": "content",
-        },
-        race_id="nj-senate-2026",
-    )
-
-    # Whether a page presents the whole field or profiles one person is a
-    # reading judgment now. The same case runs against the real model in
-    # test_roster_adjudicator_live as "single-candidate-profile-is-not-a-field".
-    blocking = {
-        "completeness": {
-            source["url"]: {
-                "supports": False,
-                "reason": "profiles one incumbent and never lists the field for this contest",
-                "model": "test-stub",
-            }
-        }
+    url = "https://www.nj.gov/state/elections/some-profile"
+    race_json = {
+        "id": "nj-senate-2026",
+        "pipeline_state": {"race_identity": {"office": "U.S. Senate", "contest_stage": "post_primary_general"}},
+        "candidates": [],
     }
-    reason = _roster_completeness_source_rejection_reason(
-        source,
-        race_id="nj-senate-2026",
-        identity={"office": "U.S. Senate", "contest_stage": "post_primary_general"},
-        args={"_adjudications": blocking},
+    source = {
+        "url": url,
+        "title": "Cory Booker profile",
+        "evidence": "Cory Booker is the incumbent senator seeking re-election in 2026.",
+        "published_at": "2026-07-27",
+    }
+    reason = "profiles one incumbent and never lists the field for this contest"
+
+    result = _make_editing_handlers(race_json, lambda *_: None)["finalize_roster"](
+        {
+            "summary": "s",
+            "contest_stage": "post_primary_general",
+            "candidates": [{"name": "Cory Booker", "party": "Democratic"}],
+            "source_candidate_names": ["Cory Booker"],
+            "completeness_sources": [source],
+            "_research_trace": {"researched_urls": [url], "fetched_urls": [url]},
+            "_adjudications": {"completeness": {url: {"supports": False, "reason": reason, "model": "test-stub"}}},
+        }
     )
-    assert reason and "never lists the field" in reason
+
+    assert result.startswith("ERROR: roster finalization blocked") and reason in result
+    assert race_json["candidates"] == []
 
 
 def test_completeness_gate_accepts_fetched_ballotpedia_race_page():
@@ -2991,7 +2837,7 @@ def test_completeness_gate_accepts_fetched_ballotpedia_race_page():
     candidate completeness source, it failed the exact-district check, and the
     roster never finalized.
     """
-    from pipeline_client.agent.handlers import _normalize_roster_source, _roster_completeness_source_rejection_reason
+    from pipeline_client.agent.roster_evidence import _normalize_roster_source, _roster_completeness_source_rejection_reason
 
     source = _normalize_roster_source(
         {
@@ -3021,7 +2867,7 @@ def test_completeness_gate_accepts_fetched_ballotpedia_race_page():
 
 def test_completeness_gate_still_rejects_unfetched_ballotpedia_snippet():
     """Widening the source type must not weaken the retrieved-content requirement."""
-    from pipeline_client.agent.handlers import _normalize_roster_source, _roster_completeness_source_rejection_reason
+    from pipeline_client.agent.roster_evidence import _normalize_roster_source, _roster_completeness_source_rejection_reason
 
     source = _normalize_roster_source(
         {
@@ -3046,7 +2892,7 @@ def test_completeness_gate_still_rejects_unfetched_ballotpedia_snippet():
 
 def test_completeness_gate_still_rejects_generic_state_elections_landing_page():
     """The other half of the ne-house-02-2026 failure: an official page naming no district."""
-    from pipeline_client.agent.handlers import _normalize_roster_source, _roster_completeness_source_rejection_reason
+    from pipeline_client.agent.roster_evidence import _normalize_roster_source, _roster_completeness_source_rejection_reason
 
     source = _normalize_roster_source(
         {
@@ -3145,8 +2991,6 @@ def test_scoped_issue_reset_clears_only_targeted_candidates():
 
 def test_blank_url_field_is_stored_as_null():
     """A blank string fails RaceJSON's HttpUrl validation and blocks the whole race."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {"id": "nj-senate-2026", "candidates": [{"name": "Joanne Kuniansky"}]}
     handlers = _make_editing_handlers(race_json, lambda _level, _message: None)
 
@@ -3178,7 +3022,7 @@ def test_completeness_evidence_naming_full_roster_needs_no_certified_wording():
     list both name every candidate but never say "certified", so a source that
     had already proven completeness was rejected for its wording.
     """
-    from pipeline_client.agent.handlers import _normalize_roster_source, _roster_completeness_source_rejection_reason
+    from pipeline_client.agent.roster_evidence import _normalize_roster_source, _roster_completeness_source_rejection_reason
 
     source = _normalize_roster_source(
         {
@@ -3203,7 +3047,7 @@ def test_completeness_evidence_naming_full_roster_needs_no_certified_wording():
 
 def test_completeness_still_refuses_search_snippets():
     """Coverage does not excuse a snippet — completeness needs retrieved content."""
-    from pipeline_client.agent.handlers import _normalize_roster_source, _roster_completeness_source_rejection_reason
+    from pipeline_client.agent.roster_evidence import _normalize_roster_source, _roster_completeness_source_rejection_reason
 
     source = _normalize_roster_source(
         {
@@ -3245,8 +3089,6 @@ def test_finalize_roster_accepts_party_lists_that_compose_into_the_field():
     "No Nominations" for the same district, and together they prove the field is
     exactly one person. Requiring each source to name every candidate made that
     unprovable, because no single-party list ever names a rival party's nominee."""
-    from pipeline_client.agent.agent import _make_editing_handlers
-
     race_json = {
         "id": "ma-house-02-2026",
         "pipeline_state": {"race_identity": {"office": "U.S. House", "contest_stage": "pre_primary"}},
@@ -3291,65 +3133,13 @@ def test_finalize_roster_accepts_party_lists_that_compose_into_the_field():
     assert not result.startswith("ERROR"), result
 
 
-def test_completeness_adjudication_is_asked_about_the_whole_proposed_roster(monkeypatch):
-    """The "does this evidence cover these people" judgment moved out of the handler
-    and into the adjudicator, because no string matcher survives real naming —
-    MD-01's own primary result says "Andrew Harris" where the roster says "Andy
-    Harris". The guarantee only holds if the roster actually reaches the judge, so
-    assert it lands in the prompt rather than being silently dropped."""
-    import asyncio
-
-    from pipeline_client.agent import roster_adjudicator as adj
-
-    seen = {}
-
-    async def _capture(*args, **kwargs):
-        seen["messages"] = kwargs.get("messages") or (args[0] if args else None)
-
-        class _Msg:
-            content = '{"supports": true, "reason": "ok"}'
-
-        class _Choice:
-            message = _Msg()
-
-        class _Reply:
-            choices = [_Choice()]
-            usage = None
-
-        return _Reply()
-
-    adj.clear_cache()
-    import pipeline_client.agent.llm as llm_module
-
-    # monkeypatch restores the real function after the test; a manual
-    # save/restore once leaked this permissive stub into every later test.
-    monkeypatch.setattr(llm_module, "_call_openrouter", _capture)
-    try:
-        asyncio.run(
-            adj.collect_roster_adjudications(
-                tool_name="finalize_roster",
-                args={
-                    "source_candidate_names": ["Andy Harris", "Dan Schwartz", "Edward Shlikas"],
-                    "completeness_sources": [{"url": "https://ballotpedia.org/x", "evidence": "primary results"}],
-                },
-                race_id="md-house-01-2026",
-            )
-        )
-    finally:
-        adj.clear_cache()
-
-    prompt = str(seen.get("messages"))
-    for name in ("Andy Harris", "Dan Schwartz", "Edward Shlikas"):
-        assert name in prompt, f"{name} missing from adjudicator prompt"
-
-
 def test_cd_shorthand_establishes_both_office_and_district():
     """ "CD5" is congressional-district shorthand, so it names the office and the
     district at once. Counting it only toward the district meant a source also had
     to spell out "Congress" — which headlines do not. az-house-05-2026 was blocked
     on "Mark Lamb wins Republican primary, Elizabeth Lee wins Democratic primary in
     Arizona CD5" and published missing the Democratic nominee."""
-    from pipeline_client.agent.handlers import _source_supports_exact_contest
+    from pipeline_client.agent.roster_evidence import _source_supports_exact_contest
 
     headline = {
         "title": "",
@@ -3379,7 +3169,7 @@ def _roster_source(**overrides):
 
 
 def test_roster_source_keeps_a_valid_iso_last_accessed():
-    from pipeline_client.agent.handlers import _normalize_roster_source
+    from pipeline_client.agent.roster_evidence import _normalize_roster_source
 
     normalized = _normalize_roster_source(_roster_source(last_accessed="2026-08-30T04:12:00+00:00"), race_id="nj-senate-2026")
 
@@ -3387,7 +3177,7 @@ def test_roster_source_keeps_a_valid_iso_last_accessed():
 
 
 def test_roster_source_falls_back_to_retrieved_when_last_accessed_is_absent():
-    from pipeline_client.agent.handlers import _normalize_roster_source
+    from pipeline_client.agent.roster_evidence import _normalize_roster_source
 
     normalized = _normalize_roster_source(_roster_source(retrieved="2026-08-01"), race_id="nj-senate-2026")
 
@@ -3406,7 +3196,7 @@ def test_roster_source_rejects_a_non_timestamp_last_accessed(garbage):
     """
     from datetime import datetime
 
-    from pipeline_client.agent.handlers import _normalize_roster_source
+    from pipeline_client.agent.roster_evidence import _normalize_roster_source
 
     normalized = _normalize_roster_source(_roster_source(last_accessed=garbage), race_id="nj-senate-2026")
 
@@ -3417,7 +3207,7 @@ def test_roster_source_rejects_a_non_timestamp_last_accessed(garbage):
 
 
 def test_roster_source_skips_a_garbage_last_accessed_in_favour_of_a_valid_retrieved():
-    from pipeline_client.agent.handlers import _normalize_roster_source
+    from pipeline_client.agent.roster_evidence import _normalize_roster_source
 
     normalized = _normalize_roster_source(
         _roster_source(last_accessed="content", retrieved="2026-08-01"), race_id="nj-senate-2026"
@@ -3429,7 +3219,7 @@ def test_roster_source_skips_a_garbage_last_accessed_in_favour_of_a_valid_retrie
 def test_roster_source_defaults_to_now_when_no_timestamp_is_given():
     from datetime import datetime, timezone
 
-    from pipeline_client.agent.handlers import _normalize_roster_source
+    from pipeline_client.agent.roster_evidence import _normalize_roster_source
 
     before = datetime.now(timezone.utc)
     normalized = _normalize_roster_source(_roster_source(), race_id="nj-senate-2026")
@@ -3441,7 +3231,7 @@ def test_generic_source_normalization_applies_the_same_timestamp_rule():
     """summary_sources / finance sources carry the same adjacency hazard."""
     from datetime import datetime
 
-    from pipeline_client.agent.handlers import _normalize_source
+    from pipeline_client.agent.handlers.sources import _normalize_source
 
     kept = _normalize_source({"url": "https://example.com/a", "last_accessed": "2026-08-30T04:12:00+00:00"})
     assert kept["last_accessed"] == "2026-08-30T04:12:00+00:00"
@@ -3456,7 +3246,7 @@ def test_get_other_state_candidates_logs_when_firestore_lookup_fails(monkeypatch
     import logging
     from unittest.mock import patch
 
-    from pipeline_client.agent.handlers import _get_other_state_candidates
+    from pipeline_client.agent.handlers.other_races import _get_other_state_candidates
     from pipeline_client.backend.settings import settings
 
     monkeypatch.setattr(settings, "storage_mode", "gcp")
@@ -3469,3 +3259,54 @@ def test_get_other_state_candidates_logs_when_firestore_lookup_fails(monkeypatch
         assert _get_other_state_candidates("ga-governor-2026", "Georgia") == set()
 
     assert any("contamination guard" in r.getMessage() and "firestore down" in r.getMessage() for r in caplog.records)
+
+
+def test_update_race_field_ballotpedia_rewrite_ignores_lookalike_hosts():
+    race_json = {"id": "ar-house-03-2026", "candidates": []}
+    handlers = _make_editing_handlers(race_json, lambda *_: None)
+    lookalike = "https://ballotpedia.org.evil.example/Arkansas_3rd_Congressional_District"
+
+    handlers["update_race_field"]({"field": "ballotpedia_url", "value": lookalike})
+
+    assert race_json["ballotpedia_url"] == lookalike
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("update_career_entry", {"organization": "Acme", "title": "Chief", "start_year": "soon"}),
+        ("update_education_entry", {"institution": "Acme", "degree": "PhD", "year": "soon"}),
+    ],
+)
+def test_history_updates_change_nothing_when_a_year_is_invalid(tool, args):
+    race_json = {
+        "candidates": [
+            {
+                "name": "Alice",
+                "career_history": [{"organization": "Acme", "title": "Clerk", "start_year": 2001}],
+                "education": [{"institution": "Acme", "degree": "BA", "year": 2001}],
+            }
+        ]
+    }
+    before = copy.deepcopy(race_json)
+
+    assert _make_editing_handlers(race_json, lambda *_: None)[tool]({"candidate_name": "Alice", **args}).startswith("ERROR")
+    assert race_json == before
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("update_career_entry", {"organization": "Acme", "title": "Chief"}),
+        ("update_education_entry", {"institution": "Acme", "degree": "PhD"}),
+    ],
+)
+def test_history_updates_do_not_log_the_research_trace(tool, args):
+    race_json = {
+        "candidates": [{"name": "Alice", "career_history": [{"organization": "Acme"}], "education": [{"institution": "Acme"}]}]
+    }
+    messages = []
+    handlers = _make_editing_handlers(race_json, lambda level, message: messages.append(message))
+    handlers[tool]({"candidate_name": "Alice", "_research_trace": {"researched_urls": ["https://seen.example"]}, **args})
+
+    assert messages and "seen.example" not in " ".join(messages)

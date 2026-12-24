@@ -1,10 +1,6 @@
-"""Long-lived local pipeline worker.
+"""Pipeline worker: the long-lived local Docker worker, or one Cloud Run Job execution (``WORKER_ONCE``).
 
-Leases ``runner == "local"`` items from the Firestore ``pipeline_queue`` and runs
-them to completion in-process with a far-future deadline (see
-``pipeline_client/backend/queue_processor.py``). It runs alongside the default
-one-shot Cloud Run Job path; runner-scoped claims keep the two modes from
-competing for the same work.
+Leases items of its own runner from the Firestore ``pipeline_queue`` and runs them to completion in-process.
 
 Usage:
     python -m pipeline_client.worker
@@ -26,12 +22,13 @@ import os
 import signal
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional, Set
 
 from dotenv import load_dotenv
 
-from shared.config import FIRESTORE_QUEUE_COLLECTION
+from shared.config import FIRESTORE_QUEUE_COLLECTION, OFFICIALS_RUNNER
 
 load_dotenv(dotenv_path=Path(__file__).resolve().parents[1] / ".env")
 
@@ -411,13 +408,13 @@ def _pending_items(db: Any, runner: str, limit: int = 50):
     leases are returned. Firestore orders each slice by ``created_at`` when the
     composite index exists; the merged result is also sorted client-side.
     """
-    from pipeline_client.backend.queue_processor import _lease_expired, _now
+    from shared.run_status import has_live_lease
 
     collection = db.collection(FIRESTORE_QUEUE_COLLECTION)
     docs = []
     for status in ("pending", "running"):
         docs.extend(_stream_queue_status(collection, runner, status, limit))
-    now = _now()
+    now = datetime.now(timezone.utc)
     items = []
     seen_ids = set()
     for doc in docs:
@@ -425,11 +422,19 @@ def _pending_items(db: Any, runner: str, limit: int = 50):
             continue
         seen_ids.add(doc.id)
         data = doc.to_dict() or {}
-        if data.get("status") == "running" and not _lease_expired(data, now):
+        if data.get("status") == "running" and has_live_lease(data, now):
             continue
         items.append((doc.id, data))
     items.sort(key=lambda pair: str(pair[1].get("created_at") or ""))
     return items[:limit]
+
+
+def _next_items(db: Any, capacity: int) -> list:
+    """Races first, then officials research, which only the long-lived local worker runs."""
+    items = _pending_items(db, _RUNNER, limit=_poll_window(capacity))[:capacity]
+    if _RUNNER == "local" and not _ONCE and len(items) < capacity:
+        items += _pending_items(db, OFFICIALS_RUNNER, limit=_poll_window(capacity))[: capacity - len(items)]
+    return items
 
 
 async def _process_one(
@@ -442,7 +447,8 @@ async def _process_one(
     runner: str,
     auth_gate: Optional[_AuthFailureGate] = None,
 ) -> None:
-    from pipeline_client.backend.queue_processor import claim_item, process_claimed_item
+    from pipeline_client.backend.leases import claim_item
+    from pipeline_client.backend.queue_processor import process_claimed_item
 
     async with sem:
         lease_owner = f"{os.getenv('HOSTNAME', 'local-worker')}:{uuid.uuid4()}"
@@ -450,7 +456,7 @@ async def _process_one(
         claimed = await asyncio.to_thread(claim_item, db, item_ref, lease_owner, runner)
         if not claimed:
             return  # lost the race / already terminal
-        race_id = claimed.get("race_id", "?")
+        race_id = claimed.get("race_id") or claimed.get("slug", "?")
         logger.info("Worker leased %s (race %s)", item_id, race_id)
         try:
             reason = await process_claimed_item(db, gcs, bucket, item_id, claimed, lease_owner, runner=runner)
@@ -523,7 +529,7 @@ async def run_worker() -> None:
                 data = doc.to_dict() if getattr(doc, "exists", False) else None
                 items = [(queue_item_id, data)] if isinstance(data, dict) and capacity > 0 else []
             else:
-                items = _pending_items(db, _RUNNER, limit=_poll_window(capacity))[:capacity] if capacity > 0 else []
+                items = _next_items(db, capacity) if capacity > 0 else []
         except Exception:  # noqa: BLE001
             logger.exception("Failed to poll pipeline_queue")
             items = []
@@ -535,9 +541,8 @@ async def run_worker() -> None:
                 break
             if item_id in seen_ids:
                 continue
-            task = asyncio.create_task(
-                _process_one(db, gcs, bucket, item_id, item_data, sem, _RUNNER, auth_gate), name=item_id
-            )
+            runner = OFFICIALS_RUNNER if item_data.get("runner") == OFFICIALS_RUNNER else _RUNNER
+            task = asyncio.create_task(_process_one(db, gcs, bucket, item_id, item_data, sem, runner, auth_gate), name=item_id)
             in_flight.add(task)
             task.add_done_callback(in_flight.discard)
             started = True

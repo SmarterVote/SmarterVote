@@ -5,4 +5,4 @@
 # The server targets the 2.x SDK, where FastMCP was renamed to MCPServer
 # (mcp.server.mcpserver); mcp.server.fastmcp no longer exists in 2.x.
 mcp>=2.2.0,<3.0.0
-httpx>=0.28.1,<1.0.0
+httpx>=0.29.0,<1.0.0

@@ -75,15 +75,19 @@
                 class="truncate text-sm text-content"
                 class:font-bold={isWinner}
                 class:font-medium={!isWinner}
-                title={row.name}>{row.name}</span
+                title={row.name}
               >
+                {row.name}
+              </span>
               {#if row.party}
                 <span
                   class="shrink-0 rounded-sm px-1.5 py-0.5 text-xs font-bold leading-none {partyBadgeClass(
                     row.party,
                   )}"
-                  title={row.party}>{partyAbbr(row.party)}</span
+                  title={row.party}
                 >
+                  {partyAbbr(row.party)}
+                </span>
               {/if}
               {#if isWinner}
                 <svg
@@ -103,13 +107,13 @@
             </p>
             <p class="shrink-0 tabular-nums">
               {#if showVotes && row.votes != null}
-                <span class="mr-2 text-xs text-content-subtle"
-                  >{row.votes.toLocaleString("en-US")}</span
-                >
+                <span class="mr-2 text-xs text-content-subtle">
+                  {row.votes.toLocaleString("en-US")}
+                </span>
               {/if}
-              <span class="text-sm font-bold text-content"
-                >{share != null ? `${share.toFixed(1)}%` : "n/a"}</span
-              >
+              <span class="text-sm font-bold text-content">
+                {share != null ? `${share.toFixed(1)}%` : "n/a"}
+              </span>
             </p>
           </div>
           {#if !partial}

@@ -12,9 +12,9 @@
 >
   <p class="text-content">
     {intro}
-    <a class="font-medium text-primary underline hover:no-underline" {href}
-      >{email}</a
-    >.
+    <a class="font-medium text-primary underline hover:no-underline" {href}>
+      {email}
+    </a>.
   </p>
   <a class="btn-primary mt-4" {href}>{label}</a>
 </div>

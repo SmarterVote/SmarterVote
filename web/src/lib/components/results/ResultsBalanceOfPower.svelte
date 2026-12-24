@@ -44,8 +44,9 @@
       <a
         href="/forecast/"
         class="inline-flex items-center gap-1.5 text-sm font-semibold text-primary-700 hover:underline dark:text-primary-300"
-        >Full projection <UiIcon name="arrow-right" size="sm" /></a
       >
+        Full projection <UiIcon name="arrow-right" size="sm" />
+      </a>
     </div>
     <div class="grid gap-3 sm:grid-cols-2">
       {#each rows as row (row.id)}
@@ -53,9 +54,9 @@
         <div class="card p-4">
           <div class="flex items-baseline justify-between gap-2">
             <h3 class="text-sm font-bold text-content">{row.label}</h3>
-            <span class="text-xs font-semibold text-content-subtle"
-              >{p.called_count} of {p.total_count} races called</span
-            >
+            <span class="text-xs font-semibold text-content-subtle">
+              {p.called_count} of {p.total_count} races called
+            </span>
           </div>
           <p
             class="mt-2 text-2xl font-bold tabular-nums {partyText(

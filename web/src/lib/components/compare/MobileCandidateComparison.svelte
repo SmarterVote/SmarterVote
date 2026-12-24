@@ -4,26 +4,17 @@
   import ReviewScoreInfo from "$lib/components/compare/ReviewScoreInfo.svelte";
   import SourceLink from "$lib/components/SourceLink.svelte";
   import type { Candidate, CanonicalIssue, Race } from "$lib/types";
-  import { CANONICAL_ISSUES, getIssueDisplayName } from "$lib/types";
+  import { getIssueDisplayName } from "$lib/types";
   import CandidateAvatar from "$lib/components/CandidateAvatar.svelte";
-  import {
-    hasPublicPosition,
-    hasStance,
-    neutralCandidateOrder,
-    uniqueCandidatesByName,
-  } from "$lib/utils/candidates";
   import { formatRating } from "$lib/utils/forecast";
   import { candidateSlug } from "$lib/utils/format";
   import { partyAbbr } from "$lib/utils/party";
-  import { collapsedPreview } from "$lib/utils/stance";
   import {
-    candidateForecastProbability,
-    cleanDisplayText,
-    comparePreview,
-    formatProbabilitySet,
-    isNoPositionStance,
-    isUncontestedRace,
-  } from "$lib/utils/racePage";
+    buildComparison,
+    cellPreview,
+    issueNames,
+    stanceCell,
+  } from "./model";
 
   export let race: Race;
   export let candidates: Candidate[];
@@ -38,46 +29,10 @@
   let expandedStances: Record<string, boolean> = {};
   let expandedSources: Record<string, boolean> = {};
 
-  // Issues where at least one compared candidate states a position; issues
-  // where everyone only has a "no public position found" marker are listed
-  // once below the picker instead of being choosable.
-  $: issueKeys = CANONICAL_ISSUES.filter((key) =>
-    candidates.some((candidate) => hasPublicPosition(candidate.issues?.[key])),
-  );
-  $: noPositionIssues = CANONICAL_ISSUES.filter(
-    (key) =>
-      !issueKeys.includes(key) &&
-      candidates.some((candidate) => hasStance(candidate.issues?.[key])),
-  ).map(getIssueDisplayName);
-  $: if (!issueKeys.includes(selectedIssue))
-    selectedIssue = issueKeys[0] ?? "Healthcare";
-  $: activeCandidates = neutralCandidateOrder(
-    uniqueCandidatesByName(race.candidates).filter(
-      (candidate) => !candidate.withdrawn,
-    ),
-  );
-  // No forecast for an uncontested race (the race page has none to link to).
-  $: uncontested = isUncontestedRace(race, activeCandidates.length);
-  // Same per-candidate probabilities as the desktop forecast row.
-  $: forecastRows = race.forecast
-    ? candidates
-        .map((candidate) => ({
-          name: candidate.name,
-          probability: candidateForecastProbability(
-            candidate,
-            race.forecast,
-            activeCandidates,
-          ),
-        }))
-        .filter(
-          (row): row is { name: string; probability: number } =>
-            row.probability != null,
-        )
-    : [];
-  // Label the shown probabilities as one set so a complete one sums to 100%.
-  $: forecastLabels = formatProbabilitySet(
-    forecastRows.map((row) => row.probability),
-  );
+  $: comparison = buildComparison(race, candidates);
+  $: ({ positionIssues, noPositionIssues, probabilityLabels } = comparison);
+  $: if (!positionIssues.includes(selectedIssue))
+    selectedIssue = positionIssues[0] ?? "Healthcare";
   $: issueSelectId = `mobile-compare-issue-${race.id}`;
 
   function stanceKey(candidate: Candidate): string {
@@ -97,11 +52,6 @@
     const key = sourcesKey(candidate);
     expandedSources = { ...expandedSources, [key]: !expandedSources[key] };
   }
-
-  /** Same collapsed text as the desktop comparison cells. */
-  function positionPreview(stance: string): string {
-    return collapseText ? collapsedPreview(stance) : comparePreview(stance);
-  }
 </script>
 
 <div
@@ -113,8 +63,9 @@
     >
       <span
         class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-emerald-200 bg-white font-extrabold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-200"
-        >{race.validation_grade.grade}</span
       >
+        {race.validation_grade.grade}
+      </span>
       <div class="text-xs leading-5 text-content-muted">
         <strong class="text-content">Automated research score:</strong>
         {race.validation_grade.score}/100<ReviewScoreInfo
@@ -126,6 +77,7 @@
 
   <div
     class="hide-scrollbar relative flex snap-x snap-mandatory overflow-x-auto border-b border-stroke bg-surface-alt/30"
+    role="group"
     aria-label="Candidates in this comparison"
   >
     {#each candidates as candidate, index (`${index}-${candidateSlug(candidate.name)}`)}
@@ -142,13 +94,13 @@
           size={56}
           loading="eager"
         />
-        <span class="mt-2 text-sm font-extrabold text-content"
-          >{candidate.name}</span
-        >
+        <span class="mt-2 text-sm font-extrabold text-content">
+          {candidate.name}
+        </span>
         {#if candidate.party}
-          <span class="mt-1 text-xs font-semibold text-content-muted"
-            >{partyAbbr(candidate.party)}</span
-          >
+          <span class="mt-1 text-xs font-semibold text-content-muted">
+            {partyAbbr(candidate.party)}
+          </span>
         {/if}
       </a>
     {/each}
@@ -162,7 +114,7 @@
   {/if}
 
   <div class="p-4">
-    {#if issueKeys.length === 0 && noPositionIssues.length > 0}
+    {#if positionIssues.length === 0 && noPositionIssues.length > 0}
       <div
         class="rounded-lg border border-dashed border-stroke bg-surface-alt/40 p-4 text-sm"
       >
@@ -172,27 +124,29 @@
         <details class="mt-1 text-content-subtle">
           <summary
             class="inline-flex min-h-11 cursor-pointer items-center font-semibold text-primary hover:underline"
-            >Show the {noPositionIssues.length} issues we checked</summary
           >
-          <p class="leading-6">{noPositionIssues.join(", ")}</p>
+            Show the {noPositionIssues.length} issues we checked
+          </summary>
+          <p class="leading-6">{issueNames(noPositionIssues)}</p>
         </details>
       </div>
     {:else}
       <label
         for={issueSelectId}
         class="text-xs font-extrabold uppercase tracking-wider text-content-subtle"
-        >Compare an issue</label
       >
+        Compare an issue
+      </label>
       <select
         id={issueSelectId}
         bind:value={selectedIssue}
-        disabled={issueKeys.length === 0}
+        disabled={positionIssues.length === 0}
         class="mt-2 min-h-12 w-full rounded-lg border border-stroke bg-surface px-4 font-bold text-content focus:border-primary-500 focus:outline-hidden focus:ring-2 focus:ring-primary-500/30 disabled:cursor-not-allowed disabled:opacity-60"
       >
-        {#if issueKeys.length === 0}
+        {#if positionIssues.length === 0}
           <option>No researched issues available</option>
         {:else}
-          {#each issueKeys as issue}
+          {#each positionIssues as issue}
             <option value={issue}>{getIssueDisplayName(issue)}</option>
           {/each}
         {/if}
@@ -200,13 +154,11 @@
 
       <div class="mt-4 space-y-3">
         {#each candidates as candidate, index (`${index}-${candidateSlug(candidate.name)}`)}
-          {@const rawStance = candidate.issues?.[selectedIssue]}
-          {@const stance = hasStance(rawStance) ? rawStance : undefined}
-          {@const stanceText = stance ? cleanDisplayText(stance.stance) : ""}
-          {@const noPosition = !!stance && isNoPositionStance(stanceText)}
-          {@const preview = stance ? positionPreview(stanceText) : ""}
+          {@const cell = stanceCell(candidate, selectedIssue)}
+          {@const { stance, noPosition } = cell}
+          {@const preview = cellPreview(cell.text, collapseText)}
           {@const isExpanded = expandedStances[stanceKey(candidate)] ?? false}
-          {@const isTruncated = stance ? preview !== stanceText.trim() : false}
+          {@const isTruncated = preview !== cell.text.trim()}
           <article
             aria-label="{candidate.name} position on {getIssueDisplayName(
               selectedIssue,
@@ -228,7 +180,7 @@
                 ? "No public position found"
                 : stance
                   ? isExpanded
-                    ? stanceText
+                    ? cell.text
                     : preview
                   : "No sourced position available yet."}
             </p>
@@ -241,10 +193,8 @@
               >
                 {isExpanded ? "Show less" : "Show more"}
                 <span class="sr-only">
-                  of {candidate.name} on {getIssueDisplayName(
-                    selectedIssue,
-                  )}</span
-                >
+                  of {candidate.name} on {getIssueDisplayName(selectedIssue)}
+                </span>
               </button>
             {/if}
             {#if !noPosition && stance?.sources?.length && (!collapseText || isExpanded || !isTruncated)}
@@ -269,8 +219,8 @@
                     <span class="sr-only">
                       for {candidate.name} on {getIssueDisplayName(
                         selectedIssue,
-                      )}</span
-                    >
+                      )}
+                    </span>
                   </button>
                 {/if}
               </div>
@@ -280,10 +230,10 @@
       </div>
       {#if noPositionIssues.length > 0}
         <p class="mt-4 text-sm leading-6 text-content-subtle">
-          <span class="font-semibold text-content-muted"
-            >No public position found from anyone compared:</span
-          >
-          {noPositionIssues.join(", ")}
+          <span class="font-semibold text-content-muted">
+            No public position found from anyone compared:
+          </span>
+          {issueNames(noPositionIssues)}
         </p>
       {/if}
       {#if compact}
@@ -294,7 +244,7 @@
     {/if}
   </div>
 
-  {#if race.forecast && !uncontested}
+  {#if race.forecast && comparison.showForecast}
     <div class="border-t border-stroke bg-surface-alt/50 px-5 py-4">
       <div class="flex items-center justify-between gap-3">
         <div>
@@ -302,27 +252,29 @@
             {preElectionForecast ? "Pre-election forecast" : "Forecast"}
           </p>
           <p class="mt-1 text-sm text-content">
-            {formatRating(race.forecast.rating) ??
-              race.forecast.rating.replaceAll("_", " ")}
+            {formatRating(race.forecast.rating)}
           </p>
         </div>
         <a
           href="/races/{race.id}/{isDraftPreview ? '?draft=true' : ''}#forecast"
           class="inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-primary hover:underline"
-          >View forecast <UiIcon name="arrow-right" size="sm" /></a
         >
+          View forecast <UiIcon name="arrow-right" size="sm" />
+        </a>
       </div>
-      {#if forecastRows.length > 0}
+      {#if probabilityLabels.some(Boolean)}
         <dl class="mt-3 grid grid-cols-2 gap-2">
-          {#each forecastRows as row, index (`${index}-${row.name}`)}
-            <div class="rounded-lg border border-stroke bg-surface px-3 py-2">
-              <dt class="truncate text-xs text-content-muted" title={row.name}>
-                {row.name}
-              </dt>
-              <dd class="text-lg font-extrabold text-content">
-                {forecastLabels[index]}
-              </dd>
-            </div>
+          {#each candidates as { name }, index (`${index}-${name}`)}
+            {#if probabilityLabels[index]}
+              <div class="rounded-lg border border-stroke bg-surface px-3 py-2">
+                <dt class="truncate text-xs text-content-muted" title={name}>
+                  {name}
+                </dt>
+                <dd class="text-lg font-extrabold text-content">
+                  {probabilityLabels[index]}
+                </dd>
+              </div>
+            {/if}
           {/each}
         </dl>
         <p class="mt-2 text-xs text-content-subtle">

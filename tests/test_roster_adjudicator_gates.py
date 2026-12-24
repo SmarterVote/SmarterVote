@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import pytest
 
-from pipeline_client.agent.agent import _make_editing_handlers
+from pipeline_client.agent.handlers import _make_editing_handlers
 
 pytestmark = pytest.mark.real_adjudication_gate
 

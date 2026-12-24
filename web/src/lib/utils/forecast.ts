@@ -6,17 +6,17 @@ import type {
 import {
   CHAMBER_SEAT_TOTALS,
   CURRENT_CHAMBER_COMPOSITION,
+  CHAMBER_MAJORITY,
+  chamberHoldovers,
   GOVERNOR_HOLDOVERS,
   SENATE_HOLDOVERS,
+  type Holdover,
 } from "./holdovers";
+import { classifyOffice } from "./office";
 import { canonicalRaceState } from "./states";
 import { isUncontestedRace } from "$lib/utils/racePage";
 
-/**
- * An uncontested race (one active candidate, or a published "uncontested"
- * stage) has nothing to forecast: show "Uncontested" rather than a rating or
- * win odds. It still counts toward its party's seat totals.
- */
+/** Show "Uncontested" instead of a rating or odds; the race still counts in seat totals. */
 export function isUncontestedForecastRace(
   race: Pick<RaceSummary, "contest_stage" | "candidates">,
 ): boolean {
@@ -66,37 +66,16 @@ export interface ForecastAggregate {
    * `uncounted_seats` in shared/forecast_summary.py.
    */
   uncountedSeats?: number;
-  holdovers: {
-    state: string;
-    party: "Democratic" | "Republican" | "Other";
-    count: number;
-  }[];
+  holdovers: Holdover[];
 }
 
-const RATINGS: ForecastRating[] = [
-  "safe_d",
-  "likely_d",
-  "lean_d",
-  "tilt_d",
-  "tossup",
-  "tilt_r",
-  "lean_r",
-  "likely_r",
-  "safe_r",
-  "other",
-];
+const RATINGS: ForecastRating[] = [...FORECAST_RATING_ORDER, "other"];
 
 const DISTRICT_OF_COLUMBIA = "District of Columbia";
 
 /**
- * Canonical full state name for a race ("TX", "texas", "tx-senate-2026" all
- * become "Texas"), so map colouring, holdover counting, and governor-control
- * checks agree with the holdover tables.
- *
- * DC has no voting Senate or House seat and no governor, so it never enters
- * chamber or map math. `race_state` in shared/forecast_summary.py applies the
- * same resolution order and the same DC exclusion; the shared parity fixture
- * (tests/fixtures/forecast_parity.json) holds the two sides together.
+ * Canonical full state name for a race, or null for DC, which has no voting
+ * seat and no governor. Must match `race_state` in shared/forecast_summary.py.
  */
 export function getRaceState(race: RaceSummary): string | null {
   const state = canonicalRaceState(race);
@@ -104,13 +83,8 @@ export function getRaceState(race: RaceSummary): string | null {
 }
 
 /**
- * Last-resort party guess for a state whose race carries no usable roster.
- *
- * This is a hand-maintained list covering only the states somebody happened to
- * notice, so it must stay a *fallback* — `fallbackPartyForRace` reads the actual
- * candidate roster first, which works for every race rather than these six.
- * Mirrors INCUMBENT_FALLBACKS in `shared/forecast_summary.py`; the two are kept
- * in step by `tests/test_holdover_table_sync.py`.
+ * Last-resort party guess for a race with no usable roster. Must match
+ * INCUMBENT_FALLBACKS in shared/forecast_summary.py.
  */
 export const INCUMBENT_FALLBACKS: Record<
   string,
@@ -129,37 +103,12 @@ export const INCUMBENT_FALLBACKS: Record<
   house: {},
 };
 
-// `office` is free text written by the research model, so the same chamber shows
-// up as "U.S. Senate", "US Senate", "United States Senate", or bare "Senate".
-// Match on the chamber word and rule out state legislatures separately, rather
-// than requiring one exact federal spelling — anchoring on a spelling silently
-// drops whole races from the forecast page. Mirrors `office_group` in
-// `shared/forecast_summary.py`.
-const STATE_LEGISLATIVE_OFFICE_MARKERS = [
-  "state senate",
-  "state senator",
-  "state house",
-  "state representative",
-  "state assembly",
-  "state legislature",
-  "state legislative",
-  "general assembly",
-  "house of delegates",
-];
-
+/** The forecast tab a race counts toward; null for state and local offices. */
 export function officeGroup(race: RaceSummary): ForecastTab | null {
-  const office = (race.office || "").toLowerCase();
-  if (STATE_LEGISLATIVE_OFFICE_MARKERS.some((m) => office.includes(m)))
-    return null;
-  if (office.includes("senate") || office.includes("senator")) return "senate";
-  if (office.includes("governor") || office.includes("gubernatorial"))
-    return "governors";
-  if (
-    office.includes("house") ||
-    office.includes("representative") ||
-    office.includes("congress")
-  )
-    return "house";
+  const kind = classifyOffice(race.office);
+  if (kind === "senate" || kind === "house") return kind;
+  // Python's office_group counts every "governor" spelling, so match it here.
+  if (kind === "governor" || kind === "lieutenant_governor") return "governors";
   return null;
 }
 
@@ -185,11 +134,9 @@ const DEMOCRATIC_PARTY_LABELS = new Set(["d", "dem", "dfl"]);
 const REPUBLICAN_PARTY_LABELS = new Set(["r", "rep", "gop"]);
 
 /**
- * Classify a party label (or party-probability key) as Democratic, Republican,
- * or a known non-major party ("Other"). Returns null for empty/unknown labels.
- *
- * Same vocabulary as `classify_party` in shared/forecast_summary.py — the
- * shared parity fixture fails if the two drift apart.
+ * Democratic, Republican, or "Other" for a known non-major party; null for an
+ * empty or unknown label. Must match `classify_party` in
+ * shared/forecast_summary.py.
  */
 export function partyFromLabel(label?: string | null): ForecastParty | null {
   const value = (label || "").trim().toLowerCase();
@@ -201,14 +148,25 @@ export function partyFromLabel(label?: string | null): ForecastParty | null {
   return "Other";
 }
 
+/** Probability per party, likeliest first. Parties with no positive share are left out. */
+function partyProbabilities(
+  probs?: Record<string, number> | null,
+): [ForecastParty, number][] {
+  const totals = new Map<ForecastParty, number>();
+  for (const [key, raw] of Object.entries(probs ?? {})) {
+    const prob = Number(raw);
+    const party =
+      key.trim().toLowerCase() === "other" ? "Other" : partyFromLabel(key);
+    if (party && Number.isFinite(prob))
+      totals.set(party, (totals.get(party) ?? 0) + prob);
+  }
+  return [...totals].filter(([, prob]) => prob > 0).sort((a, b) => b[1] - a[1]);
+}
+
 /**
- * The party a forecast actually favors, or null when the forecast carries no
- * party or probability data to say.
- *
- * A favored Independent (or any non-major party) is "Other" — it must never be
- * folded into a major party's seat count. When neither the predicted party nor
- * the probabilities say anything, this returns null rather than guessing from
- * the incumbent: the incumbent's party is not a forecast.
+ * The party a forecast favors, or null when it does not say. A favored
+ * independent is "Other", never folded into a major party, and the incumbent's
+ * party is never used as a guess.
  */
 export function forecastWinnerParty(
   party?: string | null,
@@ -217,69 +175,25 @@ export function forecastWinnerParty(
   const fromParty = partyFromLabel(party);
   if (fromParty) return fromParty;
 
-  if (probs) {
-    let best: ForecastParty | null = null;
-    let bestProb = -Infinity;
-    let tied = false;
-    const totals = new Map<ForecastParty, number>();
-    for (const [key, raw] of Object.entries(probs)) {
-      const prob = Number(raw);
-      const keyParty =
-        key.trim().toLowerCase() === "other" ? "Other" : partyFromLabel(key);
-      if (!keyParty || !Number.isFinite(prob)) continue;
-      totals.set(keyParty, (totals.get(keyParty) ?? 0) + prob);
-    }
-    for (const [keyParty, prob] of totals) {
-      if (prob > bestProb) {
-        best = keyParty;
-        bestProb = prob;
-        tied = false;
-      } else if (prob === bestProb) {
-        tied = true;
-      }
-    }
-    if (best && !tied && bestProb > 0) return best;
-  }
-
-  return null;
+  const [best, runnerUp] = partyProbabilities(probs);
+  return best && best[1] !== runnerUp?.[1] ? best[0] : null;
 }
 
 const SAME_PARTY_PROBABILITY = 0.999;
 
 /**
- * The major party certain to hold the seat, or null. Mirrors
- * `same_party_contest_party` in shared/forecast_summary.py (the shared
- * same_party_parity.json fixture checks both).
- *
- * A top-two general between co-partisans (California's 7th: two Democrats)
- * publishes `party_probabilities` like {"Democratic": 1}, while its rating and
- * win probability describe the candidates. Party control of that seat is
- * certain, so chamber tallies must count it as safe, never as a toss-up.
+ * The major party certain to hold the seat, or null: a top-two general between
+ * co-partisans is rated on its candidates, but party control is settled. Must
+ * match `same_party_contest_party` in shared/forecast_summary.py.
  */
 export function samePartyContestParty(
   probs?: Record<string, number> | null,
 ): "Democratic" | "Republican" | null {
-  if (!probs) return null;
-  const totals = new Map<ForecastParty, number>();
-  for (const [key, raw] of Object.entries(probs)) {
-    const prob = Number(raw);
-    const keyParty =
-      key.trim().toLowerCase() === "other" ? "Other" : partyFromLabel(key);
-    if (!keyParty || !Number.isFinite(prob) || prob <= 0) continue;
-    totals.set(keyParty, (totals.get(keyParty) ?? 0) + prob);
-  }
-  let total = 0;
-  let best: ForecastParty | null = null;
-  let bestProb = 0;
-  for (const [keyParty, prob] of totals) {
-    total += prob;
-    if (prob > bestProb) {
-      best = keyParty;
-      bestProb = prob;
-    }
-  }
-  if (total <= 0 || bestProb / total < SAME_PARTY_PROBABILITY) return null;
-  return best === "Democratic" || best === "Republican" ? best : null;
+  const ranked = partyProbabilities(probs);
+  const total = ranked.reduce((sum, [, prob]) => sum + prob, 0);
+  if (!total || ranked[0][1] / total < SAME_PARTY_PROBABILITY) return null;
+  const party = ranked[0][0];
+  return party === "Other" ? null : party;
 }
 
 /**
@@ -303,43 +217,21 @@ export function controlRating(
   return forecast.rating ?? null;
 }
 
-/**
- * Backward-compatible wrapper around {@link forecastWinnerParty} for display
- * code that needs a single bucket. Unknown resolves to "Other" (never the
- * incumbent's party); the `candidates` argument is accepted for compatibility
- * but deliberately ignored.
- */
+/** {@link forecastWinnerParty} for display code that needs a bucket: unknown is "Other". */
 export function normalizeForecastParty(
   party?: string | null,
   probs?: Record<string, number> | null,
-  _candidates?:
-    | {
-        name?: string;
-        party?: string | null;
-        incumbent: boolean;
-      }[]
-    | null,
 ): ForecastParty {
   return forecastWinnerParty(party, probs) ?? "Other";
 }
 
-export function ratingSortValue(
+/** 0 for a toss-up up to 4 for a safe seat; 5 when there is no usable rating. */
+export function ratingCompetitiveness(
   rating: ForecastRating | null | undefined,
 ): number {
-  if (!rating) return 5;
-  const order: Record<ForecastRating, number> = {
-    tossup: 0,
-    tilt_d: 1,
-    tilt_r: 1,
-    lean_d: 2,
-    lean_r: 2,
-    likely_d: 3,
-    likely_r: 3,
-    safe_d: 4,
-    safe_r: 4,
-    other: 5,
-  };
-  return order[rating] ?? 5;
+  const strengths = ["tossup", "tilt", "lean", "likely", "safe"];
+  const index = strengths.indexOf((rating ?? "").split("_")[0]);
+  return index === -1 ? strengths.length : index;
 }
 
 function emptyRatingCounts(): Record<ForecastRating, number> {
@@ -349,17 +241,9 @@ function emptyRatingCounts(): Record<ForecastRating, number> {
   >;
 }
 
-function currentBaselineFor(tab: ForecastTab): Record<string, number> {
-  return { ...CURRENT_CHAMBER_COMPOSITION[tab] };
-}
-
 /**
- * A governor race in a holdover state is not on this cycle's ballot — that
- * state's seat is already counted from GOVERNOR_HOLDOVERS, so counting the race
- * too would double-count the state. Deriving this from the holdover table keeps
- * it correct when the table rolls forward to the next cycle; naming individual
- * race IDs does not. Mirrors `is_chamber_control_race` in
- * `shared/forecast_summary.py`.
+ * False in a holdover state, whose governorship GOVERNOR_HOLDOVERS already
+ * counts. Must match `is_chamber_control_race` in shared/forecast_summary.py.
  */
 export function isValidGovernorControlRace(race: RaceSummary): boolean {
   const state = getRaceState(race);
@@ -367,18 +251,9 @@ export function isValidGovernorControlRace(race: RaceSummary): boolean {
 }
 
 /**
- * Best guess at who holds a race that has no forecast yet.
- *
- * Mirrors `fallback_party_for_race` in `shared/forecast_summary.py`, in the same
- * order: the roster's own incumbent, then the roster's party majority, then the
- * hand-maintained per-state fallback, then the Senate holdover table. The roster
- * steps come first deliberately — they work for every race, where the per-state
- * table only covers the handful of states someone thought to add.
- *
- * An incumbent from a non-major party (an Independent) holds an "Other" seat;
- * it is not skipped in favour of the challengers' majority. Returns null — on
- * both sides — when nothing in the data supports a guess: the seat is left out
- * of the projection and listed under unforecasted races instead.
+ * Best guess at who holds a race with no forecast, or null when nothing
+ * supports one. The order must match `fallback_party_for_race` in
+ * shared/forecast_summary.py.
  */
 export function fallbackPartyForRace(
   race: RaceSummary,
@@ -421,17 +296,8 @@ export function fallbackPartyForRace(
 const RACE_ID_YEAR = /-(\d{4})$/;
 
 /**
- * The election year these races belong to, or null if none of them say.
- *
- * Read from each race id's `-YYYY` suffix, falling back to the year of
- * `election_date`, and returned as the most common value so one malformed id
- * cannot swing a whole page. Mirrors `election_cycle_year` in
- * `shared/forecast_summary.py`.
- *
- * The forecast page used to write "2026" into its headings, its holdover
- * explanation and its map tooltips. Those are user-facing sentences that go
- * quietly wrong the moment the site covers another cycle — nothing errors, the
- * page just states the wrong year.
+ * The most common election year among these races, or null if none say. Must
+ * match `election_cycle_year` in shared/forecast_summary.py.
  */
 export function electionCycleYear(races: RaceSummary[]): string | null {
   const counts = new Map<string, number>();
@@ -455,16 +321,7 @@ export function electionCycleYear(races: RaceSummary[]): string | null {
   return best;
 }
 
-/**
- * Position of a rating on the Safe D → Safe R axis, with anything off that axis
- * sorted last.
- *
- * FORECAST_RATING_ORDER deliberately omits "other" — the rating a race gets when
- * the forecast cannot place it on the two-party spectrum, which in practice
- * means an independent is in contention. `indexOf` returns -1 for it, so sorting
- * by rating used to lift exactly those races above Safe D and open the list with
- * them.
- */
+/** Position of a rating on the Safe D → Safe R axis; "other" and unrated sort last. */
 export function ratingSortIndex(
   rating: ForecastRating | null | undefined,
 ): number {
@@ -512,14 +369,13 @@ export function aggregateForecasts(
 ): ForecastAggregate {
   const label =
     tab === "house" ? "House" : tab === "senate" ? "Senate" : "Governors";
-  const threshold = tab === "governors" ? 26 : tab === "senate" ? 51 : 218;
 
   const projected: Record<string, number> = {
     Democratic: 0,
     Republican: 0,
     Other: 0,
   };
-  const current = currentBaselineFor(tab);
+  const current = { ...CURRENT_CHAMBER_COMPOSITION[tab] };
   const ratingCounts = emptyRatingCounts();
 
   const scoped = races.filter((race) => isRaceInForecastTab(race, tab));
@@ -528,27 +384,8 @@ export function aggregateForecasts(
     scoped.map(getRaceState).filter(Boolean) as string[],
   );
 
-  // Initialize baseline holdovers
-  if (tab === "governors") {
-    for (const party of Object.values(GOVERNOR_HOLDOVERS)) {
-      projected[party] = (projected[party] ?? 0) + 1;
-    }
-  } else if (tab === "senate") {
-    for (const [state, parties] of Object.entries(SENATE_HOLDOVERS)) {
-      if (activeStates.has(state)) {
-        if (parties.length > 0) {
-          const party = parties[0];
-          projected[party] = (projected[party] ?? 0) + 1;
-        }
-      } else {
-        for (const party of parties) {
-          projected[party] = (projected[party] ?? 0) + 1;
-        }
-      }
-    }
-  }
-  // The House has no holdovers — every seat is up — so `projected` starts at zero
-  // and is built entirely from the races themselves.
+  const holdovers = chamberHoldovers(tab, activeStates);
+  for (const { party, count } of holdovers) projected[party] += count;
 
   const forecasted: ForecastRace[] = [];
   const missingForecasts: RaceSummary[] = [];
@@ -571,10 +408,8 @@ export function aggregateForecasts(
       race.forecast.predicted_winner_party,
       race.forecast.party_probabilities,
     );
-    // A forecast with no party or probability data counts for the seat's
-    // current holder, exactly like an unforecasted race (and like
-    // shared/forecast_summary.py), so the two seat counts agree. Only a seat
-    // with no holder data either goes uncounted.
+    // A forecast naming no party counts for the seat's current holder, as in
+    // shared/forecast_summary.py.
     const seatParty = party ?? fallbackPartyForRace(race, tab);
     if (seatParty) projected[seatParty] = (projected[seatParty] ?? 0) + 1;
     else {
@@ -588,54 +423,18 @@ export function aggregateForecasts(
 
   forecasted.sort((a, b) => {
     const ratingDelta =
-      ratingSortValue(controlRating(a.forecast)) -
-      ratingSortValue(controlRating(b.forecast));
+      ratingCompetitiveness(controlRating(a.forecast)) -
+      ratingCompetitiveness(controlRating(b.forecast));
     if (ratingDelta !== 0) return ratingDelta;
     return (
       (a.forecast.win_probability ?? 1) - (b.forecast.win_probability ?? 1)
     );
   });
 
-  const holdoversList: {
-    state: string;
-    party: "Democratic" | "Republican" | "Other";
-    count: number;
-  }[] = [];
-  if (tab === "governors") {
-    for (const [state, party] of Object.entries(GOVERNOR_HOLDOVERS)) {
-      holdoversList.push({
-        state,
-        party: party as "Democratic" | "Republican" | "Other",
-        count: 1,
-      });
-    }
-  } else if (tab === "senate") {
-    for (const [state, parties] of Object.entries(SENATE_HOLDOVERS)) {
-      const isStateActive = activeStates.has(state);
-      const seatsToCount = isStateActive ? parties.slice(0, 1) : parties;
-
-      const counts = seatsToCount.reduce(
-        (acc, p) => {
-          acc[p] = (acc[p] || 0) + 1;
-          return acc;
-        },
-        {} as Record<string, number>,
-      );
-
-      for (const [party, count] of Object.entries(counts)) {
-        holdoversList.push({
-          state,
-          party: party as "Democratic" | "Republican" | "Other",
-          count,
-        });
-      }
-    }
-  }
-
   return {
     tab,
     label,
-    threshold,
+    threshold: CHAMBER_MAJORITY[tab],
     projected,
     baseline: current,
     netChange: {
@@ -647,7 +446,7 @@ export function aggregateForecasts(
     races: forecasted,
     missingForecasts,
     totalExpected: CHAMBER_SEAT_TOTALS[tab],
-    holdovers: holdoversList,
+    holdovers,
     uncountedForecasts,
     uncountedSeats,
   };
@@ -705,6 +504,13 @@ export function parseSeatDistributionKey(key: string): {
   return { dSeats, rSeats };
 }
 
+/** Where a "strong" majority starts, and what falling short of one is called. */
+const SEAT_BUCKETS: Record<ForecastTab, { strong: number; middle: string }> = {
+  senate: { strong: 53, middle: "Tie (50-50) or no majority" },
+  governors: { strong: 28, middle: "Even (neither party 26+)" },
+  house: { strong: 225, middle: "No majority (neither 218)" },
+};
+
 export function groupSeatDistribution(
   dist: Record<string, number>,
   tab: ForecastTab = "senate",
@@ -720,140 +526,53 @@ export function groupSeatDistribution(
 
   outcomes.sort((a, b) => b.dSeats - a.dSeats);
 
-  // Chamber-specific thresholds and labels
-  type BucketDef = {
-    label: string;
-    colorClass: string;
-    textClass: string;
-    test: (o: SeatOutcome) => boolean;
+  const majority = CHAMBER_MAJORITY[tab];
+  const { strong, middle } = SEAT_BUCKETS[tab];
+  const bucket = (
+    label: string,
+    colorClass: string,
+    textClass: string,
+  ): GroupedSeatBucket => ({
+    label,
+    probability: 0,
+    colorClass,
+    textClass,
+    outcomes: [],
+  });
+  // White needs the deep fills to clear WCAG AA; the lighter ones take dark ink.
+  const buckets = [
+    bucket(
+      `Strong D (${strong}D+)`,
+      "bg-blue-600 dark:bg-blue-700",
+      "text-white",
+    ),
+    bucket(
+      `Narrow D (${majority}-${strong - 1}D)`,
+      "bg-blue-400",
+      "text-blue-950",
+    ),
+    bucket(middle, "bg-slate-400", "text-slate-950"),
+    bucket(
+      `Narrow R (${majority}-${strong - 1}R)`,
+      "bg-red-400",
+      "text-red-950",
+    ),
+    bucket(
+      `Strong R (${strong}R+)`,
+      "bg-red-600 dark:bg-red-700",
+      "text-white",
+    ),
+  ];
+  const bucketIndex = ({ dSeats, rSeats }: SeatOutcome) => {
+    if (dSeats >= majority) return dSeats >= strong ? 0 : 1;
+    if (rSeats >= majority) return rSeats >= strong ? 4 : 3;
+    return 2;
   };
 
-  // White only reads on the deep fills (blue-600 5.2:1, red-600 4.8:1); the
-  // lighter "narrow" and tie fills take a dark ink of the same hue instead
-  // (≥ 5.8:1), so D and R stay symmetric and every label clears WCAG AA.
-  const STRONG_TEXT = "text-white";
-  let bucketDefs: BucketDef[];
-
-  if (tab === "senate") {
-    bucketDefs = [
-      {
-        label: "Strong D (53D+)",
-        colorClass: "bg-blue-600 dark:bg-blue-700",
-        textClass: STRONG_TEXT,
-        test: (o) => o.dSeats >= 53,
-      },
-      {
-        label: "Narrow D (51-52D)",
-        colorClass: "bg-blue-400",
-        textClass: "text-blue-950",
-        test: (o) => o.dSeats >= 51 && o.dSeats <= 52,
-      },
-      {
-        label: "Tie (50-50) or no majority",
-        colorClass: "bg-slate-400",
-        textClass: "text-slate-950",
-        test: (o) => o.dSeats < 51 && o.rSeats < 51,
-      },
-      {
-        label: "Narrow R (51-52R)",
-        colorClass: "bg-red-400",
-        textClass: "text-red-950",
-        test: (o) => o.rSeats >= 51 && o.rSeats <= 52,
-      },
-      {
-        label: "Strong R (53R+)",
-        colorClass: "bg-red-600 dark:bg-red-700",
-        textClass: STRONG_TEXT,
-        test: (o) => o.rSeats >= 53,
-      },
-    ];
-  } else if (tab === "governors") {
-    bucketDefs = [
-      {
-        label: "Strong D (28D+)",
-        colorClass: "bg-blue-600 dark:bg-blue-700",
-        textClass: STRONG_TEXT,
-        test: (o) => o.dSeats >= 28,
-      },
-      {
-        label: "Narrow D (26-27D)",
-        colorClass: "bg-blue-400",
-        textClass: "text-blue-950",
-        test: (o) => o.dSeats >= 26 && o.dSeats <= 27,
-      },
-      {
-        label: "Even (neither party 26+)",
-        colorClass: "bg-slate-400",
-        textClass: "text-slate-950",
-        test: (o) => o.dSeats < 26 && o.rSeats < 26,
-      },
-      {
-        label: "Narrow R (26-27R)",
-        colorClass: "bg-red-400",
-        textClass: "text-red-950",
-        test: (o) => o.rSeats >= 26 && o.rSeats <= 27,
-      },
-      {
-        label: "Strong R (28R+)",
-        colorClass: "bg-red-600 dark:bg-red-700",
-        textClass: STRONG_TEXT,
-        test: (o) => o.rSeats >= 28,
-      },
-    ];
-  } else {
-    // house
-    bucketDefs = [
-      {
-        label: "Strong D (225D+)",
-        colorClass: "bg-blue-600 dark:bg-blue-700",
-        textClass: STRONG_TEXT,
-        test: (o) => o.dSeats >= 225,
-      },
-      {
-        label: "Narrow D (218-224D)",
-        colorClass: "bg-blue-400",
-        textClass: "text-blue-950",
-        test: (o) => o.dSeats >= 218 && o.dSeats <= 224,
-      },
-      {
-        // Every bucket keys on who reaches 218, so they never overlap: a
-        // 217D-218R outcome is a Republican majority, not a "near tie". With
-        // 435 seats split two ways this bucket is empty and is hidden; it
-        // holds only outcomes where independents leave both parties short.
-        label: "No majority (neither 218)",
-        colorClass: "bg-slate-400",
-        textClass: "text-slate-950",
-        test: (o) => o.dSeats < 218 && o.rSeats < 218,
-      },
-      {
-        label: "Narrow R (218-224R)",
-        colorClass: "bg-red-400",
-        textClass: "text-red-950",
-        test: (o) => o.rSeats >= 218 && o.rSeats <= 224,
-      },
-      {
-        label: "Strong R (225R+)",
-        colorClass: "bg-red-600 dark:bg-red-700",
-        textClass: STRONG_TEXT,
-        test: (o) => o.rSeats >= 225,
-      },
-    ];
-  }
-
-  const buckets: GroupedSeatBucket[] = bucketDefs.map((def) => ({
-    label: def.label,
-    probability: 0,
-    colorClass: def.colorClass,
-    textClass: def.textClass,
-    outcomes: [],
-  }));
-
   for (const outcome of outcomes) {
-    const idx = bucketDefs.findIndex((def) => def.test(outcome));
-    if (idx >= 0) {
-      buckets[idx].probability += outcome.probability;
-      buckets[idx].outcomes.push(outcome);
-    }
+    const target = buckets[bucketIndex(outcome)];
+    target.probability += outcome.probability;
+    target.outcomes.push(outcome);
   }
 
   buckets.forEach((b) => {
@@ -880,14 +599,9 @@ export function getMostLikelySeatOutcome(dist: Record<string, number> = {}): {
 }
 
 /**
- * Resolves the projected controlling party for a chamber, preferring the
- * chamber forecast summary's own determination and falling back to the
- * aggregate seat projection.
- *
- * A 50-50 Senate is decided by the Vice President, which is data
- * (`vp_tiebreak_party` on the chamber summary), not a constant: when the
- * summary does not name it, the tie is reported as undetermined ("Other",
- * rendered as "No Clear Control") rather than assumed for either party.
+ * The projected controlling party: the chamber summary's own answer, else the
+ * seat projection. A 50-50 Senate is undetermined ("Other") unless the summary
+ * names the Vice President's party.
  */
 export function resolveControlParty(
   tab: ForecastTab,
@@ -915,11 +629,7 @@ export function resolveControlParty(
   return "Other";
 }
 
-/**
- * Ranks a race by how likely it is to matter for chamber control: named
- * "competitive races" from the chamber summary first, then by closeness of
- * the rating/win probability. Lower scores sort first (most relevant).
- */
+/** Lower scores matter more for chamber control: the summary's named races first, then the closest. */
 export function getControlRelevanceScore(
   race: RaceSummary,
   chamberSummary: ChamberForecastDetails | undefined,
@@ -1052,7 +762,6 @@ export function filterForecastRaces(
       const party = normalizeForecastParty(
         race.forecast.predicted_winner_party,
         race.forecast.party_probabilities,
-        race.candidates,
       );
       if (filterParty !== party) return false;
     }

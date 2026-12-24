@@ -76,11 +76,11 @@
     </svg>
     Automated Review Details
     {#if displayReviews && displayReviews.length > 0}
-      <span class="review-count"
-        >{displayReviews.length} review{displayReviews.length !== 1
+      <span class="review-count">
+        {displayReviews.length} review{displayReviews.length !== 1
           ? "s"
-          : ""}{staleCount > 0 ? ` · ${staleCount} stale` : ""}</span
-      >
+          : ""}{staleCount > 0 ? ` · ${staleCount} stale` : ""}
+      </span>
     {/if}
     <svg
       class="w-4 h-4 ml-auto transition-transform duration-200"
@@ -155,22 +155,24 @@
                       <span
                         class="flag-severity flag-severity--{severityLevel(
                           flag.severity,
-                        )}">{SEVERITY_LABEL[severityLevel(flag.severity)]}</span
+                        )}"
                       >
+                        {SEVERITY_LABEL[severityLevel(flag.severity)]}
+                      </span>
                       <div>
                         {#if fieldLabel}
                           <span class="flag-field">{fieldLabel}</span>
                         {/if}
-                        <span class="flag-concern"
-                          >{stripMarkdown(flag.concern)}</span
-                        >
+                        <span class="flag-concern">
+                          {stripMarkdown(flag.concern)}
+                        </span>
                         {#if flag.suggestion}
-                          <span class="flag-suggestion"
-                            ><span class="flag-suggestion-label"
-                              >Suggestion:</span
-                            >
-                            {stripMarkdown(flag.suggestion)}</span
-                          >
+                          <span class="flag-suggestion">
+                            <span class="flag-suggestion-label">
+                              Suggestion:
+                            </span>
+                            {stripMarkdown(flag.suggestion)}
+                          </span>
                         {/if}
                       </div>
                     </li>

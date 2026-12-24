@@ -136,7 +136,7 @@ const setDark = async (page) => {
 const openMobileSearch = async (page, query) => {
   await page.getByRole("button", { name: "Open search" }).click();
   const box = page.getByRole("combobox", {
-    name: "Search elections and candidates",
+    name: "Search elections, candidates and officials",
   });
   await box.fill(query);
   await settle(page, 900);
@@ -157,7 +157,7 @@ const shots = [
     viewports: ["desktop"],
     action: async ({ page }) => {
       const box = page.getByRole("combobox", {
-        name: "Search elections and candidates",
+        name: "Search elections, candidates and officials",
       });
       await box.click();
       await box.fill("ossoff");

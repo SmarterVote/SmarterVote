@@ -66,9 +66,9 @@
             <div
               class="bg-surface border border-stroke rounded-xl px-3 py-2 flex items-center justify-between"
             >
-              <span class="text-xs font-bold text-content truncate pr-1"
-                >{h.state}</span
-              >
+              <span class="text-xs font-bold text-content truncate pr-1">
+                {h.state}
+              </span>
               <span
                 class={`text-xs font-bold px-1.5 py-0.5 rounded-md border ${
                   h.party === "Democratic"

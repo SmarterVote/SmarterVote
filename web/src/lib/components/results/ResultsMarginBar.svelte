@@ -37,9 +37,10 @@
       class="flex justify-between gap-2 text-[11px] font-medium leading-4 tabular-nums text-content-muted"
     >
       <span class="truncate">{lastName(first.name)} {pct(first.pct)}</span>
-      <span class="truncate text-right"
-        >{lastName(second.name)} {pct(second.pct)}</span
-      >
+      <span class="truncate text-right">
+        {lastName(second.name)}
+        {pct(second.pct)}
+      </span>
     </p>
   </div>
 {/if}

@@ -5,12 +5,13 @@ import json
 import time
 from datetime import datetime, timezone
 
+from ..errors import is_control_flow_exception
 from ..handlers import _make_editing_handlers
 from ..polling_quality import restore_dropped_baseline_polls
 from ..prompts import POLLING_SYSTEM, POLLING_USER
 from ..tools import POLLING_TOOLS, READ_PROFILE_TOOL
 from ..wikipedia_polls import wikipedia_poll_context
-from ._common import _classify_exception, _is_control_flow_exception, _race_identity_context, _record_step_failure
+from ._common import _classify_exception, _race_identity_context, _record_step_failure
 from .context import PhaseContext
 
 
@@ -18,11 +19,8 @@ async def run_polling_phase(ctx: PhaseContext) -> None:
     """Refresh available polling data for the race."""
     race_json = ctx.race_json
     race_id = ctx.race_id
-    # Polling is race-level: a general-election poll pits every nominee against the
-    # others. ctx.candidate_names is the run's *research* scope, which a run targeted
-    # at one candidate narrows to that person. Passing that subset to this prompt told
-    # the model the other nominees were not in the race, so it rejected every real
-    # poll and dropped the ones already stored (oh-house-10-2026, issue #392).
+    # Polls pit every nominee against the others, so pass the whole roster: ctx.candidate_names is only the run's
+    # research scope.
     candidate_names = [
         name
         for candidate in race_json.get("candidates", [])
@@ -79,7 +77,7 @@ async def run_polling_phase(ctx: PhaseContext) -> None:
             run_budget=run_budget,
         )
     except Exception as exc:
-        if _is_control_flow_exception(exc):
+        if is_control_flow_exception(exc):
             raise
         log("warning", f"  Polling phase failed: {exc}")
         _record_step_failure(race_json, "polling", _classify_exception(exc), str(exc))

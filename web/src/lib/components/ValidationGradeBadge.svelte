@@ -104,9 +104,9 @@
       />
     </svg>
     <span class="grade-letter">{grade.grade}</span>
-    <span class="grade-label"
-      >{status.allStale ? "Review outdated" : "Research score"}</span
-    >
+    <span class="grade-label">
+      {status.allStale ? "Review outdated" : "Research score"}
+    </span>
   </button>
 
   {#if showPopover}
@@ -124,9 +124,9 @@
     >
       <div class="popover-header">
         <span class="popover-title">Automated research score</span>
-        <span class="popover-grade {gradeColor(grade.grade)}"
-          >{grade.grade}</span
-        >
+        <span class="popover-grade {gradeColor(grade.grade)}">
+          {grade.grade}
+        </span>
       </div>
       <p class="popover-score">Score: {grade.score}/100</p>
       <p class="popover-summary">{status.summary}</p>

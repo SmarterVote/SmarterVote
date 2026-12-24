@@ -25,7 +25,6 @@ def test_local_paths_support_environment_override(monkeypatch, tmp_path):
     paths = LocalPaths.resolve()
 
     assert paths.repo_root == Path(tmp_path).resolve()
-    assert paths.metrics_db_path == Path(tmp_path).resolve() / "data" / "pipeline_metrics.db"
 
 
 def test_pipeline_runtime_config_derives_issue_thresholds_from_canonical_issues(monkeypatch):

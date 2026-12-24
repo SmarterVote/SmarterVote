@@ -38,8 +38,9 @@
           <a
             href={item.href}
             class="inline-flex min-h-9 items-center rounded-full border border-stroke bg-surface px-3 font-medium text-content-muted transition-colors hover:border-primary-400 hover:text-primary"
-            >{item.label}</a
           >
+            {item.label}
+          </a>
         </li>
       {/each}
     </ul>
@@ -97,8 +98,10 @@
       it publishes. Readers should inspect the cited evidence, compare it with
       official records and candidate statements, and report errors through the <a
         class="text-primary underline hover:no-underline"
-        href="/corrections/">corrections process</a
-      >.
+        href="/corrections/"
+      >
+        corrections process
+      </a>.
     </p>
   </PolicySection>
 
@@ -251,8 +254,10 @@
         and official results. Report errors through our
         <a
           class="text-primary underline hover:no-underline"
-          href="/corrections/">corrections process</a
-        >. Funding never determines findings, classifications, forecasts, or
+          href="/corrections/"
+        >
+          corrections process
+        </a>. Funding never determines findings, classifications, forecasts, or
         publication decisions.
       </p>
     </PolicySection>
@@ -263,17 +268,18 @@
       Smarter.Vote LLC is responsible for the site, its editorial decisions,
       privacy inquiries, corrections, partnerships, and any future refunds.
       Learn more about our
-      <a class="text-primary underline hover:no-underline" href="#methodology"
-        >methodology</a
-      >,
-      <a class="text-primary underline hover:no-underline" href="/corrections/"
-        >corrections policy</a
-      >, and
+      <a class="text-primary underline hover:no-underline" href="#methodology">
+        methodology
+      </a>,
+      <a class="text-primary underline hover:no-underline" href="/corrections/">
+        corrections policy
+      </a>, and
       <a
         class="text-primary underline hover:no-underline"
         href="/funding-and-editorial-independence/"
-        >funding and editorial independence policy</a
-      >.
+      >
+        funding and editorial independence policy
+      </a>.
     </p>
   </PolicySection>
 
@@ -282,9 +288,9 @@
   <p class="text-center text-sm">
     {#if paymentsEnabled}
       Smarter.Vote LLC accepts support through the
-      <a class="text-primary underline hover:no-underline" href="/support/"
-        >secure support page</a
-      >. You can also support the individual developer separately through
+      <a class="text-primary underline hover:no-underline" href="/support/">
+        secure support page
+      </a>. You can also support the individual developer separately through
     {:else}
       Smarter.Vote LLC is not yet accepting support payments. You can support
       the individual developer separately through
@@ -293,8 +299,10 @@
       class="text-primary underline hover:no-underline"
       href="https://github.com/sponsors/loukotaj"
       target="_blank"
-      rel="noopener noreferrer">GitHub Sponsors</a
-    >. GitHub Sponsors is personal support, not a contribution to Smarter.Vote
-    LLC.
+      rel="noopener noreferrer"
+    >
+      GitHub Sponsors
+    </a>. GitHub Sponsors is personal support, not a contribution to
+    Smarter.Vote LLC.
   </p>
 </TrustPage>

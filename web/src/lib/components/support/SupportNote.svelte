@@ -9,15 +9,16 @@
   aria-label="Support Smarter.Vote"
 >
   <p>
-    <strong class="font-semibold text-content"
-      >Smarter.Vote's 2026 research was funded entirely by its founder.</strong
-    >
+    <strong class="font-semibold text-content">
+      Smarter.Vote's 2026 research was funded entirely by its founder.
+    </strong>
     No ads, sponsors, or campaign money. Expanding to state and local races, and keeping
     this research going into 2028, won't be possible without reader support.
     <a
       href="/support/"
       class="font-semibold text-primary underline hover:no-underline"
-      >Help keep it running</a
-    >.
+    >
+      Help keep it running
+    </a>.
   </p>
 </aside>

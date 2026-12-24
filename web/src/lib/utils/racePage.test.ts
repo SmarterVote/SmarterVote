@@ -15,7 +15,6 @@ import {
   forecastHeadline,
   formatPollDate,
   formatProbabilitySet,
-  formatWinProbability,
   pollDateLabel,
   isNoPositionStance,
   isNotFoundError,
@@ -553,27 +552,6 @@ describe("poll dates that are not plain ISO days", () => {
       "A",
       "Unknown",
     ]);
-  });
-});
-
-describe("formatWinProbability", () => {
-  it("never rounds to certainty", () => {
-    expect(formatWinProbability(0.996)).toBe(">99%");
-    expect(formatWinProbability(1)).toBe(">99%");
-    expect(formatWinProbability(0.004)).toBe("<1%");
-    expect(formatWinProbability(0)).toBe("<1%");
-  });
-
-  it("rounds everything else to a whole percent", () => {
-    expect(formatWinProbability(0.994)).toBe("99%");
-    expect(formatWinProbability(0.625)).toBe("63%");
-    expect(formatWinProbability(0.005)).toBe("1%");
-  });
-
-  it("reports missing values", () => {
-    expect(formatWinProbability(undefined)).toBe("n/a");
-    expect(formatWinProbability(null)).toBe("n/a");
-    expect(formatWinProbability(Number.NaN)).toBe("n/a");
   });
 });
 

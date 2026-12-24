@@ -34,6 +34,8 @@
   export let selectedState: string | null = null;
   export let raceCounts: Record<string, number> = {};
   export let matchingCandidatesByState: Record<string, string[]> = {};
+  /** Say "N races" for each clickable state; off for maps of other things. */
+  export let countsRaces = true;
   /** Shade active states by how many races they hold (elections directory). */
   export let shadeByCount = false;
   export let stateColors: Record<string, string> = {};
@@ -166,7 +168,8 @@
   function stateLabel(name: string, count: number, canClick: boolean): string {
     const tip = stateTooltips[name];
     const parts = [name];
-    if (canClick) parts.push(`${count} race${count !== 1 ? "s" : ""}`);
+    if (canClick && countsRaces)
+      parts.push(`${count} race${count !== 1 ? "s" : ""}`);
     if (tip?.subtitle) parts.push(tip.subtitle);
     if (tip?.badge) parts.push(tip.badge);
     if (tip?.details?.length) {
@@ -571,18 +574,19 @@
       >
         <span class="tooltip-state">{hoveredStateName}</span>
         {#if hoveredStateCount > 0}
-          <span class="tooltip-badge"
-            >{hoveredStateCount}
-            {hoveredStateCount === 1 ? "Race" : "Races"}</span
-          >
+          <span class="tooltip-badge">
+            {hoveredStateCount}
+            {hoveredStateCount === 1 ? "Race" : "Races"}
+          </span>
           {#if matchingCandidatesByState[hoveredStateName] && matchingCandidatesByState[hoveredStateName].length > 0}
             <div
               class="mt-1.5 pt-1.5 border-t border-white/10 w-full text-center"
             >
               <span
                 class="text-xs text-gray-300 font-semibold block mb-0.5 tracking-wide uppercase"
-                >Matches</span
               >
+                Matches
+              </span>
               <div
                 class="text-xs text-white/90 font-medium leading-tight max-w-[160px] mx-auto"
               >

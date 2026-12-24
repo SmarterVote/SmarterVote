@@ -4,8 +4,16 @@ from __future__ import annotations
 
 import copy
 from typing import Any, Dict, Iterable, List
+from urllib.parse import urlparse
 
 SOURCE_LIST_FIELDS = ("roster_sources", "summary_sources", "donor_sources", "voting_sources")
+
+
+def url_key(url: Any) -> str:
+    """Compare URLs by scheme, host, path and query; the path stays case-sensitive."""
+    parsed = urlparse(str(url or "").strip())
+    path = parsed.path.rstrip("/") or "/"
+    return f"{parsed.scheme.casefold()}://{parsed.netloc.casefold()}{path}?{parsed.query}".rstrip("?")
 
 
 def _source_identity(source: Any) -> str:
@@ -36,9 +44,7 @@ def _iter_sources(*values: Any) -> Iterable[Any]:
 def preserve_baseline_evidence(race_json: Dict[str, Any], baseline: Any) -> int:
     """Restore source citations omitted by an incremental update.
 
-    Agents may explicitly remove obsolete URLs with ``remove_candidate_source_url``.
-    Ordinary field and issue updates are otherwise monotonic: omission is not
-    interpreted as an instruction to discard existing evidence.
+    Omission is not deletion: only ``remove_candidate_source_url`` drops evidence.
     """
     if not isinstance(baseline, dict):
         return 0

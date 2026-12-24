@@ -28,24 +28,6 @@ class _FakeDocRef:
     def update(self, data):
         self.collection.docs.setdefault(self.doc_id, {}).update(data)
 
-    def delete(self):
-        self.collection.docs.pop(self.doc_id, None)
-
-
-class _FakeQuery:
-    def __init__(self, collection, field, value):
-        self.collection = collection
-        self.field = field
-        self.value = value
-
-    def stream(self):
-        # Snapshot before iterating: callers may delete docs while streaming
-        # (e.g. cleanup_expired), which would otherwise raise a "dictionary
-        # changed size during iteration" RuntimeError against a live dict.
-        for doc_id, data in list(self.collection.docs.items()):
-            if data.get(self.field) == self.value:
-                yield _FakeDocSnapshot(_FakeDocRef(self.collection, doc_id), data)
-
 
 class _FakeCollection:
     def __init__(self):
@@ -53,13 +35,6 @@ class _FakeCollection:
 
     def document(self, doc_id):
         return _FakeDocRef(self, doc_id)
-
-    def where(self, field, _op, value):
-        return _FakeQuery(self, field, value)
-
-    def stream(self):
-        for doc_id, data in list(self.docs.items()):
-            yield _FakeDocSnapshot(_FakeDocRef(self, doc_id), data)
 
 
 class _FakeFirestoreClient:
@@ -92,9 +67,6 @@ def test_firestore_search_cache_round_trips_search_and_page(monkeypatch):
     assert cached is not None
     assert cached["results"][0]["url"] == "https://ballotpedia.org/Roy_Cooper"
 
-    race_cache = cache.list_cached_for_race("nc")
-    assert race_cache["searches"][0]["query"] == "roy cooper image"
-    assert race_cache["page_urls"] == ["https://ballotpedia.org/Roy_Cooper"]
     assert cache.get_page("https://ballotpedia.org/Roy_Cooper") == "Roy Cooper page text"
 
 
@@ -123,62 +95,6 @@ def test_firestore_search_cache_decode_results_handles_string_and_garbage(monkey
     assert cache._decode_results([{"url": "https://a"}, "skip-me", 5]) == [{"url": "https://a"}]
 
 
-def test_firestore_search_cache_get_stats_reports_provider_breakdown(monkeypatch):
-    cache = _make_cache(monkeypatch)
-    cache.set("q1", [{"url": "https://a"}], provider="serper")
-    cache.set("q2", [{"url": "https://b"}], provider="serper")
-    cache.set("q3", [{"url": "https://c"}], provider="google_cse", ttl_hours=-1)
-    cache.get("q1")
-
-    stats = cache.get_stats()
-
-    assert stats["total_entries"] == 3
-    assert stats["active_entries"] == 2
-    assert stats["expired_entries"] == 1
-    assert stats["total_hits"] == 1
-    assert stats["by_provider"]["serper"] == {"count": 2, "hits": 1}
-    assert stats["by_provider"]["google_cse"] == {"count": 1, "hits": 0}
-    assert stats["backend"] == "firestore"
-
-
-def test_firestore_search_cache_cleanup_expired_removes_stale_docs(monkeypatch):
-    cache = _make_cache(monkeypatch)
-    cache.set("fresh", [{"url": "https://a"}])
-    cache.set("stale", [{"url": "https://b"}], ttl_hours=-1)
-    cache.set_page("https://fresh-page", "content")
-    cache.set_page("https://stale-page", "content", ttl_hours=-1)
-
-    removed = cache.cleanup_expired()
-
-    assert removed == 2
-    assert cache.get("fresh") is not None
-    assert cache.get("stale") is None
-
-
-def test_firestore_search_cache_clear_for_race_removes_only_matching_docs(monkeypatch):
-    cache = _make_cache(monkeypatch)
-    cache.set("q1", [{"url": "https://a"}], race_id="race-a")
-    cache.set("q2", [{"url": "https://b"}], race_id="race-b")
-
-    removed = cache.clear_for_race("race-a")
-
-    assert removed == 1
-    assert cache.get("q1", race_id="race-a") is None
-    assert cache.get("q2", race_id="race-b") is not None
-
-
-def test_firestore_search_cache_clear_all_removes_search_and_page_docs(monkeypatch):
-    cache = _make_cache(monkeypatch)
-    cache.set("q1", [{"url": "https://a"}])
-    cache.set_page("https://a", "content")
-
-    removed = cache.clear_all()
-
-    assert removed == 2
-    assert cache.get("q1") is None
-    assert cache.get_page("https://a") is None
-
-
 def test_firestore_search_cache_get_swallows_backend_errors(monkeypatch):
     cache = _make_cache(monkeypatch)
 
@@ -192,8 +108,3 @@ def test_firestore_search_cache_get_swallows_backend_errors(monkeypatch):
     assert cache.set("anything", [{"url": "https://a"}]) is False
     assert cache.get_page("https://a") is None
     assert cache.set_page("https://a", "content") is False
-    assert cache.list_cached_for_race("race-a") == {"searches": [], "page_urls": []}
-    assert cache.get_stats()["total_entries"] == 0
-    assert cache.cleanup_expired() == 0
-    assert cache.clear_for_race("race-a") == 0
-    assert cache.clear_all() == 0

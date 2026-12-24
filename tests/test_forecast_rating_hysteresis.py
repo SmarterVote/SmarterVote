@@ -6,13 +6,9 @@ import copy
 
 import pytest
 
-from pipeline_client.agent.phases.forecast import (
-    PANEL_METHOD,
-    apply_rating_hysteresis,
-    apply_stability_guard,
-    build_consensus,
-    forecast_evidence_key,
-)
+from pipeline_client.agent.phases.forecast import PANEL_METHOD
+from pipeline_client.agent.phases.forecast_guard import apply_rating_hysteresis, apply_stability_guard, forecast_evidence_key
+from pipeline_client.agent.phases.forecast_panel import build_consensus
 from shared.forecast_math import RATING_HYSTERESIS, rating_for, rating_with_hysteresis
 from shared.model_catalog import FORECAST_PANEL_MODELS
 from tests.test_forecast_panel_phase import _fake_loop, _race

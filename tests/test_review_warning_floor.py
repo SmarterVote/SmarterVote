@@ -1,4 +1,4 @@
-from pipeline_client.agent.review import compute_validation_grade
+from pipeline_client.agent.review_grading import compute_validation_grade
 
 
 def test_approved_profile_with_many_warnings_stays_publishable():
@@ -121,7 +121,6 @@ def test_failed_reviewer_records_review_step_failure(monkeypatch):
 
     monkeypatch.setattr(review_module, "_call_review_model", fake_call)
     monkeypatch.setattr(review_module, "check_profile_links", _no_links)
-    monkeypatch.setattr(review_module, "validate_semantic_review_packet", lambda *a, **k: None)
     monkeypatch.setattr(review_module, "build_semantic_review_packet", lambda race: {"race": "x"})
     monkeypatch.setattr(review_module, "serialize_semantic_review_packet", lambda packet: "{}")
     race = {"id": "x-2026", "candidates": [{"name": "A"}]}

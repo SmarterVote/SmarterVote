@@ -7,13 +7,9 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from pipeline_client.agent.phases.context import PhaseContext
-from pipeline_client.agent.phases.forecast import (
-    PANEL_METHOD,
-    SINGLE_MODEL_METHOD,
-    build_consensus,
-    run_forecast_phase,
-    same_party_contest,
-)
+from pipeline_client.agent.phases.forecast import PANEL_METHOD, SINGLE_MODEL_METHOD, run_forecast_phase
+from pipeline_client.agent.phases.forecast_facts import same_party_contest
+from pipeline_client.agent.phases.forecast_panel import build_consensus
 from shared.model_catalog import FORECAST_PANEL_MODELS, SMALL_MODEL
 
 WRITER = "test/writer"
@@ -327,7 +323,7 @@ def _mn_senate_race():
 
 
 def test_a_dfl_nominee_is_forecast_as_the_democratic_party():
-    from pipeline_client.agent.phases.forecast import _to_party_probabilities
+    from pipeline_client.agent.phases.forecast_panel import _to_party_probabilities
 
     race = _mn_senate_race()
     raw_members = [

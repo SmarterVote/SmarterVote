@@ -22,6 +22,7 @@
   </div>
   <span
     class="shrink-0 text-[11px] font-semibold leading-4 tabular-nums text-content-subtle"
-    >{label ? `${label} counted` : "Share counted unknown"}</span
   >
+    {label ? `${label} counted` : "Share counted unknown"}
+  </span>
 </div>

@@ -35,6 +35,10 @@ describe("RaceCard office badge", () => {
   it.each([
     ["U.S. Senate", "Senate"],
     ["United States Senate", "Senate"],
+    ["U.S. Senator", "Senate"],
+    ["Arkansas State Senate", "State Senate"],
+    ["State House", "State House"],
+    ["County Judge", "County Judge"],
     ["Governor of Hawaii", "Governor"],
     ["Gubernatorial", "Governor"],
     ["U.S. House of Representatives", "House"],
@@ -78,18 +82,6 @@ describe("RaceCard office badge", () => {
     });
 
     expect(badgeText(container)).toBe("Senate");
-  });
-
-  // "U.S. Senator" (singular) does not contain the substring "senate", so it
-  // gets the neutral badge. Real published data uses "U.S. Senate" / "United
-  // States Senate", so this is a quirk rather than a live defect — pinned so
-  // that stays true if the pipeline's office vocabulary ever shifts.
-  it("does not recognise the singular 'U.S. Senator' form", () => {
-    const { container } = render(RaceCard, {
-      race: makeRace({ office: "U.S. Senator" }),
-    });
-
-    expect(badgeText(container)).toBe("U.S. Senator");
   });
 });
 

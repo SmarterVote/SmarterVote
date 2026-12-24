@@ -157,15 +157,6 @@ def test_empty_source_list_is_not_a_corroboration_failure():
     assert not lacks_tier3_corroboration([])
 
 
-# --- the handler must read the contract, not a private copy -------------------
-
-
-def test_handler_constants_are_the_contract_objects():
-    """Guards against someone reintroducing a local literal set in handlers."""
-    assert handlers._QUALIFYING_ROSTER_SOURCE_TYPES is QUALIFYING_SOURCE_CLASSES
-    assert handlers._ROSTER_SOURCE_TYPES is SOURCE_CLASSES
-
-
 def test_completeness_tiers_exclude_snippets():
     """A snippet of a list page is indistinguishable from a truncated one."""
     snippet_tiers = {tier.tier for tier in MEMBERSHIP_TIERS if tier.retrieval_status == "snippet"}

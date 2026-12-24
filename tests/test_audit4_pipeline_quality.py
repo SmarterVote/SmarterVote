@@ -11,7 +11,8 @@ from datetime import datetime, timezone
 import pytest
 
 from pipeline_client.agent.phases.forecast import deterministic_forecast_text, replace_unverified_forecast_text
-from pipeline_client.agent.review import NEUTRALITY_SCORE_CAP, check_profile_quality, compute_validation_grade
+from pipeline_client.agent.review_grading import NEUTRALITY_SCORE_CAP, compute_validation_grade
+from pipeline_client.agent.review_quality import check_profile_quality
 from shared.models import ValidationGrade
 from shared.neutrality import find_loaded_language, is_neutrality_flag, neutrality_flags
 from shared.party_labels import normalize_party
@@ -387,11 +388,11 @@ def test_shared_prompt_rules_require_the_exact_marker_and_neutral_voice():
 
 @pytest.mark.parametrize("value", ["(to be updated)", "TBD", "[TODO]", "N/A", "n/a.", "  ", "To be updated."])
 def test_placeholders_are_empty(value):
-    from pipeline_client.agent.agent import _is_missing_stance_text
+    from pipeline_client.agent.stance import is_missing_stance_text
     from shared.race_catalog import _issue_verdict
 
     assert is_placeholder_text(value)
-    assert _is_missing_stance_text(value)
+    assert is_missing_stance_text(value)
     assert _issue_verdict({"stance": value, "sources": [{"url": "https://a"}]}) == (False, False, False)
 
 

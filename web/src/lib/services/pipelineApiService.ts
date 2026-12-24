@@ -1,6 +1,3 @@
-/**
- * Pipeline API service for handling server communication
- */
 import { fetchWithAuth } from "$lib/stores/apiStore";
 import {
   API_TIMEOUT_SHORT,
@@ -22,24 +19,15 @@ import type {
 } from "$lib/types";
 import type {
   ChamberForecastGenerateResponse,
-  PublishedRaceSummary,
-  PublishedRacesResponse,
-  QueueAddResponse,
   QueueResponse,
   RaceListResponse,
   RaceQueueResponse,
-  RaceRunsResponse,
-  RaceVersion,
   RunsResponse,
 } from "$lib/services/pipelineApiTypes";
 
 /** Server-side cap on `GET /runs?limit=` (services/races-api/routers/runs.py). */
 export const RUN_HISTORY_MAX_LIMIT = 500;
-/**
- * Page size for background polling of run history. Each `/runs` call reads up
- * to `limit` Firestore docs, so polls stay small; the full window is fetched
- * only on an explicit "Load more" (or when a history filter needs it).
- */
+/** Each `/runs` call reads up to `limit` Firestore docs, so background polls stay small. */
 export const RUN_HISTORY_POLL_LIMIT = 50;
 /** Page size for `GET /runs/{id}/logs` (server caps at 5000). */
 export const RUN_LOG_PAGE_SIZE = 1000;
@@ -53,42 +41,73 @@ export type RunLogsPage = {
 
 export type {
   ChamberForecastGenerateResponse,
-  PublishedRaceSummary,
   QueueItem,
-  RaceVersion,
 } from "$lib/services/pipelineApiTypes";
+
+/** A non-2xx answer from the races API. */
+export class ApiError extends Error {
+  /** The server's own `detail`, or the full message when it sent none. */
+  readonly detail: string;
+
+  constructor(
+    readonly status: number,
+    message: string,
+    body = "",
+  ) {
+    super(message);
+    this.name = "ApiError";
+    this.detail = message;
+    try {
+      const { detail } = JSON.parse(body) as { detail?: unknown };
+      if (typeof detail === "string" && detail) this.detail = detail;
+    } catch {
+      // Not a JSON body; the message stands.
+    }
+  }
+}
+
+/** How a failure reads: "HTTP 400: Bad Request", that plus the body, or the body alone. */
+type ErrorFormat = "status" | "status-and-body" | "body";
+
+const post = (body?: unknown): RequestInit => ({
+  method: "POST",
+  ...(body === undefined
+    ? {}
+    : {
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+});
+
+const racePath = (raceId: string) => `/api/races/${encodeURIComponent(raceId)}`;
+const runPath = (runId: string) => `/runs/${encodeURIComponent(runId)}`;
 
 export class PipelineApiService {
   constructor(private apiBase: string) {}
 
-  async getResearchProgramStatus(): Promise<ResearchProgramStatus> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/research/status`,
-      {},
-      API_TIMEOUT_ARTIFACT,
-    );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    return await res.json();
+  private async send(
+    path: string,
+    timeout?: number,
+    init: RequestInit = {},
+    errorFormat: ErrorFormat = "status",
+  ): Promise<Response> {
+    const res = await fetchWithAuth(`${this.apiBase}${path}`, init, timeout);
+    if (res.ok) return res;
+    const prefix = `HTTP ${res.status}: `;
+    if (errorFormat === "status")
+      throw new ApiError(res.status, prefix + res.statusText);
+    const body = await res.text().catch(() => "Unknown error");
+    const text =
+      errorFormat === "body"
+        ? body
+        : [res.statusText, body].filter(Boolean).join(". ");
+    throw new ApiError(res.status, prefix + text, body);
   }
 
-  async recordResearchCheckpoint(
-    raceId: string,
-    checkpoint: ResearchCheckpointInput,
-  ): Promise<ResearchCheckpoint> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/research/checkpoints/${encodeURIComponent(raceId)}`,
-      {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(checkpoint),
-      },
-      API_TIMEOUT_DEFAULT,
-    );
-    if (!res.ok) {
-      const detail = await res.text().catch(() => res.statusText);
-      throw new Error(`HTTP ${res.status}: ${detail}`);
-    }
-    return await res.json();
+  private async request<T>(
+    ...args: Parameters<PipelineApiService["send"]>
+  ): Promise<T> {
+    return (await this.send(...args)).json();
   }
 
   private normalizeRun(raw: RunInfo | Record<string, unknown>): RunInfo {
@@ -171,13 +190,8 @@ export class PipelineApiService {
   }
 
   /**
-   * Load run history from Firestore (via /runs endpoint).
-   * Firestore run docs have: run_id, race_id, status, progress, current_step,
-   * started_at, completed_at, duration_ms, error, options — but NOT steps[] or logs[].
-   *
-   * The server caps at RUN_HISTORY_MAX_LIMIT. Polls use the small
-   * RUN_HISTORY_POLL_LIMIT page; `truncated` reports a full page (older runs
-   * may exist beyond it).
+   * One page of run history. `truncated` reports a full page, so older runs
+   * may exist beyond it. Run docs carry neither steps[] nor logs[].
    */
   async loadRunHistoryPage(
     limit: number = RUN_HISTORY_POLL_LIMIT,
@@ -186,72 +200,43 @@ export class PipelineApiService {
       1,
       Math.min(Math.floor(limit), RUN_HISTORY_MAX_LIMIT),
     );
-    const res = await fetchWithAuth(
-      `${this.apiBase}/runs?limit=${effectiveLimit}`,
-      {},
+    const data = await this.request<RunsResponse>(
+      `/runs?limit=${effectiveLimit}`,
       API_TIMEOUT_ARTIFACT,
     );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    const data: RunsResponse = await res.json();
     const runs = data.runs || [];
-
-    const items = runs.map((r: RunInfo, idx: number) => {
-      const normalized = this.normalizeRun(r);
-      return {
-        ...normalized,
-        run_id: normalized.run_id,
-        display_id: runs.length - idx,
-        updated_at: normalized.completed_at || normalized.started_at,
-        // Firestore runs expose current_step instead of a steps array.
-        last_step: normalized.current_step ?? undefined,
-        // Fields not present in Firestore run docs — supply safe defaults.
-        steps: normalized.steps,
-        payload: normalized.payload,
-        progress: normalized.progress,
-        progress_message: normalized.progress_message,
-        current_step: normalized.current_step,
-        current_step_progress: normalized.current_step_progress,
-      } as RunHistoryItem;
-    });
     return {
-      runs: items,
-      truncated: items.length >= effectiveLimit,
+      runs: runs.map((raw, index) => {
+        const run = this.normalizeRun(raw);
+        return {
+          ...run,
+          display_id: runs.length - index,
+          updated_at: run.completed_at || run.started_at,
+          last_step: run.current_step ?? undefined,
+        } as RunHistoryItem;
+      }),
+      truncated: runs.length >= effectiveLimit,
       limit: effectiveLimit,
     };
   }
 
-  /**
-   * Cancel an active run. Never deletes: the server answers 409 when the run
-   * has already finished, so a stale Cancel button cannot erase history.
-   */
+  /** Never deletes: the server answers 409 when the run has already finished. */
   async cancelRun(runId: string): Promise<void> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/runs/${encodeURIComponent(runId)}/cancel`,
-      { method: "POST" },
+    await this.send(
+      `${runPath(runId)}/cancel`,
       API_TIMEOUT_SHORT,
+      post(),
+      "status-and-body",
     );
-    if (!res.ok) {
-      const errorText = await res.text().catch(() => "Unknown error");
-      throw new Error(`HTTP ${res.status}: ${res.statusText}. ${errorText}`);
-    }
   }
 
-  /**
-   * Get run details
-   */
   async getRunDetails(runId: string): Promise<RunInfo> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/runs/${encodeURIComponent(runId)}`,
-      {},
-      API_TIMEOUT_DEFAULT,
+    return this.normalizeRun(
+      await this.request<RunInfo>(runPath(runId), API_TIMEOUT_DEFAULT),
     );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    return this.normalizeRun(await res.json());
   }
 
-  /**
-   * Load only logs created after the prior opaque Firestore cursor.
-   */
+  /** Only the logs created after `cursor` (opaque, from the previous page). */
   async getRunLogs(
     runId: string,
     cursor: string | null = null,
@@ -259,19 +244,12 @@ export class PipelineApiService {
   ): Promise<RunLogsPage> {
     const params = new URLSearchParams({ limit: String(limit) });
     if (cursor) params.set("cursor", cursor);
-    const res = await fetchWithAuth(
-      `${this.apiBase}/runs/${encodeURIComponent(runId)}/logs?${params.toString()}`,
-      {},
-      API_TIMEOUT_SHORT,
-    );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    return await res.json();
+    return this.request(`${runPath(runId)}/logs?${params}`, API_TIMEOUT_SHORT);
   }
 
   /**
-   * Load only the newest `keep` log entries in one bounded request
-   * (`?tail=true`), returned oldest-first, plus the cursor to resume forward
-   * polling from. `truncated` means older entries exist beyond the tail.
+   * The newest `keep` log entries, oldest first, plus the cursor to resume
+   * forward polling from. `truncated` means older entries exist.
    */
   async getRunLogsTail(
     runId: string,
@@ -282,14 +260,10 @@ export class PipelineApiService {
     truncated: boolean;
   }> {
     const limit = Math.max(1, Math.min(Math.floor(keep), 5000));
-    const params = new URLSearchParams({ tail: "true", limit: String(limit) });
-    const res = await fetchWithAuth(
-      `${this.apiBase}/runs/${encodeURIComponent(runId)}/logs?${params.toString()}`,
-      {},
+    const data = await this.request<RunLogsPage & { truncated?: boolean }>(
+      `${runPath(runId)}/logs?tail=true&limit=${limit}`,
       API_TIMEOUT_SHORT,
     );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    const data: RunLogsPage & { truncated?: boolean } = await res.json();
     return {
       logs: data.logs || [],
       next_cursor: data.next_cursor ?? null,
@@ -297,517 +271,163 @@ export class PipelineApiService {
     };
   }
 
-  /**
-   * Export a sanitized, self-contained diagnostic bundle for offline review.
-   */
+  /** A sanitized, self-contained bundle for offline review. */
   async getRunDiagnostics(runId: string): Promise<Record<string, unknown>> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/runs/${encodeURIComponent(runId)}/diagnostics`,
-      {},
-      API_TIMEOUT_ARTIFACT,
-    );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    return await res.json();
+    return this.request(`${runPath(runId)}/diagnostics`, API_TIMEOUT_ARTIFACT);
   }
 
-  /**
-   * Load published race summaries
-   */
-  async loadPublishedRaces(): Promise<PublishedRaceSummary[]> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/races/summaries`,
-      {},
-      API_TIMEOUT_SHORT,
-    );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    return await res.json();
-  }
+  // Queue
 
-  /**
-   * Get full published race data (for export/download)
-   */
-  async getPublishedRace(raceId: string): Promise<Record<string, unknown>> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/races/${encodeURIComponent(raceId)}`,
-      {},
-      API_TIMEOUT_DEFAULT,
-    );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    return await res.json();
-  }
-
-  // -- Drafts API ---------------------------------------------------------
-
-  /**
-   * Load draft race summaries
-   */
-  async loadDraftRaces(): Promise<PublishedRaceSummary[]> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/races/drafts`,
-      {},
-      API_TIMEOUT_SHORT,
-    );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    const data: PublishedRacesResponse = await res.json();
-    return data.races || [];
-  }
-
-  /**
-   * Get full draft race data (for preview)
-   */
-  async getDraftRace(raceId: string): Promise<Record<string, unknown>> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/races/${encodeURIComponent(raceId)}/data?draft=true`,
-      {},
-      API_TIMEOUT_DEFAULT,
-    );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    return await res.json();
-  }
-
-  /**
-   * Publish a draft race (copy from drafts/ to races/)
-   */
-  async publishDraft(raceId: string): Promise<void> {
-    return this.publishRace(raceId);
-  }
-
-  /**
-   * Unpublish a race (remove from published, keep draft)
-   */
-  async unpublishRace(raceId: string): Promise<void> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/races/${encodeURIComponent(raceId)}/unpublish`,
-      { method: "POST" },
-      API_TIMEOUT_DEFAULT,
-    );
-    if (!res.ok) {
-      const errorText = await res.text().catch(() => "Unknown error");
-      throw new Error(`HTTP ${res.status}: ${res.statusText}. ${errorText}`);
-    }
-  }
-
-  /**
-   * Delete a draft race
-   */
-  async deleteDraftRace(raceId: string): Promise<void> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/races/${encodeURIComponent(raceId)}/draft`,
-      { method: "DELETE" },
-      API_TIMEOUT_DEFAULT,
-    );
-    if (!res.ok) {
-      const errorText = await res.text().catch(() => "Unknown error");
-      // Idempotent behavior: treat missing draft as already deleted.
-      if (
-        res.status === 404 &&
-        errorText.toLowerCase().includes("draft not found")
-      ) {
-        return;
-      }
-      throw new Error(`HTTP ${res.status}: ${res.statusText}. ${errorText}`);
-    }
-  }
-
-  // -- Queue API ----------------------------------------------------------
-
-  /**
-   * Get current queue state
-   */
   async loadQueue(): Promise<QueueResponse> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/queue`,
-      {},
-      API_TIMEOUT_SHORT,
-    );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    return await res.json();
+    return this.request("/api/queue", API_TIMEOUT_SHORT);
   }
 
-  /**
-   * Add races to the processing queue
-   */
-  async addToQueue(
-    raceIds: string[],
-    options: RunOptions = {},
-  ): Promise<QueueAddResponse> {
-    const res = await fetchWithAuth(`${this.apiBase}/api/races/queue`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ race_ids: raceIds, options }),
-    });
-    if (!res.ok) {
-      const errorText = await res.text().catch(() => "Unknown error");
-      throw new Error(`HTTP ${res.status}: ${res.statusText}. ${errorText}`);
-    }
-    return await res.json();
-  }
-
-  /**
-   * Remove or cancel a queue item. If force=true, skip graceful cancel and force-remove.
-   */
+  /** `force` skips the graceful cancel and removes the item outright. */
   async removeQueueItem(itemId: string, force = false): Promise<void> {
-    const url = `${this.apiBase}/api/queue/${encodeURIComponent(itemId)}${
-      force ? "?force=true" : ""
-    }`;
-    const res = await fetchWithAuth(
-      url,
-      { method: "DELETE" },
+    await this.send(
+      `/api/queue/${encodeURIComponent(itemId)}${force ? "?force=true" : ""}`,
       API_TIMEOUT_SHORT,
+      { method: "DELETE" },
+      "status-and-body",
     );
-    if (!res.ok) {
-      const errorText = await res.text().catch(() => "");
-      throw new Error(
-        `HTTP ${res.status}: ${res.statusText}${errorText ? `. ${errorText}` : ""}`,
-      );
-    }
   }
 
-  /**
-   * Clear completed/failed items from queue
-   */
-  async clearFinishedQueue(): Promise<{ removed: number }> {
-    const res = await fetchWithAuth(`${this.apiBase}/api/queue/finished`, {
-      method: "DELETE",
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    return await res.json();
-  }
-
-  /**
-   * Clear all pending (not yet started) items from queue
-   */
   async clearPendingQueue(): Promise<{ removed: number }> {
-    const res = await fetchWithAuth(`${this.apiBase}/api/queue/pending`, {
-      method: "DELETE",
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    return await res.json();
+    return this.request("/api/queue/pending", undefined, { method: "DELETE" });
   }
 
-  // -- Unified Race API (Phase 3) -----------------------------------------
+  // Races
 
-  /**
-   * List all race records (unified view)
-   */
   async listRaces(): Promise<RaceRecord[]> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/races`,
-      {},
+    const data = await this.request<RaceListResponse>(
+      "/api/races",
       API_TIMEOUT_DEFAULT,
     );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    const data: RaceListResponse = await res.json();
     return data.races || [];
   }
 
-  /**
-   * Get a single race record
-   */
-  async getRaceRecord(raceId: string): Promise<RaceRecord> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/races/${encodeURIComponent(raceId)}`,
-      {},
-      API_TIMEOUT_SHORT,
-    );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    return await res.json();
-  }
-
-  /**
-   * Delete a race record and all associated data
-   */
+  /** Deletes the record and all associated data. */
   async deleteRaceRecord(raceId: string): Promise<void> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/races/${encodeURIComponent(raceId)}`,
-      { method: "DELETE" },
-      API_TIMEOUT_DEFAULT,
-    );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+    await this.send(racePath(raceId), API_TIMEOUT_DEFAULT, {
+      method: "DELETE",
+    });
   }
 
-  /**
-   * Queue races for pipeline processing (unified)
-   */
   async queueRaces(
     raceIds: string[],
     options: RunOptions = {},
   ): Promise<RaceQueueResponse> {
-    const res = await fetchWithAuth(`${this.apiBase}/api/races/queue`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ race_ids: raceIds, options }),
-    });
-    if (!res.ok) {
-      const errorText = await res.text().catch(() => "Unknown error");
-      throw new Error(`HTTP ${res.status}: ${res.statusText}. ${errorText}`);
-    }
-    return await res.json();
+    return this.request(
+      "/api/races/queue",
+      undefined,
+      post({ race_ids: raceIds, options }),
+      "status-and-body",
+    );
   }
 
-  /**
-   * Cancel a queued or running race
-   */
   async cancelRace(raceId: string): Promise<void> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/races/${encodeURIComponent(raceId)}/cancel`,
-      { method: "POST" },
-      API_TIMEOUT_SHORT,
-    );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+    await this.send(`${racePath(raceId)}/cancel`, API_TIMEOUT_SHORT, post());
   }
 
-  /**
-   * Recheck race status from storage (recover stuck 'running' races)
-   */
-  async recheckRace(
-    raceId: string,
-  ): Promise<{ race: import("$lib/types").RaceRecord }> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/races/${encodeURIComponent(raceId)}/recheck`,
-      { method: "POST" },
+  /** Re-read a race's status from storage, to recover one stuck in "running". */
+  async recheckRace(raceId: string): Promise<{ race: RaceRecord }> {
+    return this.request(
+      `${racePath(raceId)}/recheck`,
       API_TIMEOUT_DEFAULT,
+      post(),
     );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    return await res.json();
   }
 
-  /**
-   * Recheck all race statuses from storage and clear stale active runs
-   */
-  async recheckAllRaces(): Promise<{
-    checked: number;
-    updated: number;
-    races: import("$lib/types").RaceRecord[];
-  }> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/races/recheck`,
-      { method: "POST" },
-      API_TIMEOUT_ARTIFACT,
-    );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    return await res.json();
-  }
-
-  /**
-   * Publish a race (draft -> published)
-   */
   async publishRace(raceId: string): Promise<void> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/races/${encodeURIComponent(raceId)}/publish`,
-      { method: "POST" },
+    await this.send(
+      `${racePath(raceId)}/publish`,
       API_TIMEOUT_DEFAULT,
+      post(),
+      "status-and-body",
     );
-    if (!res.ok) {
-      const errorText = await res.text().catch(() => "Unknown error");
-      throw new Error(`HTTP ${res.status}: ${res.statusText}. ${errorText}`);
-    }
   }
 
-  /**
-   * Batch publish multiple races at once
-   */
   async batchPublishRaces(raceIds: string[]): Promise<{
     published: string[];
     errors: Array<{ race_id: string; error: string }>;
   }> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/races/publish`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ race_ids: raceIds }),
-      },
+    return this.request(
+      "/api/races/publish",
       API_TIMEOUT_ARTIFACT,
+      post({ race_ids: raceIds }),
+      "status-and-body",
     );
-    if (!res.ok) {
-      const errorText = await res.text().catch(() => "Unknown error");
-      throw new Error(`HTTP ${res.status}: ${res.statusText}. ${errorText}`);
-    }
-    return await res.json();
   }
 
-  /**
-   * Unpublish a race
-   */
   async unpublishRaceRecord(raceId: string): Promise<void> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/races/${encodeURIComponent(raceId)}/unpublish`,
-      { method: "POST" },
+    await this.send(
+      `${racePath(raceId)}/unpublish`,
       API_TIMEOUT_DEFAULT,
+      post(),
+      "status-and-body",
     );
-    if (!res.ok) {
-      const errorText = await res.text().catch(() => "Unknown error");
-      throw new Error(`HTTP ${res.status}: ${res.statusText}. ${errorText}`);
-    }
   }
 
-  /**
-   * List runs for a specific race
-   */
-  async listRaceRuns(raceId: string, limit: number = 20): Promise<RunInfo[]> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/races/${encodeURIComponent(
-        raceId,
-      )}/runs?limit=${limit}`,
-      {},
-      API_TIMEOUT_SHORT,
-    );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    const data: RaceRunsResponse = await res.json();
-    return (data.runs || []).map((run) => this.normalizeRun(run));
+  // Research program
+
+  async getResearchProgramStatus(): Promise<ResearchProgramStatus> {
+    return this.request("/api/research/status", API_TIMEOUT_ARTIFACT);
   }
 
-  /**
-   * Get run details for a specific race
-   */
-  async getRaceRun(raceId: string, runId: string): Promise<RunInfo> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/races/${encodeURIComponent(
-        raceId,
-      )}/runs/${encodeURIComponent(runId)}`,
-      {},
-      API_TIMEOUT_DEFAULT,
-    );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    return this.normalizeRun(await res.json());
-  }
-
-  /**
-   * Delete or cancel a run for a specific race
-   */
-  async deleteRaceRun(raceId: string, runId: string): Promise<void> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/races/${encodeURIComponent(
-        raceId,
-      )}/runs/${encodeURIComponent(runId)}`,
-      { method: "DELETE" },
-      API_TIMEOUT_SHORT,
-    );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-  }
-
-  /**
-   * Get full race JSON data (published or draft)
-   */
-  async getRaceData(
+  async recordResearchCheckpoint(
     raceId: string,
-    draft: boolean = false,
-  ): Promise<Record<string, unknown>> {
-    const params = draft ? "?draft=true" : "";
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/races/${encodeURIComponent(raceId)}/data${params}`,
-      {},
+    checkpoint: ResearchCheckpointInput,
+  ): Promise<ResearchCheckpoint> {
+    return this.request(
+      `/api/research/checkpoints/${encodeURIComponent(raceId)}`,
       API_TIMEOUT_DEFAULT,
+      { ...post(checkpoint), method: "PUT" },
+      "body",
     );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    return await res.json();
   }
 
-  /**
-   * List retired (archived) versions for a race
-   */
-  async listRaceVersions(raceId: string): Promise<RaceVersion[]> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/races/${encodeURIComponent(raceId)}/versions`,
-      {},
-      API_TIMEOUT_SHORT,
-    );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    const data: { versions: RaceVersion[]; count: number } = await res.json();
-    return data.versions || [];
-  }
-
-  /**
-   * Get JSON content of a specific retired version
-   */
-  async getRaceVersionData(
-    raceId: string,
-    filename: string,
-  ): Promise<Record<string, unknown>> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/races/${encodeURIComponent(
-        raceId,
-      )}/versions/${encodeURIComponent(filename)}`,
-      {},
-      API_TIMEOUT_DEFAULT,
-    );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    return await res.json();
-  }
-
-  /**
-   * Restore a retired version as the active draft
-   */
-  async restoreVersionAsDraft(raceId: string, filename: string): Promise<void> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/races/${encodeURIComponent(
-        raceId,
-      )}/versions/${encodeURIComponent(filename)}/restore`,
-      { method: "POST" },
-      API_TIMEOUT_DEFAULT,
-    );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-  }
-
-  // -- Chamber forecasts --------------------------------------------------
+  // Chamber forecasts
 
   async getPublishedChamberForecasts(): Promise<ChamberForecasts> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/races/chamber_forecasts`,
-      {},
+    return this.request(
+      "/races/chamber_forecasts",
       API_TIMEOUT_SHORT,
+      {},
+      "body",
     );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
-    return await res.json();
   }
 
   async getChamberForecastDraft(): Promise<ChamberForecasts> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/races/chamber_forecasts/draft`,
-      {},
+    return this.request(
+      "/api/races/chamber_forecasts/draft",
       API_TIMEOUT_SHORT,
+      {},
+      "body",
     );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
-    return await res.json();
   }
 
-  /**
-   * Generate a chamber forecast draft.
-   *
-   * Omit `model` to use the server's default. The browser deliberately does not
-   * carry its own copy of that model ID: this file and ForecastsTab both used to
-   * hardcode one, and both had drifted onto a model that was older and dearer on
-   * output than the one the API actually intended. The default lives in
-   * `shared/model_catalog.py` and nowhere else.
-   */
+  /** Omit `model` for the server's default; that ID lives only in shared/model_catalog.py. */
   async generateChamberForecastDraft(
     model?: string,
   ): Promise<ChamberForecastGenerateResponse> {
     const trimmed = model?.trim();
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/races/chamber_forecasts/generate`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(trimmed ? { model: trimmed } : {}),
-      },
+    return this.request(
+      "/api/races/chamber_forecasts/generate",
       120_000,
+      post(trimmed ? { model: trimmed } : {}),
+      "body",
     );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
-    return await res.json();
   }
 
   async publishChamberForecastDraft(): Promise<{
     message: string;
     updated_at?: string;
   }> {
-    const res = await fetchWithAuth(
-      `${this.apiBase}/api/races/chamber_forecasts/publish`,
-      { method: "POST" },
+    return this.request(
+      "/api/races/chamber_forecasts/publish",
       API_TIMEOUT_DEFAULT,
+      post(),
+      "body",
     );
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
-    return await res.json();
   }
 }

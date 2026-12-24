@@ -12,7 +12,8 @@
     No payment was taken. You can <a
       href="/support/"
       class="text-primary underline hover:no-underline"
-      >return to the support page</a
-    > whenever you're ready.
+    >
+      return to the support page
+    </a> whenever you're ready.
   </p>
 </TrustPage>

@@ -198,9 +198,9 @@
         >
           <option value="">All active states</option>
           {#each stateOptions as state}
-            <option value={state}
-              >{state} ({stateRaceCounts[state] ?? 0})</option
-            >
+            <option value={state}>
+              {state} ({stateRaceCounts[state] ?? 0})
+            </option>
           {/each}
         </select>
       </div>
@@ -215,9 +215,9 @@
           class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary-200 bg-primary-50 px-3 py-2 text-sm text-content dark:border-primary-800 dark:bg-primary-950/40"
           data-testid="map-selection-summary"
         >
-          <span
-            ><strong>{count} {count === 1 ? "race" : "races"}</strong> in {selectedState}</span
-          >
+          <span>
+            <strong>{count} {count === 1 ? "race" : "races"}</strong> in {selectedState}
+          </span>
           {#if onViewResults && count > 0}
             <button
               type="button"
@@ -245,9 +245,9 @@
 
     <!-- Map Colors Legend -->
     <div class="mt-4 space-y-3 border-t border-stroke pt-4">
-      <span class="block text-xs font-semibold text-content-muted"
-        >Map legend</span
-      >
+      <span class="block text-xs font-semibold text-content-muted">
+        Map legend
+      </span>
       {#if showResults}
         <ul
           class="flex flex-wrap gap-x-4 gap-y-2"
@@ -264,9 +264,9 @@
             </li>
           {/each}
         </ul>
-        <span class="block text-xs text-content-subtle"
-          >States without results show their forecast rating, faded:</span
-        >
+        <span class="block text-xs text-content-subtle">
+          States without results show their forecast rating, faded:
+        </span>
       {/if}
       <ul class="grid grid-cols-9 gap-0.5" aria-label="Forecast rating colors">
         {#each ratingRamp as step (step.id)}
@@ -295,8 +295,10 @@
             <span
               class="mt-1 block whitespace-nowrap text-xs leading-4 text-content-muted {anchor
                 ? ''
-                : 'sr-only sm:not-sr-only'}">{step.label}</span
+                : 'sr-only sm:not-sr-only'}"
             >
+              {step.label}
+            </span>
           </li>
         {/each}
       </ul>

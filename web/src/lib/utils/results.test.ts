@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { PublicRaceResult } from "$lib/types";
 import {
+  normalizeResult,
   GENERAL_ELECTION_DATE,
   calledRaceCount,
   formatPctReporting,
@@ -104,10 +105,9 @@ describe("lastName", () => {
   });
 });
 
-describe("fillMissingShares", () => {
-  it("fills a winner's blank share from votes, scaled by an opponent", async () => {
-    const { fillMissingShares } = await import("./results");
-    const out = fillMissingShares({
+describe("normalizeResult", () => {
+  it("fills a winner's blank share from votes, scaled by an opponent", () => {
+    const out = normalizeResult({
       id: "co-senate-2026",
       status: "called",
       candidates: [
@@ -123,13 +123,12 @@ describe("fillMissingShares", () => {
     expect(out.candidates[0].pct).toBe(62.7);
     expect(out.candidates[1].pct).toBe(33.2);
   });
-  it("leaves results without votes alone", async () => {
-    const { fillMissingShares } = await import("./results");
+  it("leaves results without votes alone", () => {
     const input = {
       id: "x",
       status: "counting",
       candidates: [{ name: "A", party: "D", votes: null, pct: null }],
     } as never;
-    expect(fillMissingShares(input)).toBe(input);
+    expect(normalizeResult(input)).toBe(input);
   });
 });

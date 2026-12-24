@@ -6,6 +6,7 @@
     formatPctReporting,
     implausibleCount,
     FIRST_POLL_CLOSE,
+    hasNoCount,
     namesWinner,
   } from "$lib/utils/results";
   import { formatAgo } from "$lib/utils/resultsPage";
@@ -21,6 +22,8 @@
   $: hasRows = !!result?.candidates?.length;
   $: winner =
     result && namesWinner(result.status) ? result.winner_name : undefined;
+  // A sourced call may carry no counts; it still names the winner.
+  $: winnerWithoutCounts = !!winner && hasNoCount(result?.candidates);
   $: reporting =
     result && result.status !== "not_yet_reported"
       ? formatPctReporting(result.pct_reporting)
@@ -54,7 +57,19 @@
   </div>
 
   <div class="flex-1">
-    {#if hasRows && result}
+    {#if winnerWithoutCounts && result}
+      <p class="text-sm font-bold text-content" data-testid="result-winner">
+        {winner}{result.winner_party ? ` (${result.winner_party})` : ""}
+      </p>
+      {#if result.status === "called" && result.called_by}
+        <p class="mt-1 text-xs text-content-muted">
+          Called by {result.called_by}
+        </p>
+      {/if}
+      <p class="mt-2 text-xs text-content-subtle">
+        Vote counts not yet collected.
+      </p>
+    {:else if hasRows && result}
       <ResultBars
         rows={result.candidates}
         winnerName={winner}
@@ -107,8 +122,10 @@
       <time
         class="text-xs text-content-subtle"
         datetime={result?.as_of ?? undefined}
-        title={`As of ${asOf}`}>{ago ? `Updated ${ago}` : `As of ${asOf}`}</time
+        title={`As of ${asOf}`}
       >
+        {ago ? `Updated ${ago}` : `As of ${asOf}`}
+      </time>
     {/if}
   </div>
 </article>

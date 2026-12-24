@@ -209,94 +209,38 @@ class AnalyticsStore:
             logger.debug("SQLite log_request failed", exc_info=True)
 
     # ------------------------------------------------------------------
-    # Read — overview
+    # Read
     # ------------------------------------------------------------------
 
     async def get_overview(self, hours: int = 24) -> Dict[str, Any]:
         """Return aggregate stats for the last *hours* hours."""
-        if self._client is not None:
-            return await self._overview_firestore(hours)
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, self._overview_sqlite, hours)
-
-    async def _overview_firestore(self, hours: int) -> Dict[str, Any]:
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
-        try:
-            query = self._client.collection(FIRESTORE_ANALYTICS_EVENTS_COLLECTION).where("timestamp", ">=", cutoff)
-            docs = [doc.to_dict() async for doc in query.stream()]
-            return _compute_overview(docs, hours)
-        except Exception:
-            logger.exception("Firestore overview query failed")
-            return _empty_overview(hours)
-
-    def _overview_sqlite(self, hours: int) -> Dict[str, Any]:
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
-        with sqlite3.connect(self._db_path) as conn:
-            rows = conn.execute(
-                "SELECT timestamp, status_code, response_ms, ip_hash " "FROM analytics_events WHERE timestamp >= ?",
-                (cutoff,),
-            ).fetchall()
-        docs = [{"timestamp": r[0], "status_code": r[1], "response_ms": r[2], "ip_hash": r[3]} for r in rows]
-        return _compute_overview(docs, hours)
-
-    # ------------------------------------------------------------------
-    # Read — per-race stats
-    # ------------------------------------------------------------------
+        return _compute_overview(await self._events_since(hours), hours)
 
     async def get_race_stats(self, hours: int = 24) -> List[Dict[str, Any]]:
         """Return per-race request counts for the last *hours* hours."""
-        if self._client is not None:
-            return await self._race_stats_firestore(hours)
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, self._race_stats_sqlite, hours)
-
-    async def _race_stats_firestore(self, hours: int) -> List[Dict[str, Any]]:
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
-        try:
-            query = self._client.collection(FIRESTORE_ANALYTICS_EVENTS_COLLECTION).where("timestamp", ">=", cutoff)
-            docs = [doc.to_dict() async for doc in query.stream()]
-            return _compute_race_stats([d for d in docs if d.get("race_id")])
-        except Exception:
-            logger.exception("Firestore race stats query failed")
-            return []
-
-    def _race_stats_sqlite(self, hours: int) -> List[Dict[str, Any]]:
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
-        with sqlite3.connect(self._db_path) as conn:
-            rows = conn.execute(
-                "SELECT race_id, COUNT(*) as cnt, MAX(timestamp) as last_seen "
-                "FROM analytics_events WHERE timestamp >= ? AND race_id IS NOT NULL "
-                "GROUP BY race_id ORDER BY cnt DESC",
-                (cutoff,),
-            ).fetchall()
-        return [{"race_id": r[0], "requests": r[1], "last_accessed": r[2]} for r in rows]
-
-    # ------------------------------------------------------------------
-    # Read — timeseries
-    # ------------------------------------------------------------------
+        return _compute_race_stats(await self._events_since(hours))
 
     async def get_timeseries(self, hours: int = 24, bucket_minutes: int = 60) -> List[Dict[str, Any]]:
         """Return bucketed request counts for charting."""
-        if self._client is not None:
-            return await self._timeseries_firestore(hours, bucket_minutes)
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, self._timeseries_sqlite, hours, bucket_minutes)
+        events = await self._events_since(hours)
+        return _compute_timeseries(events, hours, bucket_minutes) if events is not None else []
 
-    async def _timeseries_firestore(self, hours: int, bucket_minutes: int) -> List[Dict[str, Any]]:
+    async def _events_since(self, hours: int) -> Optional[List[Dict[str, Any]]]:
+        """Events of the last *hours* hours, or None when Firestore cannot be read."""
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+        if self._client is None:
+            return await asyncio.to_thread(self._sqlite_events_since, cutoff)
         try:
             query = self._client.collection(FIRESTORE_ANALYTICS_EVENTS_COLLECTION).where("timestamp", ">=", cutoff)
-            docs = [doc.to_dict() async for doc in query.stream()]
-            return _compute_timeseries(docs, hours, bucket_minutes)
+            return [doc.to_dict() async for doc in query.stream()]
         except Exception:
-            logger.exception("Firestore timeseries query failed")
-            return []
+            logger.exception("Firestore analytics query failed")
+            return None
 
-    def _timeseries_sqlite(self, hours: int, bucket_minutes: int) -> List[Dict[str, Any]]:
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+    def _sqlite_events_since(self, cutoff: str) -> List[Dict[str, Any]]:
         with sqlite3.connect(self._db_path) as conn:
-            rows = conn.execute("SELECT timestamp FROM analytics_events WHERE timestamp >= ?", (cutoff,)).fetchall()
-        return _compute_timeseries([{"timestamp": r[0]} for r in rows], hours, bucket_minutes)
+            conn.row_factory = sqlite3.Row
+            return [dict(row) for row in conn.execute("SELECT * FROM analytics_events WHERE timestamp >= ?", (cutoff,))]
 
 
 # ---------------------------------------------------------------------------
@@ -304,7 +248,7 @@ class AnalyticsStore:
 # ---------------------------------------------------------------------------
 
 
-def _compute_overview(docs: List[Dict[str, Any]], hours: int) -> Dict[str, Any]:
+def _compute_overview(docs: Optional[List[Dict[str, Any]]], hours: int) -> Dict[str, Any]:
     if not docs:
         return _empty_overview(hours)
     total = len(docs)
@@ -337,10 +281,10 @@ def _empty_overview(hours: int) -> Dict[str, Any]:
     }
 
 
-def _compute_race_stats(docs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _compute_race_stats(docs: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
     counts: Dict[str, int] = defaultdict(int)
     last_seen: Dict[str, str] = {}
-    for d in docs:
+    for d in docs or []:
         rid = d.get("race_id")
         if rid:
             counts[rid] += 1

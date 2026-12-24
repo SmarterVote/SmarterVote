@@ -17,6 +17,22 @@ export const INDEXNOW_CHANGES_PATH = path.resolve(
     "node_modules/.cache/smartervote/indexnow-urls.json",
 );
 
+/** Committed list of sitting officials, one page each. */
+const OFFICIALS_DATA_PATH = path.resolve("src/lib/officials/officials.json");
+/** One committed file per state whose state and local officials we have. */
+const STATE_OFFICIALS_DIR = path.resolve("src/lib/officials/states");
+/** Published research on officials, one file per slug. */
+const OFFICIAL_RESEARCH_DIR = path.resolve("static/official_research");
+/**
+ * States and territories with a page under /officials/state/. Keep in sync
+ * with allStateNames in src/lib/officials/labels.ts
+ * (src/lib/utils/sitemapOfficials.test.ts checks the two agree).
+ */
+export const OFFICIAL_STATE_CODES =
+  "al ak az ar ca co ct de fl ga hi id il in ia ks ky la me md ma mi mn ms mo mt ne nv nh nj nm ny nc nd oh ok or pa ri sc sd tn tx ut vt va wa wv wi wy dc as gu mp pr vi".split(
+    " ",
+  );
+
 /**
  * Static pages with the source they are built from: their lastmod is the
  * last commit that touched that source. `data: true` pages also show
@@ -58,6 +74,102 @@ function gitLastModified(source) {
     return /^\d{4}-\d{2}-\d{2}$/.test(out) ? out : null;
   } catch {
     return null;
+  }
+}
+
+/** Place kinds with a page of their own; see hasOwnPage in officials/pages.ts. */
+const PLACE_KINDS = new Set(["county", "municipality", "school_district"]);
+
+/**
+ * @typedef {{
+ *   state: string,
+ *   as_of?: string,
+ *   jurisdictions?: Array<{ id: string, slug: string, kind: string }>,
+ *   officials?: Array<{ slug: string, jurisdiction_id: string }>,
+ * }} StateFile
+ */
+
+/**
+ * URLs of the official pages. Their lastmod is the date the committed data
+ * was gathered, never the build date, so an unchanged file does not report
+ * every official to IndexNow on each deploy.
+ *
+ * State and local officials are listed only once we have researched them;
+ * until then their pages are noindex (src/routes/officials/[slug]) and the
+ * place page is the one to find.
+ * @param {{ as_of?: string, officials?: Array<{ slug: string }> }} file
+ * @param {{
+ *   sourceDate?: string | null,
+ *   stateCodes?: string[],
+ *   stateFiles?: StateFile[],
+ *   researched?: ReadonlySet<string>,
+ * }} [options] sourceDate: last change to the officials page itself
+ * @returns {Array<{ path: string, lastmod: string | undefined }>}
+ */
+export function officialPages(
+  file,
+  {
+    sourceDate = null,
+    stateCodes = [],
+    stateFiles = [],
+    researched = new Set(),
+  } = {},
+) {
+  const dataDate = (/** @type {{ as_of?: string }} */ data) =>
+    /^\d{4}-\d{2}-\d{2}/.test(data.as_of ?? "") ? data.as_of : undefined;
+  const asOf = dataDate(file);
+  const byCode = new Map(
+    stateFiles.map((state) => [state.state.toLowerCase(), state]),
+  );
+  const pages = [
+    {
+      path: "/officials/",
+      lastmod: latestDate(sourceDate, asOf) ?? undefined,
+    },
+    ...stateCodes.map((code) => ({
+      path: `/officials/state/${code.toLowerCase()}/`,
+      lastmod:
+        latestDate(asOf, dataDate(byCode.get(code.toLowerCase()) ?? {})) ??
+        undefined,
+    })),
+    ...(file.officials ?? []).map(({ slug }) => ({
+      path: `/officials/${encodeURIComponent(slug)}/`,
+      lastmod: asOf,
+    })),
+  ];
+  for (const [code, state] of byCode) {
+    const lastmod = dataDate(state);
+    const staffed = new Set(
+      (state.officials ?? []).map((official) => official.jurisdiction_id),
+    );
+    for (const place of state.jurisdictions ?? [])
+      if (PLACE_KINDS.has(place.kind) && staffed.has(place.id))
+        pages.push({
+          path: `/officials/state/${code}/${encodeURIComponent(place.slug)}/`,
+          lastmod,
+        });
+    for (const { slug } of state.officials ?? [])
+      if (researched.has(slug))
+        pages.push({
+          path: `/officials/${encodeURIComponent(slug)}/`,
+          lastmod,
+        });
+  }
+  return pages;
+}
+
+/**
+ * Names of the JSON files in a folder that may not exist.
+ * @param {string} dir
+ */
+async function jsonFiles(dir) {
+  try {
+    return (await fs.readdir(dir))
+      .filter((name) => name.endsWith(".json"))
+      .sort();
+  } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err).code === "ENOENT") return [];
+    throw err;
   }
 }
 
@@ -255,6 +367,28 @@ async function main() {
       );
     }
   }
+
+  const officialsFile = JSON.parse(
+    await fs.readFile(OFFICIALS_DATA_PATH, "utf8"),
+  );
+  /** @type {StateFile[]} */
+  const stateFiles = [];
+  for (const name of await jsonFiles(STATE_OFFICIALS_DIR))
+    stateFiles.push(
+      JSON.parse(
+        await fs.readFile(path.join(STATE_OFFICIALS_DIR, name), "utf8"),
+      ),
+    );
+  const researched = new Set(
+    (await jsonFiles(OFFICIAL_RESEARCH_DIR)).map((name) => name.slice(0, -5)),
+  );
+  for (const page of officialPages(officialsFile, {
+    sourceDate: gitLastModified("src/routes/officials"),
+    stateCodes: OFFICIAL_STATE_CODES,
+    stateFiles,
+    researched,
+  }))
+    entries.push(urlEntry(`${SITE_URL}${page.path}`, page.lastmod));
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${entries.join(
     "\n",
