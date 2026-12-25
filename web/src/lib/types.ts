@@ -190,6 +190,8 @@ export interface ResultCandidate {
   party?: string | null;
   votes?: number | null;
   pct?: number | null;
+  /** On the ballot but not among the race's candidates, so there is no profile. */
+  unlisted?: boolean | null;
 }
 
 export interface RaceResult {

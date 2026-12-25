@@ -94,7 +94,9 @@ async def set_race_result(
 ) -> Dict[str, Any]:
     """Set a published race's DRAFT result by hand, when the results step cannot. Never publishes.
 
-    ``candidates`` rows are {name, party?, pct?, votes?} with roster names; ``sources``
+    ``candidates`` rows are {name, party?, pct?, votes?, unlisted?} with roster names.
+    For someone on the ballot whom the race does not list, set ``unlisted`` true and
+    give party and votes; the row shows with no profile and cannot win. ``sources``
     are {url, type: "news"|"government", title?, published_at?}. Copy every count
     exactly from a named source. The same checks as the results step run (roster,
     call needs called_by/called_at and two independent domains, regressions need

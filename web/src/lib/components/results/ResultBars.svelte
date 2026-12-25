@@ -26,6 +26,7 @@
   $: empty = hasNoCount(rows);
   // Shares far below 100% (missing candidates): bars would mislead.
   $: partial = isPartialCount(rows);
+  $: unlisted = shown.filter((row) => row.unlisted).map((row) => row.name);
   // Vote counts only when every row shown has one, so a winner without a
   // count never sits under a minor candidate's tally.
   $: showVotes = !compact && shown.every((row) => row.votes != null);
@@ -131,6 +132,11 @@
   {#if partial}
     <p class="mt-2 text-xs text-content-subtle" data-testid="result-partial">
       Partial count shown: not every candidate's share has been reported.
+    </p>
+  {/if}
+  {#if unlisted.length && !compact}
+    <p class="mt-2 text-xs text-content-subtle" data-testid="result-unlisted">
+      On the ballot, but not profiled here: {unlisted.join(", ")}.
     </p>
   {/if}
   {#if hiddenCount > 0}

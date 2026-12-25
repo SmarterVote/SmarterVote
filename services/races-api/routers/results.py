@@ -40,6 +40,7 @@ class SetResultCandidate(BaseModel):
     party: Optional[str] = None
     pct: Optional[float] = None
     votes: Optional[int] = None
+    unlisted: bool = False
 
 
 class SetResultSource(BaseModel):
@@ -83,6 +84,7 @@ def build_set_result(payload: SetRaceResultRequest, roster: List[Dict[str, Any]]
                 "party": row.party or party_by_name.get(row.name.casefold()),
                 "votes": row.votes,
                 "pct": row.pct,
+                **({"unlisted": True} if row.unlisted else {}),
             }
             for row in payload.candidates
         ],
