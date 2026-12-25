@@ -4,10 +4,11 @@
   let open = false;
 </script>
 
-<span class="ml-1 inline-flex align-middle">
+<!-- The button is a 44px tap target; negative margins keep the row its old height. -->
+<span class="-my-2 -ml-1 inline-flex align-middle">
   <button
     type="button"
-    class="inline-flex h-7 w-7 items-center justify-center rounded-full border border-amber-400 bg-amber-50 text-xs font-extrabold leading-none text-amber-800 transition hover:bg-amber-100 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-600 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
+    class="group inline-flex h-11 w-11 items-center justify-center rounded-full focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-600"
     aria-label="About this automated research score"
     aria-expanded={open}
     aria-controls={open ? panelId : undefined}
@@ -15,7 +16,11 @@
     on:click={() => (open = !open)}
     on:keydown={(event) => event.key === "Escape" && (open = false)}
   >
-    i
+    <span
+      class="inline-flex h-7 w-7 items-center justify-center rounded-full border border-amber-400 bg-amber-50 text-xs font-extrabold leading-none text-amber-800 transition group-hover:bg-amber-100 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
+    >
+      i
+    </span>
   </button>
 </span>
 

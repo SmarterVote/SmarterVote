@@ -576,6 +576,8 @@ class ResultCandidate(BaseModel):
     party: Optional[str] = None
     votes: Optional[int] = Field(None, ge=0)
     pct: Optional[float] = Field(None, ge=0, le=100)
+    #: On the ballot but not among the race's candidates, so there is no profile. Hand-set results only.
+    unlisted: Optional[bool] = None
 
 
 class ResultAudit(BaseModel):

@@ -378,7 +378,7 @@
             class="card flex min-h-[22rem] items-center justify-center p-4 text-sm text-content-subtle sm:min-h-[19rem] sm:p-6 motion-safe:animate-pulse"
             data-testid="forecast-live-placeholder"
           >
-            Loading the live projection…
+            Loading results…
           </div>
         {/if}
 

@@ -76,6 +76,33 @@ describe("ResultBars", () => {
     expect(container.querySelector(".result-track")).toBeNull();
   });
 
+  it("shows someone the race does not profile, and says so (OR-04)", () => {
+    const rows = [
+      { name: "Val Hoyle", party: "Democratic", votes: 184489, pct: 53.63 },
+      {
+        name: "Monique DeSpain",
+        party: "Republican",
+        votes: 147069,
+        pct: 42.75,
+      },
+      {
+        name: "Justin Filip",
+        party: "Pacific Green",
+        votes: 12086,
+        pct: 3.51,
+        unlisted: true,
+      },
+    ];
+    const { container, rerender } = render(ResultBars, { rows });
+    expect(container.textContent).toMatch(/12,086/);
+    expect(screen.getByTestId("result-unlisted").textContent).toContain(
+      "not profiled here: Justin Filip.",
+    );
+    return rerender({ rows: rows.slice(0, 2) }).then(() =>
+      expect(screen.queryByTestId("result-unlisted")).toBeNull(),
+    );
+  });
+
   it("holds a count under review", () => {
     render(ResultBars, {
       rows: [{ name: "Alex Mealer", votes: 827112, pct: 83 }],

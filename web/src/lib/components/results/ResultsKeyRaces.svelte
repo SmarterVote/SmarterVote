@@ -3,6 +3,8 @@
   import ResultsRaceTile from "./ResultsRaceTile.svelte";
 
   export let races: KeyRace[] = [];
+
+  $: counting = races.some((race) => race.group === "counting");
 </script>
 
 {#if races.length}
@@ -12,7 +14,9 @@
         Key Senate and governor races
       </h2>
       <p class="text-xs text-content-subtle">
-        Still counting first, closest lead first
+        {counting
+          ? "Still counting first, closest lead first"
+          : "Closest races first"}
       </p>
     </div>
     <ul

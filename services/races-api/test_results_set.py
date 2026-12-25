@@ -113,6 +113,47 @@ def test_the_race_checks_still_reject(stores, change, message):
     assert writes == []
 
 
+TWO = [{"name": "Ann Lee", "pct": 51.0, "votes": 1020}, {"name": "Bob Ray", "pct": 46.0, "votes": 920}]
+THIRD = {"name": "Cal Poe", "party": "Pacific Green", "pct": 3.0, "votes": 60, "unlisted": True}
+
+
+def test_someone_on_the_ballot_but_not_on_the_roster_can_be_shown(stores):
+    data, _writes = stores
+    response = _client().put("/api/races/oh-governor-2026/result", json={**CALL, "candidates": [*TWO, THIRD]})
+    assert response.status_code == 200, response.text
+    rows = data["drafts"]["result"]["candidates"]
+    assert rows[2] == THIRD
+    assert "unlisted" not in rows[0]
+    assert [c["name"] for c in data["drafts"]["candidates"]] == ["Ann Lee", "Bob Ray"]
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        ({"unlisted": False}, "not on the race roster"),
+        ({"party": None}, "needs a party"),
+        ({"votes": None}, "needs votes"),
+        ({"name": "Bob Ray"}, "cannot be unlisted"),
+    ],
+)
+def test_an_unlisted_row_must_be_complete_and_really_unlisted(stores, change, message):
+    _data, writes = stores
+    body = {**CALL, "candidates": [*TWO, {**THIRD, **change}]}
+    response = _client().put("/api/races/oh-governor-2026/result", json=body)
+    assert response.status_code == 422
+    assert message in response.json()["detail"]
+    assert writes == []
+
+
+def test_an_unlisted_person_cannot_be_the_winner(stores):
+    _data, writes = stores
+    body = {**CALL, "winner_name": "Cal Poe", "candidates": [*TWO, THIRD]}
+    response = _client().put("/api/races/oh-governor-2026/result", json=body)
+    assert response.status_code == 422
+    assert "Winner 'Cal Poe' is not on the race roster" in response.json()["detail"]
+    assert writes == []
+
+
 def test_changing_a_published_winner_still_needs_a_correction_note(stores):
     data, writes = stores
     data["races"] = {**PUBLISHED, "result": {**PUBLISHED["result"], **CALL, "status": "called"}}

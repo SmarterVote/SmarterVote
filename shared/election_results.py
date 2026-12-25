@@ -211,7 +211,9 @@ def validate_race_result(
     total_pct = 0.0
     for row in result.get("candidates") or []:
         name = str(row.get("name") or "").strip()
-        if name.casefold() not in roster:
+        if row.get("unlisted"):
+            errors.extend(_unlisted_row_errors(row, name, result, roster))
+        elif name.casefold() not in roster:
             errors.append(f"Result row {name!r} is not on the race roster")
         votes = row.get("votes")
         pct = row.get("pct")
@@ -226,6 +228,27 @@ def validate_race_result(
 
     errors.extend(_dropped_candidate_errors(result, previous))
     errors.extend(_regression_errors(result, previous))
+    return errors
+
+
+def _unlisted_row_errors(row: Dict[str, Any], name: str, result: Dict[str, Any], roster: set[str]) -> List[str]:
+    """Rules for a person on the ballot whom the race does not list as a candidate.
+
+    Only a person copying from a named source may add one. The roster check is
+    what stops the results step from storing a misread or invented name, so a
+    result without the hand-set audit note still has to match the roster.
+    """
+    errors: List[str] = []
+    if not isinstance(result.get("audit"), dict):
+        errors.append(f"Result row {name!r} is not on the race roster, and only a hand-set result may add it")
+    if not name:
+        errors.append("An unlisted result row needs a name")
+    elif name.casefold() in roster:
+        errors.append(f"Result row {name!r} is on the race roster, so it cannot be unlisted")
+    if not str(row.get("party") or "").strip():
+        errors.append(f"Unlisted result row {name!r} needs a party")
+    if row.get("votes") is None:
+        errors.append(f"Unlisted result row {name!r} needs votes")
     return errors
 
 

@@ -70,6 +70,21 @@ def test_a_primary_article_cannot_support_a_general_election_result():
     assert any("primary" in error for error in errors_for(called(sources=old)))
 
 
+def test_the_results_step_cannot_add_someone_who_is_not_on_the_roster():
+    """The model's own "unlisted" flag must not get an invented name past the roster check."""
+    race = {**RACE}
+    record = _make_results_handlers(race, lambda *_: None)["record_race_result"]
+    rows = [*called()["candidates"], {"name": "Cal Poe", "party": "Green", "votes": 5, "pct": 0.1, "unlisted": True}]
+    assert "only a hand-set result may add it" in record(called(candidates=rows))
+    assert "result" not in race
+
+
+def test_the_public_row_keeps_the_unlisted_mark():
+    rows = [*called()["candidates"], {"name": "Cal Poe", "party": "Green", "votes": 5, "pct": 0.1, "unlisted": True}]
+    entry = result_index_entry("oh-governor-2026", {**RACE, "result": called(candidates=rows)})
+    assert entry["candidates"][2] == {**rows[2], "image_url": None}
+
+
 def test_the_winner_must_be_on_the_roster():
     assert any("not on the race roster" in error for error in errors_for(called(winner_name="Cal Poe")))
 
