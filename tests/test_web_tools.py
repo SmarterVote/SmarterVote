@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
+from pipeline_client.agent import web_tools
 from pipeline_client.agent.web_tools import (
     SearchProviderUnavailable,
     _fetch_page,
@@ -244,7 +245,8 @@ async def test_searlo_outage_raises_after_retries_and_is_sticky(run_acc):
     """A persistent outage raises, then every later search fails without a request."""
     from pipeline_client.agent.cost import search_provider_exhausted
 
-    client = _search_client(*[_searlo_status(521)] * 3)
+    attempts = web_tools._SEARLO_MAX_ATTEMPTS
+    client = _search_client(*[_searlo_status(521)] * attempts)
     mock_cache = MagicMock()
     mock_cache.get.return_value = None
 
@@ -256,8 +258,8 @@ async def test_searlo_outage_raises_after_retries_and_is_sticky(run_acc):
     ):
         with pytest.raises(SearchProviderUnavailable, match="HTTP 521"):
             await _serper_search("first")
-        assert client.get.await_count == 3
-        assert mock_sleep.await_count == 2
+        assert client.get.await_count == attempts
+        assert mock_sleep.await_count == attempts - 1
         assert search_provider_exhausted("searlo") is True
 
         mock_cache.get.reset_mock()
@@ -267,8 +269,8 @@ async def test_searlo_outage_raises_after_retries_and_is_sticky(run_acc):
             await _serper_image_search("candidate headshot")
 
     # No further network call, no cache lookup, no backoff.
-    assert client.get.await_count == 3
-    assert mock_sleep.await_count == 2
+    assert client.get.await_count == attempts
+    assert mock_sleep.await_count == attempts - 1
     mock_cache.get.assert_not_called()
     client.post.assert_not_awaited()
     assert run_acc["searlo_calls"] == 1
@@ -286,11 +288,11 @@ async def test_searlo_network_failures_raise_after_retries(run_acc):
         patch("pipeline_client.agent.web_tools._get_search_cache", return_value=None),
         patch("pipeline_client.agent.web_tools._get_search_client", return_value=client),
         patch("pipeline_client.agent.web_tools.asyncio.sleep", new_callable=AsyncMock),
-        pytest.raises(SearchProviderUnavailable, match="after 3 attempts"),
+        pytest.raises(SearchProviderUnavailable, match=f"after {web_tools._SEARLO_MAX_ATTEMPTS} attempts"),
     ):
         await _serper_image_search("candidate headshot")
 
-    assert client.get.await_count == 3
+    assert client.get.await_count == web_tools._SEARLO_MAX_ATTEMPTS
 
 
 @pytest.mark.asyncio
@@ -335,7 +337,7 @@ async def test_searlo_outage_never_falls_back_to_serper(run_acc):
     finally:
         await client.aclose()
 
-    assert seen_hosts == ["api.searlo.tech"] * 3
+    assert seen_hosts == ["api.searlo.tech"] * web_tools._SEARLO_MAX_ATTEMPTS
     assert "google.serper.dev" not in seen_hosts
 
 
@@ -346,15 +348,89 @@ def test_searlo_worst_case_fits_inside_the_outer_tool_timeout():
     fired first during an outage and returned a silent [] instead of
     SearchProviderUnavailable.
     """
-    from pipeline_client.agent import web_tools
-
     worst = web_tools.searlo_worst_case_seconds()
-    assert worst == pytest.approx(3 * 7.0 + 1.2 + 2.4)
+    assert worst == pytest.approx(2 * 25.0 + 1.2)
     assert worst <= web_tools.SEARCH_TOOL_TIMEOUT_SECONDS - 5.0
     # The jittered backoff can never exceed what the budget assumes.
     with patch("pipeline_client.agent.web_tools.random.uniform", return_value=web_tools._SEARLO_BACKOFF_MAX_JITTER):
         actual_backoff = sum(web_tools._searlo_backoff_seconds(i) for i in range(web_tools._SEARLO_MAX_ATTEMPTS - 1))
     assert actual_backoff + web_tools._SEARLO_MAX_ATTEMPTS * web_tools._SEARLO_ATTEMPT_TIMEOUT_SECONDS == pytest.approx(worst)
+
+
+class _LatencyClient:
+    """Fake search client that answers after *latency* virtual seconds, or times out first.
+
+    Each call advances ``clock["now"]`` by what the request would really cost
+    (its latency, or its timeout if that is shorter); nothing actually sleeps.
+    """
+
+    def __init__(self, latencies, clock):
+        self.latencies = list(latencies)
+        self.clock = clock
+        self.timeouts = []
+
+    async def get(self, url, *, timeout, **kwargs):
+        latency = self.latencies.pop(0)
+        self.timeouts.append(timeout)
+        if latency > timeout:
+            self.clock["now"] += timeout
+            raise httpx.ReadTimeout("timed out", request=httpx.Request("GET", url))
+        self.clock["now"] += latency
+        return _searlo_ok(url=url)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("latency", [12.0, 20.0])
+async def test_slow_but_healthy_searlo_answer_succeeds_on_the_first_attempt(run_acc, latency):
+    """Searlo reads searches live; ~1 in 15 answers takes ~12s and must not be given up on."""
+    clock = {"now": 0.0}
+    client = _LatencyClient([latency], clock)
+
+    with (
+        patch.dict(os.environ, {"SEARLO_API_KEY": "k"}),
+        patch("pipeline_client.agent.web_tools._get_search_cache", return_value=None),
+        patch("pipeline_client.agent.web_tools._get_search_client", return_value=client),
+        patch("pipeline_client.agent.web_tools.asyncio.sleep", new_callable=AsyncMock) as mock_sleep,
+    ):
+        results = await _serper_search("query")
+
+    assert results and results[0]["title"] == "Primary"
+    assert len(client.timeouts) == 1
+    mock_sleep.assert_not_awaited()
+    assert clock["now"] == pytest.approx(latency)
+    assert clock["now"] < web_tools.SEARCH_TOOL_TIMEOUT_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_search_client_default_timeout_does_not_cut_an_attempt_short():
+    """The shared client's own timeout must allow a full per-attempt wait."""
+    client = web_tools._get_search_client()
+    for value in (client.timeout.connect, client.timeout.read, client.timeout.write, client.timeout.pool):
+        assert value is None or value >= web_tools._SEARLO_ATTEMPT_TIMEOUT_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_hung_searlo_raises_unavailable_before_the_outer_tool_timeout(run_acc):
+    """When every attempt hangs, the retry schedule ends in SearchProviderUnavailable inside the outer ceiling."""
+    clock = {"now": 0.0}
+    client = _LatencyClient([999.0] * web_tools._SEARLO_MAX_ATTEMPTS, clock)
+
+    async def fake_sleep(seconds):
+        clock["now"] += seconds
+
+    with (
+        patch.dict(os.environ, {"SEARLO_API_KEY": "k"}),
+        patch("pipeline_client.agent.web_tools._get_search_cache", return_value=None),
+        patch("pipeline_client.agent.web_tools._get_search_client", return_value=client),
+        patch("pipeline_client.agent.web_tools.random.uniform", return_value=web_tools._SEARLO_BACKOFF_MAX_JITTER),
+        patch("pipeline_client.agent.web_tools.asyncio.sleep", side_effect=fake_sleep),
+        pytest.raises(SearchProviderUnavailable, match="after 2 attempts"),
+    ):
+        await _serper_search("query")
+
+    assert client.timeouts == [web_tools._SEARLO_ATTEMPT_TIMEOUT_SECONDS] * web_tools._SEARLO_MAX_ATTEMPTS
+    assert clock["now"] == pytest.approx(web_tools.searlo_worst_case_seconds())
+    assert clock["now"] < web_tools.SEARCH_TOOL_TIMEOUT_SECONDS
 
 
 @pytest.mark.asyncio
