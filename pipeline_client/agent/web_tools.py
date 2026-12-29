@@ -573,7 +573,7 @@ async def _fetch_tabular_document(client: httpx.AsyncClient, url: str) -> Option
 
 def _get_search_client() -> httpx.AsyncClient:
     """Return a per-event-loop AsyncClient for search API calls."""
-    return _loop_client(_search_clients_by_loop, lambda: httpx.AsyncClient(timeout=15))
+    return _loop_client(_search_clients_by_loop, lambda: httpx.AsyncClient(timeout=_SEARLO_ATTEMPT_TIMEOUT_SECONDS))
 
 
 # ---------------------------------------------------------------------------
@@ -905,10 +905,13 @@ _TRANSIENT_SEARCH_STATUSES = frozenset({429, 500, 502, 503, 504, 520, 521, 522, 
 
 #: Outer ceiling the agent loop puts on one search tool call. Searlo's whole retry schedule below must finish
 #: inside it, or an outage reads as a tool timeout instead of SearchProviderUnavailable.
-SEARCH_TOOL_TIMEOUT_SECONDS = 30.0
+SEARCH_TOOL_TIMEOUT_SECONDS = 60.0
 
-_SEARLO_MAX_ATTEMPTS = 3
-_SEARLO_ATTEMPT_TIMEOUT_SECONDS = 7.0
+#: From 2027 Searlo reads every search live: most answers take 1-2s, but about 1 in 15 takes ~12s while a
+#: result page makes the visitor wait, and Searlo advises waiting up to 30s. A slow answer is healthy, so one
+#: attempt waits 25s; a second attempt covers a fast transient error. Failed calls are not charged.
+_SEARLO_MAX_ATTEMPTS = 2
+_SEARLO_ATTEMPT_TIMEOUT_SECONDS = 25.0
 _SEARLO_BACKOFF_BASE_SECONDS = 1.0
 _SEARLO_BACKOFF_MAX_JITTER = 1.2
 _SEARLO_BACKOFF_CAP_SECONDS = 4.0
